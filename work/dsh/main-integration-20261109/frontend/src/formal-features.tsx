@@ -1,7 +1,10 @@
+import {SwipeDraft} from './SwipeDraft';
+import './draft-workflow.css';
+import {EmployeePage} from './EmployeePage';
 import {RecordingTimeline} from './RecordingTimeline';
 import {recordingGuidance,recordingStatus} from './recording-feedback';
 import {ReceivedActions} from './unified-received';
-import {ArrowRight,AudioLines,FileText,Folder,RefreshCw,Search,ChevronRight,X} from 'lucide-react';
+import {ArrowRight,AudioLines,FileText,Folder,RefreshCw,Search,ChevronRight,X,Trash2,Users,Clock,Check} from 'lucide-react';
 import {Button,Checkbox,ProgressBar} from 'antd-mobile';
 import {useEditorState,useLocalEdit} from './formal-editor';
 import {Popup} from './AccessiblePopup';
@@ -14,7 +17,7 @@ import {mountInbox,mountPush,requestSha} from './baseline/lifecycle.js';
 import {createDirectoryService} from './baseline/directory-service.js';
 import {createRecordingManagementState,renderRecordingManagement} from './baseline/recording-management.js';
 import {renderPersonSelection} from './baseline/person-selection.js';
-import {FormalApi,csrf,idPath,leader,type Config,type Session} from './formal-api';
+import {scopedDirectory,FormalApi,csrf,idPath,leader,type Config,type Session} from './formal-api';
 import {Empty,Read,TaskRows,assertId,definitelyRejected,fmt,kinds,readTask,sameAudio,statuses,useLoad,useMutation,type List,type Page,type Person,type Target,type Task} from './formal-data';
 
 const confirmationLabels:Record<string,string>={confirmed:'已确认',unconfirmed:'无法核实',exception:'核实有异常'};
@@ -39,6 +42,7 @@ export function LegacyHost({mount,revision,className=''}:{mount:(root:HTMLDivEle
 }
 export function TaskDetail({api,session,id,refresh,open,reviewOpen=false,supplementOpen=false,onClose,onSettled}:WithOpen & {session:Session;id:string;refresh:()=>void;reviewOpen?:boolean;supplementOpen?:boolean;onClose?:()=>void;onSettled?:()=>void}) {
   const [reload,setReload]=useState(0);
+  const [acceptedTask,setAcceptedTask]=useState<Task|null>(null);
   const state=useLoad(id+':'+reload,signal=>readTask(api,id,signal));
   const attachmentRole='leader';
   const transport=useMemo(()=>attachmentTransport({role:attachmentRole,fetcher:api.request,csrf,current:()=>api.current}),[api,attachmentRole]);
@@ -46,7 +50,8 @@ export function TaskDetail({api,session,id,refresh,open,reviewOpen=false,supplem
   const limits=useLoad('attachments:'+attachmentRole,async()=>transport.capabilities().catch(()=>null));
   const showAttachments=limits.value!==undefined;
   const retry=()=>setReload(n=>n+1);
-  return <Read state={state} retry={retry}>{task=>{
+  return <Read state={state} retry={retry}>{loadedTask=>{
+    const task=acceptedTask?.id===loadedTask.id&&acceptedTask.version>loadedTask.version?{...loadedTask,...acceptedTask}:loadedTask;
     const binding=scope(session);
     let canReview=(task.relationship!=='received'||task.sent_by_me)&&task.status==='awaiting_acceptance';
     if((task.relationship!=='received'||task.sent_by_me)&&binding&&!canReview)try{canReview=!!createReviewLedger(localStorage,binding).get(task.id);}catch{canReview=true;}
@@ -60,12 +65,12 @@ export function TaskDetail({api,session,id,refresh,open,reviewOpen=false,supplem
     };
     const audio=sameAudio(task.source?.audio_url);
     return <div className="detail-grid"><div>
-      <section className="panel detail-summary"><div className="task-row-head"><span className={'status '+task.status}>{statuses[task.status]||'状态待核对'}</span><span className="kind-label">{kinds[task.kind]||'工作台事项'}</span></div><h2>{task.title}</h2><p className="subnote">{task.relationship==='received'?`${task.created_by?.name??'同事'} → 我 · 我负责处理`:`我 → ${task.assignee?.name??'负责人'} · 我发起的安排`}</p>
+      <section className="panel detail-summary"><div className="task-row-head"><span className={'status '+task.status}>{(task.kind==='execution'&&task.status==='open'&&task.receipt?.state==='unacknowledged'?'待接受':statuses[task.status])||'状态待核对'}</span><span className="kind-label">{kinds[task.kind]||'工作台事项'}</span></div><h2>{task.title}</h2><p className="subnote">{task.relationship==='received'?`${task.created_by?.name??'同事'} → 我 · 我负责处理`:`我 → ${task.assignee?.name??'负责人'} · 我发起的安排`}</p>
         <div className="detail-meta">{task.assignee?.name&&<><span className="avatar">{task.assignee.name.slice(-2)}</span><div><strong>{task.assignee.name}</strong><small>{task.assignee.department} · 负责人</small></div></>}<span>截止时间<strong>{task.no_due?'无截止时间':fmt(task.due_at)||'未提供'}</strong></span></div>
         {task.relationship!=='received'&&task.kind==='execution'&&Number.isInteger(task.progress_percent)&&<><div className="progress-title"><span>实际进度</span><strong>{task.progress_percent}<small>%</small></strong></div><ProgressBar percent={task.progress_percent!} style={{'--track-width':'9px'}}/></>}
         {(task.relationship!=='received'||task.sent_by_me)&&showAttachments&&binding&&<TaskActions {...{api,task,binding,open,supplementOpen,onClose,onSettled,refresh}} attachments={options('instruction')}/>}
       </section>
-      {task.relationship==='received'&&<ReceivedActions task={task} api={api} refresh={()=>{retry();refresh();}}/>}
+      {task.relationship==='received'&&<ReceivedActions task={task} api={api} onAccepted={value=>setAcceptedTask({...task,...value})} refresh={()=>{retry();refresh();}}/>}
       {task.kind==='execution'&&<section className="panel formal-panel"><h2>进度与成果</h2>
         {task.progress?.length?[...task.progress].reverse().map((entry,i)=><div className="formal-entry" key={i}><small>{fmt(entry.updated_at)}</small><p>{entry.content}</p>
           {entry.artifact&&<p>成果 {entry.artifact}</p>}{entry.blockers&&<p>阻塞 {entry.blockers}</p>}
@@ -75,7 +80,7 @@ export function TaskDetail({api,session,id,refresh,open,reviewOpen=false,supplem
       {(task.kind==='confirmation'||task.kind==='report')&&<section className="panel formal-panel"><h2>{task.relationship==='received'?(task.kind==='confirmation'?'我的确认回复':'我的汇报结果'):(task.kind==='confirmation'?'员工确认结果':'员工汇报')}</h2>
         {task.reply?<><small>{fmt(task.reply.submitted_at)}</small><p>{task.reply.content}</p>{task.kind==='confirmation'?<p>{task.result_schema==='confirmation.v1'?(confirmationLabels[task.reply.confirmation_outcome??'']||'暂无可核对的确认结论'):`历史格式回复：${task.reply.result||task.reply.content||'未提供'}`}</p>:task.reply.result&&<p>{task.reply.result}</p>}</>:<Empty>暂无员工回复</Empty>}</section>}
       {task.kind==='execution'&&<section className="panel formal-panel"><h2>领导验收</h2>{task.reviews?.map((entry,i)=><div className="formal-entry" key={i}><p>{entry.decision==='accept'?'通过':'退回'} · {entry.reason}</p><LegacyHost mount={root=>renderAttachments(root,attachmentsForEvent(task.attachments,entry))}/></div>)}
-        {showAttachments&&binding&&canReview&&<Button color="primary" onClick={()=>open({kind:'review',id})}>验收处理</Button>}
+        {showAttachments&&binding&&canReview&&<Button className="review-entry-solid" color="primary" onClick={()=>open({kind:'review',id})}>验收处理</Button>}
         {showAttachments&&binding&&reviewOpen&&<ReviewSheet {...{api,task,binding,onClose,onSettled}} attachments={options('review')} reload={()=>{retry();refresh();}}/>}
       </section>}
       </div><aside><section className="panel formal-panel trace"><h2>来源与附件</h2>{task.source?.text&&<p className="original-text">{task.source.text}</p>}{audio&&<audio controls src={audio} preload="none"/>}
@@ -106,7 +111,6 @@ function ReviewSheet({api,task,binding,onClose,onSettled,attachments,reload}:{ap
   useEditorState(edit);
   return <Popup visible position="bottom" bodyClassName="sheet-popup" destroyOnClose onMaskClick={onClose}>
     <div className="modal-shell"><div className="modal-head"><div><small>领导工作台</small><h2>验收处理</h2></div><button className="icon-button" aria-label="关闭验收" onClick={onClose}><X size={21}/></button></div>
-    <div className="review-context"><div className="context-task"><span className={'status '+task.status}>{statuses[task.status]}</span><h3>{task.title}</h3><small>{task.progress_percent===undefined?'':`当前进度 ${task.progress_percent}% · `}验收保留原有进度</small></div></div>
       <LegacyHost className="workflow-host" mount={(root,current)=>mountReview({root,task,api:api.api,isCurrent:()=>api.current&&current(),scope:binding,storage:localStorage,attachments,onEdit:setEdit,onReload:async()=>reload(),onConfirmed:onSettled})}/>
     </div>
   </Popup>;
@@ -218,7 +222,7 @@ type Cursor = {page:number;rosterRevision:string;authorizationRevision:number};
 function departmentPaths(person:Employee) {
   return person.departments?.map(dept=>Array.isArray(dept.path)?dept.path.map(part=>part.name).join(' / '):dept.path||dept.name)??(person.department?[person.department]:[]);
 }
-export function Directory({api,session,tick,refresh,onCompose,open,restricted,employeeId,onClose,canText}:RefreshProps & {api:FormalApi;session:Session;onCompose:()=>void;open:(target:Target)=>void;restricted:boolean;employeeId?:string;onClose:()=>void;canText:boolean}) {
+export function Directory({api,session,tick,refresh,onCompose,open,restricted,employeeId,onClose,canText,snapshot,employeeStatus,onEmployeeStatus}:RefreshProps & {api:FormalApi;session:Session;onCompose:()=>void;open:(target:Target)=>void;restricted:boolean;employeeId?:string;onClose:()=>void;canText:boolean;snapshot:{value?:{tasks:Task[]};error?:string};employeeStatus:string;onEmployeeStatus:(status:string)=>void}) {
   const [department,setDepartment]=useState('');
   const [descendants,setDescendants]=useState(true);
   const [query,setQuery]=useState('');
@@ -246,6 +250,11 @@ export function Directory({api,session,tick,refresh,onCompose,open,restricted,em
   const selected=tree.value?.items.find(item=>item.id===department);
   const select=(value:string)=>{setDepartment(value);setCursor(null);};
   const retry=()=>{setCursor(null);refresh();};
+  if(employeeId){
+    const tasks=snapshot.value?.tasks.filter(t=>t.assignee?.id===employeeId);
+    const person=detail.value?.employee;
+    return <EmployeePage name={person?.name||tasks?.[0]?.assignee?.name||'员工'} department={person?departmentPaths(person).join(' · '):undefined} tasks={tasks} status={employeeStatus} onStatus={onEmployeeStatus} back={onClose} open={open} loading={!snapshot.value&&!snapshot.error} error={snapshot.error} retry={refresh}/>;
+  }
   return <>
     <div className="directory-search"><Search aria-hidden="true" size={17}/><input name="employee-search" autoComplete="off" aria-label="搜索员工姓名" placeholder="搜索员工姓名" value={query} maxLength={100} onChange={e=>{setQuery(e.target.value);setCursor(null);}}/>{query&&<button className="icon-button" aria-label="清除成员搜索" onClick={()=>{setQuery('');setCursor(null);}}><X size={16}/></button>}<button className="icon-button" aria-label="刷新组织目录" onClick={retry}><RefreshCw size={16}/></button></div>
 
@@ -258,17 +267,7 @@ export function Directory({api,session,tick,refresh,onCompose,open,restricted,em
         <span>{person.assignable===true?'允许下派':'仅目录可见'}</span></div>)}</div>}
         <div className="formal-controls">{cursor&&<button onClick={()=>setCursor(null)}>返回首页</button>}{people.nextCursor&&<button onClick={()=>setCursor(people.nextCursor)}>下一页</button>}</div></>}</Read>
     </>}</Read>
-    <Popup visible={!!employeeId} position="bottom" bodyClassName="sheet-popup" onMaskClick={onClose} destroyOnClose>
-      {employeeId&&<div className="modal-shell"><div className="modal-head"><div><small>领导工作台</small><h2>员工资料</h2></div><button className="icon-button" aria-label="关闭员工资料" onClick={onClose}><X size={21}/></button></div>
-      <div className="modal-content"><Read state={detail} retry={retry}>{data=>data&&<>
-        <div className="person-profile"><span className="avatar">{data.employee.name?.slice(-2)}</span><h2>{data.employee.name}</h2></div>
-        {departmentPaths(data.employee).map((path,index)=><div className="path-row" key={index}><Folder aria-hidden="true" size={16}/>{path.replaceAll(' / ',' > ')}</div>)}
-        <div className="permission-list"><span>通讯录可见<b>是</b></span><span>允许下派<b>{data.employee.assignable===true?'是':'否'}</b></span>
-          {typeof data.employee.account_activated==='boolean'&&<span>账号激活<b>{data.employee.account_activated?'已激活':'未激活'}</b></span>}</div>
-        <Button color="primary" block disabled={data.employee.assignable!==true||!canText} onClick={onCompose}>新建文字指令</Button>
-        <h3>当前领导创建的事项 · {data.tasks.length} 条</h3><TaskRows items={data.tasks} open={open}/>
-      </>}</Read></div></div>}
-    </Popup>
+
   </>;
 }
 
@@ -582,7 +581,7 @@ function RecordingDelete({row,stale,api,mutation,deletion,refresh,onClose,blocke
 }
 
 type Action = {action_id:string;category:string;title:string;assignee_id?:string|null;due_at?:string|null;no_due?:boolean;linked_task_id?:string|null;issues?:string[];person_resolution?:{selected_id?:string;basis?:string[]}};
-type Input = {id:string;version:number;text:string;state:string;actions:Action[];results?:Outcome[];created_at?:string;source_type?:string;source_id?:string};
+type Input = {id:string;version:number;text:string;state:string;actions:Action[];results?:Outcome[];created_at?:string;source_type?:string;source_id?:string;can_delete?:boolean};
 const editorRejected=(error:unknown)=>definitelyRejected(error)&&![408,429].includes(error.status);
 type RequestAttempt = {path:string;body:Record<string,unknown>};
 function useAttempt(key:string) {
@@ -641,10 +640,32 @@ export function Compose({api,binding,onDraft}:{api:FormalApi;binding:string;onDr
 }
 export function DraftList({api,tick,refresh,open}:WithOpen & RefreshProps) {
   const state=useLoad('drafts'+tick,signal=>api.api<List<Input>>('/inputs',undefined,{signal}));
-  return <Read state={state} retry={refresh}>{data=>{
+  const [revealed,setRevealed]=useState<string|null>(null),[deleting,setDeleting]=useState<Input|null>(null);
+  const [feedback,setFeedback]=useState('');
+  const mutation=useMutation();
+  const deletingLock=useRef(false);
+  async function remove(){
+    if(!deleting||deletingLock.current)return;
+    deletingLock.current=true;
+    try{await mutation.run(async()=>{
+      await api.api('/inputs/'+idPath(deleting.id)+'/delete',{version:deleting.version,idempotency_key:crypto.randomUUID()});
+      setDeleting(null);setRevealed(null);setFeedback('草稿已删除');refresh();
+    });}finally{deletingLock.current=false;}
+  }
+  return <><Read state={state} retry={refresh}>{data=>{
     const drafts=data.items.filter(item=>item.state==='draft');
-    return drafts.length?<>{drafts.map(item=><div className="panel draft" key={item.id}><div className="draft-label"><FileText aria-hidden="true" size={17}/><span>待核对</span><small>{item.actions?.length??0} 项事项</small></div><h3>{item.text}</h3><p>发送前核对身份、期限和关联任务。</p><div className="button-row"><Button color="primary" size="small" onClick={()=>open({kind:'input',id:item.id})}>继续核对<ArrowRight size={15}/></Button></div></div>)}</>:<Empty>暂无待核对草稿</Empty>;
-  }}</Read>;
+    return drafts.length?<section className="draft-list" aria-label="指令草稿列表">
+      <div className="draft-list-meta"><span>{drafts.length} 条待下派</span><small>点击继续编辑 · 左滑删除</small></div>
+      {drafts.map(item=><SwipeDraft key={item.id} label={item.text} opened={revealed===item.id} onReveal={value=>setRevealed(value?item.id:null)} onOpen={()=>open({kind:'input',id:item.id})} onDelete={()=>setDeleting(item)} deletable={item.can_delete===true}>
+        <span className="draft-label"><FileText aria-hidden="true" size={17}/><span>待下派</span><small>{item.actions?.length??0} 项事项</small></span>
+        <strong className="draft-title">{item.text}</strong>
+        <span className="draft-bottom"><span>{fmt(item.created_at)}</span><span>精确下派<ChevronRight size={16} aria-hidden="true"/></span></span>
+      </SwipeDraft>)}
+    </section>:<Empty>暂无待下派草稿</Empty>;
+  }}</Read><p className="draft-feedback" role="status">{feedback}</p>
+  <Popup visible={!!deleting} position="bottom" bodyClassName="sheet-popup draft-delete-sheet" onMaskClick={()=>{if(!mutation.busy)setDeleting(null);}} destroyOnClose>
+    {deleting&&<div className="draft-delete-dialog"><span className="draft-delete-icon"><Trash2 size={24} aria-hidden="true"/></span><h2>删除这条草稿？</h2><p className="draft-delete-excerpt">{deleting.text}</p><p>删除后无法恢复，已下派的任务不受影响。</p>{mutation.feedback&&<p role="alert" className="error-banner">{mutation.feedback}</p>}<div className="draft-delete-actions"><button autoFocus type="button" disabled={mutation.busy} onClick={()=>setDeleting(null)}>保留草稿</button><button type="button" className="danger" disabled={mutation.busy} onClick={()=>void remove()}>{mutation.busy?'正在删除…':'删除草稿'}</button></div></div>}
+  </Popup></>;
 }
 function Results({items,open}:{items:Outcome[];open:(target:Target)=>void}) {
   if(!items.length)return null;
@@ -661,7 +682,7 @@ export function InputDetail({api,id,session,config,refresh,open}:WithOpen & {id:
   const update=()=>{reload(v=>v+1);refresh();};
   return <Read state={state} retry={update}>{input=>{
     const canConfirm=input.state==='draft'&&session.features?.manual_text===true&&session.features?.simulated_tasks===true&&config.features?.manual_text===true&&config.features?.simulated_tasks===true;
-    return canConfirm?<ConfirmDraft key={input.version} {...{api,input,session}} restricted={config.scope?.assignment==='counterpart_only'} onChange={update}/>:
+    return canConfirm?<ConfirmDraft key={input.version} {...{api,input,session}} restricted={scopedDirectory(config,session)} onChange={update}/>:
       <div className="modal-content"><h2>原始指令</h2><p className="original-text">{input.text}</p><small>{fmt(input.created_at)}</small><Results items={input.results??[]} open={open}/></div>;
   }}</Read>;
 }
@@ -673,8 +694,9 @@ function ConfirmDraft({api,input,session,restricted,onChange}:{api:FormalApi;inp
   const actions=draft.value;
   const storage=useAttempt(binding?'a1-v2-confirm:'+binding+':'+input.id:'');
   const mutation=useMutation();
-  useEditorState({dirty:draft.dirty,busy:mutation.busy,error:draft.error});
-  const candidates=useLoad('assignable',async signal=>{
+  useEditorState({dirty:draft.error,busy:mutation.busy,error:draft.error});
+  const [directoryRetry,setDirectoryRetry]=useState(0);
+  const candidates=useLoad('assignable:'+directoryRetry,async signal=>{
     const service=createDirectoryService(api.api,{flat:restricted||!!session.user.access_scope});
     await service.departments();
     const people:Candidate[]=[];
@@ -714,33 +736,35 @@ function ConfirmDraft({api,input,session,restricted,onChange}:{api:FormalApi;inp
       }catch(error){if(editorRejected(error))storage.save(null);throw error;}
     });
   }
-  return <form className="formal-form modal-workflow" onSubmit={event=>{event.preventDefault();if(consent&&!locked)send('confirm');}}>
-    <div className="modal-content"><WorkflowSteps step={1}/><h2>逐项核对</h2><details className="original-text"><summary>原始指令</summary><p>{input.text}</p></details>{draft.dirty&&!storage.attempt&&<button type="button" className="text-button" onClick={draft.clear}>放弃本机草稿</button>}{draft.error&&<p role="alert">本机核对记录无法保存，请先复制修改内容。</p>}
-    {storage.error&&<p role="alert">{storage.error}</p>}
-    {candidates.error&&<p role="alert">{candidates.error}</p>}
-    {tasks.error&&<p role="alert">{tasks.error}</p>}
-    <div className="formal-controls"><label>搜索可关联任务<input maxLength={200} value={taskQuery} onChange={e=>setTaskQuery(e.target.value)}/></label><button type="button" onClick={()=>setSearch(taskQuery.trim())}>查找</button></div>
-      {actions.map((action,i)=><fieldset className="action-form" key={action.action_id} disabled={locked}><legend>事项 {String(i+1).padStart(2,'0')}</legend>
-        <label>事项类型<select required value={action.category} onChange={e=>set(i,{category:e.target.value})}>{Object.entries(kinds).filter(([kind])=>kind!=='draft').map(([kind,label])=><option key={kind} value={kind}>{label}</option>)}</select></label>
-        <label>标题<input required value={action.title} maxLength={1000} onChange={e=>set(i,{title:e.target.value})}/></label>
-        {action.category!=='query'&&<><label>负责人<select required value={action.assignee_id??action.person_resolution?.selected_id??''} onChange={e=>set(i,{assignee_id:e.target.value})}>
-          <option value="">请选择人员</option>{candidates.value?.filter(isAssignable).map(person=><option key={person.id} value={person.id}>{person.name} · {person.department||person.departments?.map(dept=>Array.isArray(dept.path)?dept.path.map(part=>part.name).join(' / '):dept.path).join(' · ')}</option>)}
-        </select></label>
-        <label>截止时间（北京时间）<input type="datetime-local" required={!action.no_due} disabled={action.no_due} value={localDue(action.due_at)} onChange={e=>set(i,{due_at:e.target.value})}/></label>
-        <label><input type="checkbox" checked={!!action.no_due} onChange={e=>set(i,{no_due:e.target.checked,due_at:e.target.checked?null:action.due_at})}/>明确不设截止时间</label></>}
-        {action.category!=='execution'&&<label>关联已有任务<select required={action.category==='query'} value={action.linked_task_id??''} onChange={e=>set(i,{linked_task_id:e.target.value})}>
-          <option value="">请选择</option>{tasks.value?.items.filter(task=>task.kind==='execution').map(task=><option value={task.id} key={task.id}>{task.title} · {task.assignee?.name}</option>)}
-          {action.linked_task_id&&!tasks.value?.items.some(task=>task.id===action.linked_task_id)&&<option value={action.linked_task_id}>已选任务 {action.linked_task_id}</option>}
-        </select></label>}
-        {action.issues?.length?<p>{action.issues.join(' · ')}</p>:null}
-      </fieldset>)}
-      {!storage.attempt&&<label><input type="checkbox" checked={consent} onChange={e=>setConsent(e.target.checked)}/>已核对原文、人员与期限，确认处理工作台事项</label>}
+  const [personQuery,setPersonQuery]=useState('');
+  const [choosingPerson,setChoosingPerson]=useState<number|null>(null);
+  const available=candidates.value?.filter(isAssignable)??[];
+  return <form className="formal-form draft-precise" onSubmit={event=>{event.preventDefault();if(consent&&!locked)send('confirm');}}>
+    <div className="draft-precise-intro"><span className="draft-mode"><Users size={16} aria-hidden="true"/>精确下派</span><p>确认任务内容、接收人和期限，再下派。</p></div>
+    <details className="draft-source"><summary><FileText size={16} aria-hidden="true"/>查看原始指令</summary><p>{input.text}</p></details>
+    {(storage.error||draft.error)&&<p role="alert" className="error-banner">{storage.error||'本机修改无法保存，请先复制内容。'}</p>}
+    {candidates.error&&<p role="alert" className="error-banner">{candidates.error}<button type="button" onClick={()=>setDirectoryRetry(v=>v+1)}>重新读取人员</button></p>}
+    {actions.map((action,i)=>{
+      const selected=available.find(person=>person.id===(action.assignee_id??action.person_resolution?.selected_id));
+      return <fieldset className="draft-task-panel panel" key={action.action_id} disabled={locked}>
+        <legend>任务 {String(i+1).padStart(2,'0')}</legend>
+        <div className="draft-field"><label htmlFor={'draft-title-'+i}>任务内容</label><textarea id={'draft-title-'+i} required rows={3} maxLength={1000} value={action.title} placeholder="明确要完成的任务" onChange={e=>set(i,{title:e.target.value})}/></div>
+        {action.category!=='execution'&&<div className="draft-field"><label htmlFor={'draft-kind-'+i}>事项类型</label><select id={'draft-kind-'+i} value={action.category} onChange={e=>set(i,{category:e.target.value})}>{Object.entries(kinds).filter(([kind])=>kind!=='draft').map(([kind,label])=><option key={kind} value={kind}>{label}</option>)}</select></div>}
+        {action.category!=='query'&&<>
+          <div className="draft-field"><span id={'draft-person-label-'+i}>接收人</span><button type="button" className="draft-person-trigger" aria-labelledby={'draft-person-label-'+i} aria-expanded={choosingPerson===i} onClick={()=>{setChoosingPerson(choosingPerson===i?null:i);setPersonQuery('');}}><span className="draft-person-avatar">{selected?.name?.slice(-2)||<Users size={20} aria-hidden="true"/>}</span><span><strong>{selected?.name||(!candidates.value?'正在读取人员…':'选择接收人')}</strong><small>{selected?.department||'当前可下派范围'}</small></span><ChevronRight size={18} aria-hidden="true"/></button>
+          {choosingPerson===i&&<div className="draft-person-picker"><label className="draft-search"><Search size={17} aria-hidden="true"/><input autoFocus aria-label="搜索接收人" placeholder="搜索姓名或部门" value={personQuery} onChange={e=>setPersonQuery(e.target.value)}/></label><div className="draft-person-options" role="group" aria-label="可选接收人">{available.filter(p=>matchesSearch(personQuery,p.name,p.department)).map(person=><button type="button" key={person.id} className={selected?.id===person.id?'selected':''} onClick={()=>{set(i,{assignee_id:person.id});setChoosingPerson(null);}}><span><strong>{person.name}</strong><small>{person.department||'团队成员'} · {person.id.slice(-6)}</small></span>{selected?.id===person.id&&<Check size={18} aria-hidden="true"/>}</button>)}{!available.some(p=>matchesSearch(personQuery,p.name,p.department))&&<p>没有匹配的成员</p>}</div></div>}
+          </div>
+          <div className="draft-field"><label htmlFor={'draft-due-'+i}><Clock size={16} aria-hidden="true"/>截止时间 <small>北京时间</small></label><input id={'draft-due-'+i} type="datetime-local" required={!action.no_due} disabled={action.no_due} value={localDue(action.due_at)} onChange={e=>set(i,{due_at:e.target.value})}/><label className="draft-check"><input type="checkbox" checked={!!action.no_due} onChange={e=>set(i,{no_due:e.target.checked,due_at:e.target.checked?null:action.due_at})}/>不设截止时间</label></div>
+        </>}
+        {action.category!=='execution'&&<div className="draft-field"><label>关联已有任务<select required={action.category==='query'} value={action.linked_task_id??''} onChange={e=>set(i,{linked_task_id:e.target.value})}><option value="">请选择任务</option>{tasks.value?.items.filter(task=>task.kind==='execution').map(task=><option value={task.id} key={task.id}>{task.title} · {task.assignee?.name}</option>)}{action.linked_task_id&&!tasks.value?.items.some(task=>task.id===action.linked_task_id)&&<option value={action.linked_task_id}>已选任务 {action.linked_task_id}</option>}</select></label><label>搜索任务<input value={taskQuery} onChange={e=>setTaskQuery(e.target.value)}/></label><button type="button" onClick={()=>setSearch(taskQuery.trim())}>查找</button>{tasks.error&&<p role="alert">{tasks.error}</p>}</div>}
+      </fieldset>;
+    })}
+    <div className="draft-submit-panel">
+      {!storage.attempt&&<label className="draft-check"><input type="checkbox" checked={consent} onChange={e=>setConsent(e.target.checked)}/>已核对任务内容、接收人和期限</label>}
       {mutation.feedback&&<p className="error-banner" role="alert">{mutation.feedback}</p>}
+      {storage.attempt?<button type="button" className="formal-primary" disabled={mutation.busy} onClick={()=>send('confirm')}>核对原下派请求</button>:<button type="submit" className="formal-primary" disabled={!binding||locked||!consent||!actions.length||actions.some(a=>a.category!=='query'&&!a.assignee_id&&!a.person_resolution?.selected_id)}>{mutation.busy?'正在下派…':actions.length>1?'下派 '+actions.length+' 项事项':'下派任务'}<ArrowRight size={18} aria-hidden="true"/></button>}
+      <p>修改会保留在本机，返回后可继续编辑。</p>
     </div>
-    <div className="modal-footer">{storage.attempt?<button type="button" className="formal-primary" onClick={()=>send('confirm')} disabled={mutation.busy}>核对原处理请求</button>:<>
-      <button type="button" disabled={!binding||locked} onClick={()=>send('review-directory')}>按新目录重审</button>
-      <button className="formal-primary" disabled={!binding||locked||!consent||!actions.length}>确认处理</button>
-    </>}</div>
   </form>;
 }
 function isAssignable(person:Candidate) {return person.assignable===true||person.can_assign===true||person.authorization?.allowed===true;}

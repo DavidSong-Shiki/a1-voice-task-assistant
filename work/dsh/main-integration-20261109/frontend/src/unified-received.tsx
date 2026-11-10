@@ -1,17 +1,17 @@
 import {ProgressBar} from 'antd-mobile';
-import {allUnifiedTasks,readUnifiedTask} from './unified-api';
+import {readUnifiedTask} from './unified-api';
 import {useEffect,useRef,useState,type CSSProperties} from 'react';
 import {ArrowRight,CheckCheck,Inbox,MessageSquare,ClipboardCheck,Paperclip,X,FileText} from 'lucide-react';
 import {ApiError,FormalApi} from './formal-api';
 import {csrf} from './formal-api';
 import {attachmentTransport} from './baseline/attachments.js';
-import {Read,TaskRows,useLoad,type Task,type Target} from './formal-data';
+import {Read,TaskRows,type Task,type Target} from './formal-data';
 import {useEditorState} from './formal-editor';
 const progressColor=(value:number)=>{const colors=[[198,40,40],[155,116,0],[22,132,71]],i=value<=50?0:1,f=(value-i*50)/50;return 'rgb('+colors[i].map((v,k)=>Math.round(v+(colors[i+1][k]-v)*f)).join(',')+')';};
 const isEnded=(status:string)=>['completed','replied','cancelled','terminated'].includes(status);
 const actionTone=(action:string)=>action==='block'?'block':action==='submit'?'result':'progress';
-export function ReceivedQueue({api,tick,refresh,open}:{api:FormalApi;tick:number;refresh:()=>void;open:(t:Target)=>void}){
- const state=useLoad('received-queue:'+tick,async signal=>({items:await allUnifiedTasks(api,signal)}));
+export function ReceivedQueue({snapshot,refresh,open}:{snapshot:{key:string;value?:{tasks:Task[]};error?:string};refresh:()=>void;open:(t:Target)=>void}){
+ const state={key:snapshot.key,error:snapshot.error,value:snapshot.value?{items:snapshot.value.tasks}:undefined};
  const [selected,setSelected]=useState('');
  const tasks=state.value?.items??[],pending=tasks.filter(t=>t.relationship==='received'&&!isEnded(t.status)&&t.status!=='awaiting_acceptance');
  const groups=[{id:'receipt',label:'待接收',Icon:Inbox,items:pending.filter(t=>t.kind==='execution'&&t.receipt?.state==='unacknowledged')},{id:'reply',label:'待回复',Icon:MessageSquare,items:pending.filter(t=>['report','confirmation'].includes(t.kind))},{id:'progress',label:'待推进',Icon:CheckCheck,items:pending.filter(t=>t.kind==='execution'&&t.receipt?.state!=='unacknowledged')},{id:'review',label:'待我验收',Icon:ClipboardCheck,items:tasks.filter(t=>(t.relationship==='sent'||t.sent_by_me)&&t.status==='awaiting_acceptance')}];
@@ -20,7 +20,7 @@ export function ReceivedQueue({api,tick,refresh,open}:{api:FormalApi;tick:number
 }
 type LocalFile={id:string;name:string;size:number;url:string;image:boolean;state:'preparing'|'ready'|'failed';file:File;attachmentId?:string};
 type Draft={text:string;artifact:string;percent:number;outcome:string;files:LocalFile[]};
-export function ReceivedActions({task,api,refresh}:{task:Task;api:FormalApi;refresh:()=>void}){
+export function ReceivedActions({task,api,refresh,onAccepted}:{task:Task;api:FormalApi;refresh:()=>void;onAccepted?:(task:Task)=>void}){
  const storageKey='a1-workbench-drafts.v1:'+api.actorBinding+':'+task.assignee?.id+':'+task.id;
  const transport=attachmentTransport({role:'employee',fetcher:api.request,csrf,current:()=>api.current});
  const emptyDraft=():Draft=>({text:'',artifact:'',percent:task.progress_percent??0,outcome:'',files:[]});
@@ -40,7 +40,7 @@ export function ReceivedActions({task,api,refresh}:{task:Task;api:FormalApi;refr
  useEffect(()=>{document.documentElement.classList.toggle('a1-form-editing',!!mode);if(mode)formRef.current?.scrollIntoView({block:'nearest',behavior:'smooth'});return()=>document.documentElement.classList.remove('a1-form-editing');},[mode]);
  useEditorState({dirty:Object.values(drafts).some(d=>!!d.text||!!d.artifact||d.files.length>0||d.percent!==(task.progress_percent??0)||!!d.outcome),busy,error:draftStoreError});
  function selectMode(action:string){setMode(action);setPreview(null);setClearConfirm(false);if(!pending.current&&failure!=='conflict'){setFailure('');setError('');}}
- function finish(action:string){const d=draftRef.current[action];d?.files.forEach(f=>URL.revokeObjectURL(f.url));const next={...draftRef.current};delete next[action];setDrafts(next);try{localStorage.setItem(storageKey,JSON.stringify(Object.fromEntries(Object.entries(next).map(([k,v])=>[k,{...v,files:[]}]))));localStorage.removeItem(storageKey+':pending');}catch{}pending.current=null;setFailure('');setError('');setPreview(null);setMode('');setNotice(action==='ack'?'任务已接收':'操作已保存');refresh();}
+ function finish(action:string,accepted?:Task){const d=draftRef.current[action];d?.files.forEach(f=>URL.revokeObjectURL(f.url));const next={...draftRef.current};delete next[action];setDrafts(next);try{localStorage.setItem(storageKey,JSON.stringify(Object.fromEntries(Object.entries(next).map(([k,v])=>[k,{...v,files:[]}]))));localStorage.removeItem(storageKey+':pending');}catch{}pending.current=null;setFailure('');setError('');setPreview(null);setMode('');setNotice(action==='ack'?'任务已接收':'操作已保存');if(action==='ack'&&accepted&&onAccepted)onAccepted(accepted);else refresh();}
  const blocked=task.attention?.includes('blocked'),needsAck=task.kind==='execution'&&task.receipt?.state==='unacknowledged';
  const labels:Record<string,string>={progress:'保存进度',submit:'提交成果',block:blocked?'解除受阻':'报告受阻',reply:task.kind==='report'?'提交汇报':'提交确认'};
  async function send(action:string){
@@ -59,7 +59,7 @@ export function ReceivedActions({task,api,refresh}:{task:Task;api:FormalApi;refr
    const payload=action==='ack'?common:action==='reply'?{...common,content:text,attachment_ids,...(task.kind==='confirmation'&&task.result_schema==='confirmation.v1'?{confirmation_outcome:outcome}:{result:task.kind==='confirmation'?({confirmed:'已确认',unconfirmed:'无法核实',exception:'核实有异常'} as Record<string,string>)[outcome]:artifact})}:{...common,content:text,artifact:artifact||null,progress_percent:percent,submit_for_acceptance:action==='submit',notify:false,attachment_ids,blocker_action:action==='block'?(blocked?'clear':'set'):'keep',...(action==='block'?(blocked?{blocker_resolution_note:text}:{blockers:text}):{})};
    const result=await api.api<Task>(base+'/'+(action==='ack'?'ack':action==='reply'?'reply':'progress'),payload);
    if(result.id!==task.id||!Number.isSafeInteger(result.version))throw Error('提交回执无法核对');
-   finish(action);
+   finish(action,result);
   }
   catch(e){const definitive=e instanceof ApiError&&e.status>=400&&e.status<500&&e.status!==408;
    if(definitive){pending.current=null;localStorage.removeItem(storageKey+':pending');}

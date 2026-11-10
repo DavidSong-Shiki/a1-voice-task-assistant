@@ -99,7 +99,7 @@ const server=createServer(async(req,res)=>{
     if(path==='/api/v1/auth/session')return expired?json(res,401,{error:{code:'AUTH_REQUIRED'}}):json(res,200,{mode:'personal_pilot',user:wrongRole?{...owner,role:'employee'}:owner,features,actor_binding_sha256:actorBinding});
     if(path==='/api/v1/auth/config')return json(res,200,{mode:'personal_pilot',status:'stopped'});
     if(path==='/api/v1/auth/logout'){assert.equal(req.headers['x-csrf-token'],'local-contract');expired=true;return json(res,200,{state:'logged_out'});}
-    if(path==='/api/v1/leader/config')return json(res,200,{contract_version:'leader.v2',runtime_mode:'personal_pilot',user:owner,scope:{visibility:'created_by_current_leader',...(restricted&&{assignment:'counterpart_only'})},features,workflow:{instruction_update_enabled:true},recording:{allowed_mime_types:['audio/webm'],max_bytes:2000000}});
+    if(path==='/api/v1/leader/config')return json(res,200,{contract_version:'leader.v2',runtime_mode:'personal_pilot',user:owner,scope:{visibility:'created_by_current_leader',...(restricted&&{assignment:'authorized_people_including_self'})},features,workflow:{instruction_update_enabled:true},recording:{allowed_mime_types:['audio/webm'],max_bytes:2000000}});
     if(path==='/api/v1/leader/overview')return force401?json(res,401,{error:{code:'AUTH_REQUIRED'}}):json(res,200,{counts:{execution:41,report:9,confirmation:5,blocked:2,overdue:3,due_soon:0,needs_review:2}});
     if(path==='/api/v1/leader/revision')return force401?json(res,401,{error:{code:'AUTH_REQUIRED'}}):json(res,200,{revision:'mock-revision'+(recovery?':'+trendState:'')});
     if(path==='/api/v1/leader/attention')return json(res,200,{items:editors?editorTasks.slice(0,3):progressContrast?contrastTasks:[task]});

@@ -10,41 +10,27 @@ function received(value:RawTask,api:FormalApi):Task {
   return {...value,attention,kind:value.request_kind??'execution',status:value.request_kind&&value.status==='open'?'pending_reply':value.status,relationship:'received',sent_by_me:value.created_by?.id===api.leaderId};
 }
 function sentTask(value:Task):Task {return {...value,status:value.kind!=='execution'&&value.status==='open'?'pending_reply':value.status,relationship:'sent'};}
-async function revision(api:FormalApi,signal?:AbortSignal) {
-  const values=await Promise.all([leader,employee].map(p=>api.api<{revision:string}>(p+'/revision',undefined,{signal})));
-  if(values.some(v=>typeof v.revision!=='string'))throw Error('任务版本无法核对');
-  return values.map(v=>v.revision).join(':');
-}
 export async function allUnifiedTasks(api:FormalApi,signal?:AbortSignal):Promise<Task[]> {
-  const before=await revision(api,signal);
-  const sent=async()=>{
-    const rows:Task[]=[],seen=new Set<string>();let total:number|undefined;
-    for(let page=1;;page++){
-      const value=await api.api<Page<Task>>(leader+'/tasks?page_size=100&page='+page,undefined,{signal});
-      if(!Array.isArray(value.items)||!Number.isSafeInteger(value.total)||value.total<0||value.page!==page||value.page_size!==100||total!==undefined&&total!==value.total)throw Error('发出事项分页已变化，请重新读取');
-      total=value.total;
-      for(const item of value.items){if(seen.has(item.id))throw Error('事项分页重复');seen.add(item.id);rows.push(sentTask(item));}
-      if(rows.length===total)return rows;
-      if(!value.items.length||rows.length>total)throw Error('事项列表不完整');
-    }
-  };
-  const own=async(path:string)=>{
-    const value=await api.api<{items:RawTask[];complete:boolean;total:number}>(employee+path,undefined,{signal});
-    if(value.complete!==true||!Array.isArray(value.items)||value.total!==value.items.length)throw Error('收到事项列表不完整');
-    return value.items.map(v=>received(v,api));
-  };
-  const [outgoing,tasks,requests]=await Promise.all([sent(),own('/tasks'),own('/requests')]);
-  if(before!==await revision(api,signal))throw Error('读取期间事项已变化，请重新读取');
-  // A self-assigned item is shown once, with the processing action taking priority.
+  const value=await api.api<{contract_version:string;revision:string;complete:boolean;outgoing:Task[];tasks:RawTask[];requests:RawTask[];totals:Record<string,number>}>(leader+'/workbench-snapshot',undefined,{signal});
+  if(value.contract_version!=='workbench.snapshot.v1'||value.complete!==true||typeof value.revision!=='string')throw Error('任务快照无法核对');
+  for(const key of ['outgoing','tasks','requests'] as const){
+    const rows=value[key];
+    if(!Array.isArray(rows)||value.totals?.[key]!==rows.length||new Set(rows.map(t=>t.id)).size!==rows.length||rows.some(t=>!t.id||!Number.isSafeInteger(t.version)))throw Error('任务快照不完整');
+  }
+  const outgoing=value.outgoing.map(sentTask),incoming=[...value.tasks,...value.requests].map(t=>received(t,api));
   const unique=new Map(outgoing.map(t=>[t.id,t]));
-  for(const item of [...tasks,...requests])unique.set(item.id,item);
+  for(const item of incoming)unique.set(item.id,item);
   return [...unique.values()];
 }
 export async function listUnifiedTasks(api:FormalApi,params:URLSearchParams,signal?:AbortSignal):Promise<Page<Task>> {
-  const all=await allUnifiedTasks(api,signal),get=(name:string)=>params.get(name)||'';
+  return filterUnifiedTasks(await allUnifiedTasks(api,signal),params);
+}
+const taskDay=new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit'});
+export function filterUnifiedTasks(all:Task[],params:URLSearchParams):Page<Task> {
+  const get=(name:string)=>params.get(name)||'';
   const q=get('q').toLocaleLowerCase(),relationship=get('relationship'),status=get('status'),kind=get('kind'),attention=get('attention');
   const items=all.filter(t=>{
-    const date=t.due_at?new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date(t.due_at)):'';
+    const date=t.due_at?taskDay.format(new Date(t.due_at)):'';
     return (!relationship||relationship==='all'||t.relationship===relationship||relationship==='sent'&&t.sent_by_me)&&(!status||status==='all'||t.status===status)&&(!kind||kind==='all'||t.kind===kind)&&(!attention||attention==='all'||t.attention?.includes(attention))&&(!q||[t.id,t.title,t.assignee?.name,t.created_by?.name].join(' ').toLocaleLowerCase().includes(q))&&(!get('department')||t.assignee?.department===get('department'))&&(!get('due_from')||!!date&&date>=get('due_from'))&&(!get('due_to')||!!date&&date<=get('due_to'))&&(!get('no_due')||t.no_due===true);
   });
   const page=Math.max(1,Number(get('page'))||1),size=Math.max(1,Number(get('page_size'))||20);

@@ -74,6 +74,26 @@ def register(app,employee_auth):
   cfg,_=personal_auth.policy();user['owner_scope_sha256']=scope_hash(cfg)
   expected,guard=review_fence(db,req);db.info['employee_expected_authorization']=expected;db.info['employee_commit_guard']=guard
   return user
+ # Capture each role's guard before the other dependency updates db.info.
+ def snapshot_owner(user=Depends(owner),db=Depends(m.dbdep)):
+  return user,db.info['employee_commit_guard']
+ @app.get('/api/v1/leader/workbench-snapshot')
+ def workbench_snapshot(leader_scope=Depends(snapshot_owner),employee=Depends(employee_auth),db=Depends(m.dbdep)):
+  from app.leader_console import scoped_items
+  from app.employee_api import tasks,view,owned,LIMIT
+  user,leader_guard=leader_scope
+  employee_guard=db.info['employee_commit_guard']
+  before=[visible_revision(db,user,'leader'),visible_revision(db,employee,'employee')]
+  outgoing=scoped_items(db,user)
+  incoming=[view(row) for row in tasks(db,employee)]
+  requests=[m._view(row) for row in db.scalars(select(Record).where(Record.organization_id==m.ORG,Record.kind=='task_request').order_by(Record.created_at.desc())) if owned(unpack(row),employee)]
+  if len(requests)>LIMIT:m.fail('EMPLOYEE_TASK_SET_TOO_LARGE',503)
+  after=[visible_revision(db,user,'leader'),visible_revision(db,employee,'employee')]
+  if before!=after:m.fail('WORKBENCH_SNAPSHOT_CHANGED',409)
+  leader_guard();employee_guard()
+  return JSONResponse({'contract_version':'workbench.snapshot.v1','revision':':'.join(after),
+   'outgoing':outgoing,'tasks':incoming,'requests':requests,'complete':True,
+   'totals':{'outgoing':len(outgoing),'tasks':len(incoming),'requests':len(requests)}},headers={'Cache-Control':'no-store'})
  from app.task_attachments import register as register_attachments
  register_attachments(app,'leader',owner)
  for role in ('leader','employee'):

@@ -13,7 +13,7 @@ export function Popup(props:ComponentProps<typeof BasePopup>){
   const root=document.getElementById('root');if(locks++===0)originalInert=root?.inert||false;
   if(root)root.inert=true;
   const focusFirst=()=>{if(el){const close=el.querySelector<HTMLElement>('button[aria-label^="关闭"]');(close||el).focus({preventScroll:true});}};
-  const setup=()=>{if(el)return;el=body.current;if(!el)return;layers.push(el);const heading=el.querySelector('h2');if(heading){heading.id=titleId;el.setAttribute('aria-labelledby',titleId);}focusFirst();};
+  const setup=()=>{if(el)return;el=body.current;if(!el)return;layers.push(el);const heading=el.querySelector('h2');if(heading){heading.id=titleId;el.setAttribute('aria-labelledby',titleId);}if(!el.contains(document.activeElement))focusFirst();};
   const frame=requestAnimationFrame(()=>{setup();if(!el){observer=new MutationObserver(()=>{if(body.current){observer?.disconnect();setup();}});observer.observe(document.body,{childList:true,subtree:true});}});
   const isTop=()=>el&&layers.at(-1)===el&&!document.querySelector('[data-formal-leave-confirm]')&&!Array.from(document.querySelectorAll('.adm-dialog')).some(n=>n.getBoundingClientRect().width>0);
   const key=(e:KeyboardEvent)=>{

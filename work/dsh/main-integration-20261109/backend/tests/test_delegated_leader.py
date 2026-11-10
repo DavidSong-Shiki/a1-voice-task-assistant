@@ -52,6 +52,8 @@ def test_delegate_isolation_assignment_receipt_and_revoke(employee, monkeypatch)
     assert len(session['actor_binding_sha256']) == 64
     assert ok(owner.get('/api/v1/auth/session'))['user']['id'] == 'pilot-owner'
     assert ok(delegate.get(E+'/tasks'))['items'] == []
+    snapshot = ok(delegate.get(L+'/workbench-snapshot'))
+    assert snapshot['outgoing'] == [] and snapshot['tasks'] == [] and snapshot['requests'] == []
     assert delegate.get(L+'/push/receipts').status_code == 403
     assert delegate.get(L+'/departments').status_code == 403
     assert delegate.get(L+'/tasks/'+owner_task['id']).status_code == 404

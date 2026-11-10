@@ -30,10 +30,16 @@ export interface Config {
     [key: string]: unknown;
   };
 }
+// Both legacy and current restricted assignment contracts use the scoped
+// employee endpoint. Never infer full-company browsing from the owner's role.
+export function scopedDirectory(config: Config, session: Session) {
+  return Boolean(session.user.access_scope || config.scope?.assignment);
+}
 export class ApiError extends Error {
   constructor(public status: number, public code: string, message: string) {super(message);}
 }
 const labels: Record<string,string> = {
+  WORKBENCH_SNAPSHOT_CHANGED:'读取期间任务有更新，请重新读取。',
   AUTH_REQUIRED: '请在钉钉重新登录',
   NOT_FOUND: '该记录不存在或当前账号无权访问',
   VERSION_CONFLICT: '记录已更新，请刷新后重新核对',

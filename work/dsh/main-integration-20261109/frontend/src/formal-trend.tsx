@@ -6,8 +6,16 @@ type TrendTask=Task & {created_at?:string;reviews?:{decision:string;updated_at?:
 const shanghaiDay=new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit'});
 const timestamp=(value?:string)=>value&&/(?:Z|[+-]\d{2}:?\d{2})$/i.test(value)?Date.parse(value):NaN;
 
+export function currentWeekDates(now=Date.now()) {
+  const today=shanghaiDay.format(now);
+  const midnight=Date.parse(today+'T00:00:00+08:00');
+  const weekday=new Date(today+'T00:00:00Z').getUTCDay();
+  const monday=midnight-((weekday+6)%7)*86400000;
+  return Array.from({length:7},(_,index)=>shanghaiDay.format(monday+index*86400000));
+}
+
 export async function loadTrend(api:FormalApi,signal:AbortSignal,now=Date.now()) {
-  const dates=Array.from({length:7},(_,index)=>shanghaiDay.format(now-(6-index)*86400000));
+  const dates=currentWeekDates(now);
   const days=new Map(dates.map(date=>[date,{date,created:0,completed:0}]));
   let createdKnown=true,completedKnown=true,total:number|undefined;
   const seen=new Set<string>();
@@ -32,5 +40,5 @@ export async function loadTrend(api:FormalApi,signal:AbortSignal,now=Date.now())
       if(bucket)bucket.completed++;
     }
   }
-  return {days:[...days.values()],createdKnown,completedKnown,total:seen.size,counts,attention,priority};
+  return {tasks,days:[...days.values()],createdKnown,completedKnown,total:seen.size,counts,attention,priority};
 }

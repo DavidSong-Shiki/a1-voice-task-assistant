@@ -85,7 +85,7 @@ def delegate_allowed(method,path):
     if path.startswith('/api/v1/employee/'):return True
     if not path.startswith(leader):return False
     resource=path.removeprefix(leader)
-    return resource in ('config','tasks','overview','attention','history','revision','directory/status','text-commands','assignments') or any(
+    return resource in ('config','tasks','overview','attention','history','workbench-snapshot','revision','directory/status','text-commands','assignments') or any(
         re.fullmatch(pattern,resource) for pattern in (
             r'employees(?:/dt-user-[a-f0-9]{64})?',
             r'recordings(?:/delete|/'+uid+r'(?:/(?:audio|restore|cancel-dispatch|transcript|instruction))?)?',
@@ -116,7 +116,7 @@ def allowed(method,path):
     if method=='GET' and path in ('/api/v1/leader/attachments/capabilities','/api/v1/employee/attachments/capabilities'):return True
     if method in ('GET','PUT','DELETE') and re.fullmatch(ROUTE,path):return True
     uid=r'[a-f0-9-]{36}'
-    if method=='GET' and path in ('/api/v1/leader/revision','/api/v1/employee/revision'):return True
+    if method=='GET' and path in ('/api/v1/leader/revision','/api/v1/employee/revision','/api/v1/leader/workbench-snapshot'):return True
     if method=='GET' and (path in ('/api/v1/leader/messages','/api/v1/leader/push/status','/api/v1/leader/push/receipts','/api/v1/employee/push/status','/api/v1/employee/push/receipts') or re.fullmatch('/api/v1/leader/tasks/'+uid+'/review-receipts/'+uid,path)):return True
     if method=='GET' and re.fullmatch('/api/v1/(?:(?:leader|employee)/messages|leader/notifications)/bulk-receipts/'+uid,path):return True
     if method=='POST' and (path=='/api/v1/leader/messages/bulk' or re.fullmatch('/api/v1/leader/tasks/'+uid+'/messages',path)):return True

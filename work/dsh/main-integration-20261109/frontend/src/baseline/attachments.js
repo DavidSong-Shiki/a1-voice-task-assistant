@@ -90,15 +90,14 @@ export function mountAttachmentPicker({root,draft,limits,upload,remove,isCurrent
  const accept=limits.types.join(',');
  const images=limits.types.filter(type=>/^\.(jpe?g|png|webp|gif|bmp|hei[cf])$/i.test(type)).join(',');
  const choose=(text,types)=>{
-  const input=node('input');input.type='file';input.accept=types;input.multiple=true;input.hidden=true;
-  const control=button(text,()=>input.click());
-  control.className='upload-label';
+  const input=node('input');input.type='file';input.accept=types;input.multiple=true;input.setAttribute('aria-label',text);
+  const control=node('label',text,'upload-label attachment-native-picker');
   input.onchange=()=>{const files=[...input.files];input.value='';add(files);};
-  tools.append(control,input);
-  return control;
+  control.append(input);tools.append(control);
+  return input;
  };
  const buttons=[choose('选择照片',images||accept),choose('选择文件',accept)];
- root.append(label,tools,node('small',limits.maxCount+' 个以内 · 文档 '+sizeLabel(limits.maxFile)+' / 照片 '+sizeLabel(limits.maxPhoto)+' · 合计 '+sizeLabel(limits.maxTotal)+' · 照片由服务端压缩至 '+limits.maxEdge+'px / '+sizeLabel(limits.maxOutput)+' 以内'+(limits.heic?' · HEIC / HEIF 自动转 JPEG':' · 当前未开放 HEIC / HEIF 自动处理'), 'attachment-limit'),status,list);
+ root.append(label,tools,node('small','支持格式：'+limits.types.map(type=>type.replace(/^\./,'').toUpperCase()).join('、'),'attachment-formats'),node('small',limits.maxCount+' 个以内 · 文档 '+sizeLabel(limits.maxFile)+' / 照片 '+sizeLabel(limits.maxPhoto)+' · 合计 '+sizeLabel(limits.maxTotal)+' · 照片由服务端压缩至 '+limits.maxEdge+'px / '+sizeLabel(limits.maxOutput)+' 以内'+(limits.heic?' · HEIC / HEIF 自动转 JPEG':' · 当前未开放 HEIC / HEIF 自动处理'), 'attachment-limit'),status,list);
  const enabled=()=>draft.active&&isCurrent()&&!draft.locked;
  const rerender=()=>draft.draw?.();
  function draw(){
