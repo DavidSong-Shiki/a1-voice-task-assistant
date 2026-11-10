@@ -80,7 +80,7 @@ def delegate_allowed(method,path):
     if path in ('/api/v1/auth/session','/api/v1/auth/logout'):return True
     if path.startswith('/api/v1/demo-mvp/'):
         if method=='GET' and path.rsplit('/',1)[-1] in ('members','tasks','requests'):return True
-        return re.fullmatch(r'/api/v1/demo-mvp/(?:session|inputs(?:/'+uid+r'(?:/confirm|/review-directory)?)?|tasks/'+uid+r'/review)',path) is not None
+        return re.fullmatch(r'/api/v1/demo-mvp/(?:session|inputs(?:/'+uid+r'(?:/confirm|/review-directory|/delete)?)?|tasks/'+uid+r'/review)',path) is not None
     leader='/api/v1/leader/'
     if path.startswith('/api/v1/employee/'):return True
     if not path.startswith(leader):return False
@@ -136,7 +136,7 @@ def allowed(method,path):
         if method=='GET' and path.rsplit('/',1)[-1] in ('members','tasks','requests'):return True
         return re.fullmatch(r'/api/v1/demo-mvp/(?:inputs|tasks|requests)/'+uid,path) is not None
     if method=='POST':
-        return re.fullmatch(r'/api/v1/leader/person-selections/'+uid+r'/select',path) is not None or path in ('/api/v1/leader/notifications/read-all','/api/v1/leader/notifications/clear-all','/api/v1/leader/notifications/bulk','/api/v1/leader/text-commands','/api/v1/leader/assignments') or re.fullmatch(r'/api/v1/leader/notifications/'+uid+r'/read',path) is not None or path in ('/api/v1/auth/logout','/api/v1/demo-mvp/inputs','/api/v1/leader/recordings','/api/v1/leader/recordings/delete') or re.fullmatch(r'/api/v1/demo-mvp/inputs/'+uid+r'/(?:confirm|review-directory)',path) is not None or re.fullmatch(r'/api/v1/leader/recordings/'+uid+r'/(?:transcript|instruction|restore|cancel-dispatch)',path) is not None or re.fullmatch(r'/api/v1/leader/text-commands/'+uid+r'/(?:cancel)',path) is not None
+        return re.fullmatch(r'/api/v1/leader/person-selections/'+uid+r'/select',path) is not None or path in ('/api/v1/leader/notifications/read-all','/api/v1/leader/notifications/clear-all','/api/v1/leader/notifications/bulk','/api/v1/leader/text-commands','/api/v1/leader/assignments') or re.fullmatch(r'/api/v1/leader/notifications/'+uid+r'/read',path) is not None or path in ('/api/v1/auth/logout','/api/v1/demo-mvp/inputs','/api/v1/leader/recordings','/api/v1/leader/recordings/delete') or re.fullmatch(r'/api/v1/demo-mvp/inputs/'+uid+r'/(?:confirm|review-directory|delete)',path) is not None or re.fullmatch(r'/api/v1/leader/recordings/'+uid+r'/(?:transcript|instruction|restore|cancel-dispatch)',path) is not None or re.fullmatch(r'/api/v1/leader/text-commands/'+uid+r'/(?:cancel)',path) is not None
     return method=='PUT' and re.fullmatch(r'/api/v1/leader/recordings/'+uid+r'/audio',path) is not None
 
 def rate(db,req,kind,maximum):

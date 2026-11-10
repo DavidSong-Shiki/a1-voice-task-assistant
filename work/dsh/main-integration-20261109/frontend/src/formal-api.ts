@@ -51,6 +51,7 @@ const labels: Record<string,string> = {
   DIRECTORY_NOT_READY: '通讯录尚未准备好，请稍后重新读取或联系管理员。',
   DIRECTORY_DISPATCH_DISABLED: '通讯录下派授权已停用，请联系管理员。',
   DIRECTORY_VERSION_CHANGED: '组织目录已更新，请按新目录重审',
+  DIRECTORY_REVIEW_REQUIRED: '通讯录需要重新核对，请按最新目录重审。',
   CSRF_REQUIRED: '会话校验失败，请重新登录',
   FEATURE_DISABLED: '当前会话未开放该功能',
   ORIGIN_REJECTED: '当前入口未获授权',

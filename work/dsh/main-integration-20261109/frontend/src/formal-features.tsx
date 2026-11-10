@@ -17,10 +17,12 @@ import {mountInbox,mountPush,requestSha} from './baseline/lifecycle.js';
 import {createDirectoryService} from './baseline/directory-service.js';
 import {createRecordingManagementState,renderRecordingManagement} from './baseline/recording-management.js';
 import {renderPersonSelection} from './baseline/person-selection.js';
-import {scopedDirectory,FormalApi,csrf,idPath,leader,type Config,type Session} from './formal-api';
+import {ApiError,scopedDirectory,FormalApi,csrf,idPath,leader,type Config,type Session} from './formal-api';
 import {Empty,Read,TaskRows,assertId,definitelyRejected,fmt,kinds,readTask,sameAudio,statuses,useLoad,useMutation,type List,type Page,type Person,type Target,type Task} from './formal-data';
 
 const confirmationLabels:Record<string,string>={confirmed:'已确认',unconfirmed:'无法核实',exception:'核实有异常'};
+const directoryReviewCodes=new Set(['DIRECTORY_VERSION_CHANGED','DIRECTORY_REVIEW_REQUIRED','DIRECTORY_STALE','DIRECTORY_SYNC_RUNNING','DIRECTORY_SYNC_FAILED','DIRECTORY_NOT_READY']);
+const networkError=(message:string)=>(error:unknown)=>error instanceof TypeError?Error(message):error;
 
 type WithOpen = {api:FormalApi;open:(target:Target)=>void};
 type RefreshProps = {tick:number;refresh:()=>void};
@@ -586,16 +588,165 @@ const editorRejected=(error:unknown)=>definitelyRejected(error)&&![408,429].incl
 type RequestAttempt = {path:string;body:Record<string,unknown>};
 function useAttempt(key:string) {
   const [initial]=useState(()=>{
-    try{return {attempt:key?JSON.parse(localStorage.getItem(key)||'null') as RequestAttempt|null:null,error:''};}
-    catch{return {attempt:null,error:'本机原请求记录无法读取，已停止提交。'};}
+    let raw:unknown=null,present=false;
+    try{
+      if(key){
+        const stored=localStorage.getItem(key);
+        if(stored!==null){present=true;raw=JSON.parse(stored) as unknown;}
+      }
+      return {raw,present,error:''};
+    }
+    catch{return {raw:null,present:true,error:'本机原请求记录无法读取，已停止提交。'};}
   });
-  const [attempt,setAttempt]=useState(initial.attempt);
+  // Callers that already understand a specific request shape keep using `attempt`;
+  // consumers that validate shapes use the untouched `rawAttempt` plus `present`
+  // (a stored JSON null/false/0/"" is still a corrupted record, not "no record").
+  const [rawAttempt,setRawAttempt]=useState<unknown>(initial.raw);
+  const [present,setPresent]=useState(initial.present);
+  const [error,setError]=useState(initial.error);
   function save(value:RequestAttempt|null) {
-    if(initial.error||!key)throw Error(initial.error||'当前账号范围无法核对');
+    if(error||!key)throw Error(error||'当前账号范围无法核对');
     if(value)localStorage.setItem(key,JSON.stringify(value));else localStorage.removeItem(key);
-    setAttempt(value);
+    setRawAttempt(value);
+    setPresent(!!value);
   }
-  return {attempt,save,error:initial.error};
+  // Cleanup must not be able to block a completed request or trigger a resend.
+  // Returns whether the persistent record was actually removed.
+  function discard():boolean {
+    let removed=true;
+    try {if(key)localStorage.removeItem(key);} catch {removed=false;}
+    setRawAttempt(null);
+    setPresent(false);
+    if(removed)setError('');
+    return removed;
+  }
+  return {attempt:rawAttempt as RequestAttempt|null,rawAttempt,present,save,discard,error};
+}
+const editStorageKey=(binding:string,inputId:string,version:number)=>'a1-v2-action-edit:'+binding+':'+inputId+':'+version;
+const recoveryStorageKey=(binding:string,inputId:string)=>'a1-v2-action-edit-recovery:'+binding+':'+inputId;
+type StoredOperation='confirm'|'review-directory';
+type MigrationRecord={version:1;binding:string;input_id:string;from_version:number;to_version:number;path:string;idempotency_key:string;actions:Action[];created_at:string};
+const storedOperation=(path:unknown):StoredOperation|undefined=>typeof path!=='string'?undefined:path.endsWith('/review-directory')?'review-directory':path.endsWith('/confirm')?'confirm':undefined;
+function isPlainRecord(value:unknown):value is Record<string,unknown> {
+  return typeof value==='object'&&value!==null&&!Array.isArray(value);
+}
+// A request attempt is only usable for the draft it was stored for. Validate the whole
+// shape before any use; malformed records must reach the recovery UI instead of rendering.
+function requestAttemptProblem(input:Input,attempt:unknown):string {
+  if(!isPlainRecord(attempt))return '本机原请求记录无法读取，已停止提交。';
+  const path=attempt.path;
+  if(typeof path!=='string'||!path)return '本机原请求记录无法读取，已停止提交。';
+  const operation=storedOperation(path);
+  if(!operation)return '本机原请求记录无法读取，已停止提交。';
+  if(path!=='/inputs/'+idPath(input.id)+'/'+operation)return '本机原请求记录与当前草稿不一致，已停止提交。';
+  const body=attempt.body;
+  if(!isPlainRecord(body))return '本机原请求记录不完整，已停止提交。';
+  if(!Number.isSafeInteger(body.version)||typeof body.idempotency_key!=='string'||!body.idempotency_key)return '本机原请求记录不完整，已停止提交。';
+  if(body.manual_text_usable!==undefined&&typeof body.manual_text_usable!=='boolean')return '本机原请求记录不完整，已停止提交。';
+  // The backend Confirm contract requires 1-20 Card items. A record that would be
+  // rejected with 422 must reach the local recovery UI before any replay attempt.
+  if(operation==='confirm'){
+    const cards=body.actions;
+    if(!Array.isArray(cards)||cards.length<1||cards.length>20)return '本机原请求记录不完整，已停止提交。';
+    const categories=['report','confirmation','execution','query'];
+    const optionalString=(value:unknown)=>value===undefined||value===null||typeof value==='string';
+    for(const card of cards){
+      if(!isPlainRecord(card))return '本机原请求记录不完整，已停止提交。';
+      if(typeof card.action_id!=='string'||!card.action_id)return '本机原请求记录不完整，已停止提交。';
+      if(typeof card.category!=='string'||!categories.includes(card.category))return '本机原请求记录不完整，已停止提交。';
+      if(typeof card.title!=='string'||!card.title.trim()||card.title.length>1000)return '本机原请求记录不完整，已停止提交。';
+      if(!optionalString(card.assignee_id)||!optionalString(card.due_at)||!optionalString(card.linked_task_id))return '本机原请求记录不完整，已停止提交。';
+      if(card.no_due!==undefined&&typeof card.no_due!=='boolean')return '本机原请求记录不完整，已停止提交。';
+      if(card.notify!==undefined&&typeof card.notify!=='boolean')return '本机原请求记录不完整，已停止提交。';
+    }
+  }
+  return '';
+}
+function validEditedActions(value:unknown,expected:Action[]):value is Action[] {
+  return Array.isArray(value)&&value.length===expected.length&&value.every((action,index)=>{
+    if(!action||typeof action!=='object')return false;
+    const item=action as Action;
+    return typeof item.action_id==='string'&&item.action_id.length>0&&item.action_id===expected[index]?.action_id&&typeof item.title==='string';
+  });
+}
+function readStoredJson(key:string):{found:boolean;corrupt:boolean;value:unknown} {
+  let raw:string|null=null;
+  try{raw=localStorage.getItem(key);}catch{return {found:false,corrupt:true,value:null};}
+  if(raw===null)return {found:false,corrupt:false,value:null};
+  try{return {found:true,corrupt:false,value:JSON.parse(raw)};}catch{return {found:true,corrupt:true,value:null};}
+}
+function removeStorageKey(key:string){try{localStorage.removeItem(key);}catch{}}
+function mergeEditedActions(reviewed:Action[],local:Action[]):Action[] {
+  return reviewed.map(action=>{
+    const edited=local.find(item=>item.action_id===action.action_id);
+    if(!edited)return action;
+    return {...action,category:edited.category,title:edited.title,assignee_id:edited.assignee_id,due_at:edited.due_at,no_due:edited.no_due,linked_task_id:edited.linked_task_id};
+  });
+}
+function recoveryActionsText(actions:Action[]):string {
+  return actions.map((action,index)=>[
+    '事项 '+(index+1)+'：'+action.title,
+    '类型：'+(kinds[action.category]||action.category),
+    '接收人：'+(action.assignee_id||action.person_resolution?.selected_id||'未选择'),
+    '期限：'+(action.no_due?'不设截止时间':action.due_at||'未选择'),
+    '关联任务：'+(action.linked_task_id||'无'),
+  ].join('\n')).join('\n\n');
+}
+function parseMigrationRecord(value:unknown,binding:string,input:Input):MigrationRecord|'stale'|null {
+  if(!value||typeof value!=='object')return null;
+  const record=value as Partial<MigrationRecord>;
+  if(record.version!==1||record.binding!==binding||record.input_id!==input.id)return null;
+  if(!Number.isSafeInteger(record.from_version)||!Number.isSafeInteger(record.to_version))return null;
+  if(record.to_version!==input.version)return record.to_version!<input.version?'stale':null;
+  if(!(record.from_version!<record.to_version))return null;
+  if(typeof record.path!=='string'||storedOperation(record.path)!=='review-directory'||!record.path.startsWith('/inputs/'+idPath(input.id)+'/'))return null;
+  if(typeof record.idempotency_key!=='string'||!record.idempotency_key)return null;
+  if(!validEditedActions(record.actions,input.actions??[]))return null;
+  return record as MigrationRecord;
+}
+function saveReviewedActions(record:MigrationRecord):{ok:true}|{ok:false;message:string} {
+  const message='目录重审已完成，但修改未能保存到本机（本机存储空间不足或不可用）。请保持页面打开，重试保存或复制修改内容；重试不会重复重审。';
+  try{localStorage.setItem(recoveryStorageKey(record.binding,record.input_id),JSON.stringify(record));}catch{}
+  const editKey=editStorageKey(record.binding,record.input_id,record.to_version);
+  const existing=readStoredJson(editKey);
+  if(existing.found&&!existing.corrupt&&validEditedActions(existing.value,record.actions))return {ok:true};
+  try{localStorage.setItem(editKey,JSON.stringify(record.actions));}catch{return {ok:false,message};}
+  return {ok:true};
+}
+function attemptReviewState(input:Input,attempt:unknown):{requestVersion:number;idempotencyKey:string;path:string}|null {
+  if(requestAttemptProblem(input,attempt))return null;
+  if(!isPlainRecord(attempt))return null;
+  const path=attempt.path as string;
+  if(storedOperation(path)!=='review-directory')return null;
+  const body=attempt.body as Record<string,unknown>;
+  const requestVersion=Number(body.version),idempotencyKey=body.idempotency_key as string;
+  if(!Number.isSafeInteger(requestVersion)||typeof idempotencyKey!=='string'||!idempotencyKey)return null;
+  if(requestVersion>=input.version)return null;
+  return {requestVersion,idempotencyKey,path};
+}
+function findRecovery(binding:string,input:Input,attempt:unknown):MigrationRecord|null {
+  const key=recoveryStorageKey(binding,input.id);
+  const stored=readStoredJson(key);
+  if(stored.found){
+    if(stored.corrupt)removeStorageKey(key);
+    else {
+      const parsed=parseMigrationRecord(stored.value,binding,input);
+      if(parsed==='stale')removeStorageKey(key);
+      else if(parsed)return parsed;
+      else removeStorageKey(key);
+    }
+  }
+  const state=attemptReviewState(input,attempt);
+  if(!state)return null;
+  const current=readStoredJson(editStorageKey(binding,input.id,input.version));
+  if(current.found&&!current.corrupt&&validEditedActions(current.value,input.actions??[])){
+    // A previous migration already wrote the target version but left the request
+    // record behind (cleanup failure/crash). Keep the target edits and clean up.
+    return {version:1,binding,input_id:input.id,from_version:state.requestVersion,to_version:input.version,path:state.path,idempotency_key:state.idempotencyKey,actions:current.value,created_at:new Date().toISOString()};
+  }
+  const saved=readStoredJson(editStorageKey(binding,input.id,state.requestVersion));
+  if(!saved.found||saved.corrupt||!validEditedActions(saved.value,input.actions??[]))return null;
+  return {version:1,binding,input_id:input.id,from_version:state.requestVersion,to_version:input.version,path:state.path,idempotency_key:state.idempotencyKey,actions:mergeEditedActions(input.actions??[],saved.value),created_at:new Date().toISOString()};
 }
 function WorkflowSteps({step}:{step:number}) {
   return <div className="steps" aria-label="指令工作流">{['记录安排','核对事项','处理结果'].map((label,index)=><span key={label} className={step>=index?'active':''} aria-current={step===index?'step':undefined}><b>{index+1}</b>{label}</span>)}</div>;
@@ -638,25 +789,18 @@ export function Compose({api,binding,onDraft}:{api:FormalApi;binding:string;onDr
       <button type="submit" value="save" disabled={locked}>存草稿</button><button className="formal-primary" type="submit" value="continue" disabled={locked}>整理并核对<ArrowRight size={16}/></button></>}</div>
   </form>;
 }
-export function DraftList({api,tick,refresh,open}:WithOpen & RefreshProps) {
+export function DraftList({api,tick,refresh,open,session}:WithOpen & RefreshProps & {session:Session}) {
   const state=useLoad('drafts'+tick,signal=>api.api<List<Input>>('/inputs',undefined,{signal}));
   const [revealed,setRevealed]=useState<string|null>(null),[deleting,setDeleting]=useState<Input|null>(null);
   const [feedback,setFeedback]=useState('');
   const mutation=useMutation();
-  const deletingLock=useRef(false);
-  async function remove(){
-    if(!deleting||deletingLock.current)return;
-    deletingLock.current=true;
-    try{await mutation.run(async()=>{
-      await api.api('/inputs/'+idPath(deleting.id)+'/delete',{version:deleting.version,idempotency_key:crypto.randomUUID()});
-      setDeleting(null);setRevealed(null);setFeedback('草稿已删除');refresh();
-    });}finally{deletingLock.current=false;}
-  }
+  const binding=scope(session);
+  function finishDelete(){setDeleting(null);setRevealed(null);setFeedback('草稿已删除');refresh();}
   return <><Read state={state} retry={refresh}>{data=>{
     const drafts=data.items.filter(item=>item.state==='draft');
     return drafts.length?<section className="draft-list" aria-label="指令草稿列表">
       <div className="draft-list-meta"><span>{drafts.length} 条待下派</span><small>点击继续编辑 · 左滑删除</small></div>
-      {drafts.map(item=><SwipeDraft key={item.id} label={item.text} opened={revealed===item.id} onReveal={value=>setRevealed(value?item.id:null)} onOpen={()=>open({kind:'input',id:item.id})} onDelete={()=>setDeleting(item)} deletable={item.can_delete===true}>
+      {drafts.map(item=><SwipeDraft key={item.id} label={item.text} opened={revealed===item.id} onReveal={value=>setRevealed(value?item.id:null)} onOpen={()=>open({kind:'input',id:item.id})} onDelete={()=>{mutation.setFeedback('');setDeleting(item);}} deletable={item.can_delete===true}>
         <span className="draft-label"><FileText aria-hidden="true" size={17}/><span>待下派</span><small>{item.actions?.length??0} 项事项</small></span>
         <strong className="draft-title">{item.text}</strong>
         <span className="draft-bottom"><span>{fmt(item.created_at)}</span><span>精确下派<ChevronRight size={16} aria-hidden="true"/></span></span>
@@ -664,8 +808,36 @@ export function DraftList({api,tick,refresh,open}:WithOpen & RefreshProps) {
     </section>:<Empty>暂无待下派草稿</Empty>;
   }}</Read><p className="draft-feedback" role="status">{feedback}</p>
   <Popup visible={!!deleting} position="bottom" bodyClassName="sheet-popup draft-delete-sheet" onMaskClick={()=>{if(!mutation.busy)setDeleting(null);}} destroyOnClose>
-    {deleting&&<div className="draft-delete-dialog"><span className="draft-delete-icon"><Trash2 size={24} aria-hidden="true"/></span><h2>删除这条草稿？</h2><p className="draft-delete-excerpt">{deleting.text}</p><p>删除后无法恢复，已下派的任务不受影响。</p>{mutation.feedback&&<p role="alert" className="error-banner">{mutation.feedback}</p>}<div className="draft-delete-actions"><button autoFocus type="button" disabled={mutation.busy} onClick={()=>setDeleting(null)}>保留草稿</button><button type="button" className="danger" disabled={mutation.busy} onClick={()=>void remove()}>{mutation.busy?'正在删除…':'删除草稿'}</button></div></div>}
+    {deleting&&<DeleteDraftDialog key={deleting.id} {...{api,input:deleting,binding,mutation}} onClose={()=>setDeleting(null)} onDeleted={finishDelete}/>}
   </Popup></>;
+}
+function DeleteDraftDialog({api,input,binding,mutation,onClose,onDeleted}:{api:FormalApi;input:Input;binding?:string;mutation:ReturnType<typeof useMutation>;onClose:()=>void;onDeleted:()=>void}) {
+  const storage=useAttempt(binding?'a1-v2-input-delete:'+binding+':'+input.id:'');
+  const blocked=!binding||!!storage.error;
+  function remove(){
+    if(blocked)return;
+    void mutation.run(async()=>{
+      const write=storage.attempt??{path:'/inputs/'+idPath(input.id)+'/delete',body:{version:input.version,idempotency_key:crypto.randomUUID()}};
+      if(!storage.attempt)storage.save(write);
+      try{
+        const result=assertId(await api.api<Input>(write.path,write.body),input.id);
+        if(result.state!=='deleted'||result.version<=Number(write.body.version))throw Error('删除回执待核对，请读取当前草稿状态。');
+        if(!api.current)return;
+        storage.save(null);onDeleted();
+      }catch(error){
+        if(editorRejected(error)){
+          storage.save(null);
+          if(definitelyRejected(error)&&error.status===409)throw Error('草稿状态已变化，请返回刷新后重新确认。');
+        }
+        throw networkError('网络中断，删除结果待核对；请重试核对，不会重复删除。')(error);
+      }
+    });
+  }
+  return <div className="draft-delete-dialog"><span className="draft-delete-icon"><Trash2 size={24} aria-hidden="true"/></span><h2>删除这条草稿？</h2><p className="draft-delete-excerpt">{input.text}</p><p>删除后无法恢复，已下派的任务不受影响。</p>
+    {storage.attempt&&<p role="status">上次删除请求结果待核对，将复用原请求标识核对，不会重复删除。</p>}
+    {blocked&&<p role="alert" className="error-banner">{storage.error||'当前账号范围无法核对，不能发起删除。'}</p>}
+    {mutation.feedback&&<p role="alert" className="error-banner">{mutation.feedback}</p>}
+    <div className="draft-delete-actions"><button autoFocus type="button" disabled={mutation.busy} onClick={onClose}>保留草稿</button><button type="button" className="danger" disabled={mutation.busy||blocked} onClick={()=>void remove()}>{mutation.busy?'正在删除…':storage.attempt?'核对删除结果':'删除草稿'}</button></div></div>;
 }
 function Results({items,open}:{items:Outcome[];open:(target:Target)=>void}) {
   if(!items.length)return null;
@@ -710,43 +882,177 @@ function ConfirmDraft({api,input,session,restricted,onChange}:{api:FormalApi;inp
   const [taskQuery,setTaskQuery]=useState('');
   const [search,setSearch]=useState('');
   const tasks=useLoad(search,signal=>api.api<Page<Task>>(leader+'/tasks?page_size=50&q='+idPath(search),undefined,{signal}));
-  const locked=mutation.busy||!!storage.attempt||!!storage.error||draft.error;
+  const [directoryReview,setDirectoryReview]=useState('');
+  const [migration,setMigration]=useState<MigrationRecord|null>(null);
+  const [migrationError,setMigrationError]=useState('');
+  const [recoveryNote,setRecoveryNote]=useState('');
+  const [copyStatus,setCopyStatus]=useState('');
+  const restoreRef=useRef(false);
+  const migrationAlertRef=useRef<HTMLParagraphElement|null>(null);
+  const [attemptProblem,setAttemptProblem]=useState('');
+  const [attemptCopyStatus,setAttemptCopyStatus]=useState('');
+  const [attemptClearFailed,setAttemptClearFailed]=useState(false);
+  const [migrationAlertTick,setMigrationAlertTick]=useState(0);
+  function signalMigrationError(message:string){setMigrationError(message);setMigrationAlertTick(current=>current+1);}
+  const rawAttempt=storage.rawAttempt;
+  const attemptPresent=storage.present;
+  const pendingProblem=attemptPresent?requestAttemptProblem(input,rawAttempt):'';
+  const pendingOperation=attemptPresent&&!pendingProblem?storedOperation((rawAttempt as RequestAttempt).path):undefined;
+  const locked=mutation.busy||attemptPresent||!!storage.error||draft.error||!!pendingProblem||attemptClearFailed;
   const set=(index:number,patch:Partial<Action>)=>draft.write(actions.map((action,i)=>i===index?{...action,...patch}:action));
-  function send(operation:'confirm'|'review-directory') {
-    if(!binding)return;
+  // A directory review bumps the server version. Persist the merged edits before
+  // remounting, and finish the migration across reloads if the local write failed.
+  useEffect(()=>{
+    if(!binding||restoreRef.current)return;
+    restoreRef.current=true;
+    try{
+      const record=findRecovery(binding,input,rawAttempt);
+      if(!record){
+        if(attemptPresent){
+          const problem=requestAttemptProblem(input,rawAttempt);
+          if(problem)setAttemptProblem(problem+' 清除本机记录前请先复制原始记录，清除后重新核对可能重复提交。');
+        }
+        return;
+      }
+      const current=readStoredJson(editStorageKey(binding,input.id,input.version));
+      if(current.found&&!current.corrupt&&validEditedActions(current.value,input.actions??[])){
+        removeStorageKey(editStorageKey(binding,input.id,record.from_version));
+        removeStorageKey(recoveryStorageKey(binding,input.id));
+        storage.discard();
+        setRecoveryNote('目录重审已完成，修改已保存在当前草稿中。');
+        return;
+      }
+      const saved=saveReviewedActions(record);
+      if(!saved.ok){setMigration(record);signalMigrationError(saved.message);return;}
+      draft.write(record.actions);
+      removeStorageKey(editStorageKey(binding,input.id,record.from_version));
+      removeStorageKey(recoveryStorageKey(binding,input.id));
+      storage.discard();
+      setRecoveryNote('目录重审已完成，已恢复上次未保存的修改，请核对后下派。');
+    }catch(error){console.warn('恢复目录重审前的修改失败',error);}
+  },[]);
+  useEffect(()=>{
+    if(!migrationError)return;
+    migrationAlertRef.current?.scrollIntoView({block:'center'});
+    migrationAlertRef.current?.focus({preventScroll:true});
+  },[migrationError,migrationAlertTick]);
+  function finishMigration(record:MigrationRecord) {
+    removeStorageKey(editStorageKey(record.binding,record.input_id,record.from_version));
+    removeStorageKey(recoveryStorageKey(record.binding,record.input_id));
+  }
+  function retryMigration() {
+    const record=migration;
+    if(!record||!binding||mutation.busy)return;
     void mutation.run(async()=>{
-      if(storage.attempt){
-        await api.api('/inputs/'+idPath(input.id));
-        throw Error('已读取当前指令。原提交回执仍待核对，未再次提交。');
-      }
-      const body:Record<string,unknown>={version:input.version,idempotency_key:crypto.randomUUID()};
-      if(operation==='confirm'){
-        body.manual_text_usable=true;
-        body.actions=actions.map(action=>({
-          action_id:action.action_id,category:action.category,title:action.title.trim(),assignee_id:action.category==='query'?null:action.assignee_id||action.person_resolution?.selected_id||null,
-          due_at:action.category!=='query'&&action.due_at?(action.due_at.length===16?action.due_at+':00+08:00':action.due_at):null,no_due:action.category!=='query'&&!!action.no_due,linked_task_id:action.category==='execution'?null:action.linked_task_id||null,notify:false,
-        }));
-      }
-      const write=storage.attempt??{path:'/inputs/'+idPath(input.id)+'/'+operation,body};
-      if(!storage.attempt)storage.save(write);
+      const saved=saveReviewedActions(record);
+      if(!saved.ok){signalMigrationError(saved.message);return;}
+      finishMigration(record);
+      storage.discard();
+      setMigration(null);setMigrationError('');
+      if(record.to_version===input.version){draft.write(record.actions);setRecoveryNote('目录重审后的修改已保存，请核对后下派。');}
+      else onChange();
+    });
+  }
+  function copyMigration() {
+    if(!migration)return;
+    const text=recoveryActionsText(migration.actions);
+    if(!navigator.clipboard?.writeText){setCopyStatus('浏览器不支持自动复制，请在下方展开内容后手动复制。');return;}
+    void navigator.clipboard.writeText(text).then(()=>setCopyStatus('修改内容已复制。')).catch(()=>setCopyStatus('复制失败，请在下方展开内容后手动复制。'));
+  }
+  function copyAttemptRecord() {
+    try{
+      const raw=binding?localStorage.getItem('a1-v2-confirm:'+binding+':'+input.id):null;
+      const text=raw??'（本机没有可读取的原请求记录）';
+      if(!navigator.clipboard?.writeText){setAttemptCopyStatus('浏览器不支持自动复制，请保留当前页面与浏览器数据后联系管理员。');return;}
+      void navigator.clipboard.writeText(text).then(()=>setAttemptCopyStatus('已复制本机原请求记录，请先保存再清除。')).catch(()=>setAttemptCopyStatus('复制失败，请保留浏览器数据后重试。'));
+    }catch{setAttemptCopyStatus('本机原请求记录无法读取。');}
+  }
+  function clearBrokenAttempt() {
+    const removed=storage.discard();
+    if(!removed){
+      setAttemptClearFailed(true);
+      setAttemptCopyStatus('清除本机记录失败：原记录可能仍在，已保持提交锁定。请先复制记录后重试，或刷新页面重试。');
+      return;
+    }
+    setAttemptClearFailed(false);
+    setAttemptProblem('');
+    setAttemptCopyStatus('已清除本机无法核对的原请求记录，请重新核对当前草稿。');
+  }
+  function loadWrite(fallback:StoredOperation):{write:RequestAttempt;operation:StoredOperation} {
+    if(attemptPresent){
+      const problem=requestAttemptProblem(input,rawAttempt);
+      if(problem)throw Error(problem);
+      const attempt=rawAttempt as RequestAttempt;
+      return {write:attempt,operation:storedOperation(attempt.path)!};
+    }
+    const body:Record<string,unknown>={version:input.version,idempotency_key:crypto.randomUUID()};
+    if(fallback==='confirm'){
+      body.manual_text_usable=true;
+      body.actions=actions.map(action=>({
+        action_id:action.action_id,category:action.category,title:action.title.trim(),assignee_id:action.category==='query'?null:action.assignee_id||action.person_resolution?.selected_id||null,
+        due_at:action.category!=='query'&&action.due_at?(action.due_at.length===16?action.due_at+':00+08:00':action.due_at):null,no_due:action.category!=='query'&&!!action.no_due,linked_task_id:action.category==='execution'?null:action.linked_task_id||null,notify:false,
+      }));
+    }
+    return {write:{path:'/inputs/'+idPath(input.id)+'/'+fallback,body},operation:fallback};
+  }
+  function send(fallback:StoredOperation) {
+    if(!binding||migration||pendingProblem||attemptClearFailed)return;
+    setAttemptProblem('');
+    let plan:{write:RequestAttempt;operation:StoredOperation};
+    try{plan=loadWrite(fallback);}catch(error){setAttemptProblem((error instanceof Error?error.message:'本机原请求记录无法读取，已停止提交。')+' 清除本机记录前请先复制原始记录，清除后重新核对可能重复提交。');return;}
+    const {write,operation}=plan;
+    void mutation.run(async()=>{
+      if(!attemptPresent)storage.save(write);
       try{
         const result=assertId(await api.api<Input>(write.path,write.body),input.id);
-        if(result.version<=Number(write.body.version)||(write.path.endsWith('/confirm')&&result.state!=='confirmed'))throw Error('指令处理回执待核对');
-        storage.save(null);draft.clear();onChange();
-      }catch(error){if(editorRejected(error))storage.save(null);throw error;}
+        const requestVersion=Number(write.body.version);
+        if(result.version<=requestVersion)throw Error('指令处理回执待核对');
+        if(operation==='confirm'){
+          if(result.state!=='confirmed')throw Error('指令处理回执待核对');
+          setDirectoryReview('');
+          removeStorageKey(recoveryStorageKey(binding,input.id));
+          storage.discard();draft.clear();onChange();
+          return;
+        }
+        if(result.state!=='draft')throw Error('目录重审回执与当前草稿状态不一致，请刷新后核对。');
+        const reviewed=result.actions??[];
+        if(!validEditedActions(reviewed,input.actions??[]))throw Error('目录重审回执与当前事项不一致，请刷新后核对。');
+        const record:MigrationRecord={version:1,binding,input_id:input.id,from_version:requestVersion,to_version:result.version,path:write.path,idempotency_key:String(write.body.idempotency_key),actions:mergeEditedActions(reviewed,actions),created_at:new Date().toISOString()};
+        setDirectoryReview('');
+        const saved=saveReviewedActions(record);
+        if(!saved.ok){setMigration(record);signalMigrationError(saved.message);return;}
+        finishMigration(record);
+        storage.discard();
+        // Only clear the editor key when this component still shows the pre-review
+        // version. On a replay from an already refreshed target version the current
+        // key holds the migrated edits and must be kept.
+        if(input.version===record.to_version)onChange();
+        else {draft.clear();onChange();}
+      }catch(error){
+        if(error instanceof ApiError&&directoryReviewCodes.has(error.code))setDirectoryReview(error.code);
+        if(editorRejected(error)){try{storage.save(null);}catch{}}
+        const message=operation==='review-directory'?'网络中断，目录重审结果待核对；请核对原请求，不会重复重审。':'网络中断，下派结果待核对；请核对原请求，不会重复下派。';
+        throw networkError(message)(error);
+      }
     });
   }
   const [personQuery,setPersonQuery]=useState('');
   const [choosingPerson,setChoosingPerson]=useState<number|null>(null);
   const available=candidates.value?.filter(isAssignable)??[];
-  return <form className="formal-form draft-precise" onSubmit={event=>{event.preventDefault();if(consent&&!locked)send('confirm');}}>
+  return <form className="formal-form draft-precise" onSubmit={event=>{event.preventDefault();if(consent&&!locked&&!migration&&!pendingProblem&&!attemptClearFailed)send('confirm');}}>
     <div className="draft-precise-intro"><span className="draft-mode"><Users size={16} aria-hidden="true"/>精确下派</span><p>确认任务内容、接收人和期限，再下派。</p></div>
     <details className="draft-source"><summary><FileText size={16} aria-hidden="true"/>查看原始指令</summary><p>{input.text}</p></details>
-    {(storage.error||draft.error)&&<p role="alert" className="error-banner">{storage.error||'本机修改无法保存，请先复制内容。'}</p>}
+    {draft.error&&<p role="alert" className="error-banner">本机修改无法保存，请先复制内容。</p>}
+    {(storage.error||attemptProblem||pendingProblem||attemptClearFailed)&&<div className="error-banner" role="alert">
+      <span>{storage.error||pendingProblem||attemptProblem||'清除本机原请求记录失败，原记录可能仍在；已保持提交锁定。'}</span>
+      <p><button type="button" onClick={copyAttemptRecord}>复制本机原请求记录</button><button type="button" onClick={clearBrokenAttempt}>清除本机记录并重新核对</button></p>
+    </div>}
+    {attemptCopyStatus&&<p role="status">{attemptCopyStatus}</p>}
+    {migrationError&&<p ref={migrationAlertRef} tabIndex={-1} role="alert" className="error-banner">{migrationError}</p>}
     {candidates.error&&<p role="alert" className="error-banner">{candidates.error}<button type="button" onClick={()=>setDirectoryRetry(v=>v+1)}>重新读取人员</button></p>}
     {actions.map((action,i)=>{
       const selected=available.find(person=>person.id===(action.assignee_id??action.person_resolution?.selected_id));
-      return <fieldset className="draft-task-panel panel" key={action.action_id} disabled={locked}>
+      return <fieldset className="draft-task-panel panel" key={action.action_id} disabled={locked||!!migration}>
         <legend>任务 {String(i+1).padStart(2,'0')}</legend>
         <div className="draft-field"><label htmlFor={'draft-title-'+i}>任务内容</label><textarea id={'draft-title-'+i} required rows={3} maxLength={1000} value={action.title} placeholder="明确要完成的任务" onChange={e=>set(i,{title:e.target.value})}/></div>
         {action.category!=='execution'&&<div className="draft-field"><label htmlFor={'draft-kind-'+i}>事项类型</label><select id={'draft-kind-'+i} value={action.category} onChange={e=>set(i,{category:e.target.value})}>{Object.entries(kinds).filter(([kind])=>kind!=='draft').map(([kind,label])=><option key={kind} value={kind}>{label}</option>)}</select></div>}
@@ -760,10 +1066,17 @@ function ConfirmDraft({api,input,session,restricted,onChange}:{api:FormalApi;inp
       </fieldset>;
     })}
     <div className="draft-submit-panel">
-      {!storage.attempt&&<label className="draft-check"><input type="checkbox" checked={consent} onChange={e=>setConsent(e.target.checked)}/>已核对任务内容、接收人和期限</label>}
+      {!attemptPresent&&!migration&&!pendingProblem&&!attemptClearFailed&&<label className="draft-check"><input type="checkbox" checked={consent} onChange={e=>setConsent(e.target.checked)}/>已核对任务内容、接收人和期限</label>}
+      {attemptPresent&&!migration&&!pendingProblem&&!attemptClearFailed&&<p role="status">{pendingOperation==='review-directory'?'上次目录重审结果待核对，将复用同一请求标识核对，不会重复重审。':'上次下派结果待核对，将复用同一请求标识核对，不会重复下派。'}</p>}
+      {recoveryNote&&<p role="status">{recoveryNote}</p>}
       {mutation.feedback&&<p className="error-banner" role="alert">{mutation.feedback}</p>}
-      {storage.attempt?<button type="button" className="formal-primary" disabled={mutation.busy} onClick={()=>send('confirm')}>核对原下派请求</button>:<button type="submit" className="formal-primary" disabled={!binding||locked||!consent||!actions.length||actions.some(a=>a.category!=='query'&&!a.assignee_id&&!a.person_resolution?.selected_id)}>{mutation.busy?'正在下派…':actions.length>1?'下派 '+actions.length+' 项事项':'下派任务'}<ArrowRight size={18} aria-hidden="true"/></button>}
-      <p>修改会保留在本机，返回后可继续编辑。</p>
+      {directoryReview&&!migration&&!pendingProblem&&!attemptClearFailed&&<div className="draft-directory-review" role="status"><p>通讯录已更新，需要在最新目录下重新核对事项与接收人后才能下派。</p><button type="button" disabled={mutation.busy||attemptPresent} onClick={()=>send('review-directory')}>按新目录重审</button></div>}
+      {migration?<>
+        <div className="draft-migration-actions"><button type="button" className="formal-primary" disabled={mutation.busy} onClick={retryMigration}>{mutation.busy?'正在保存…':'重试保存修改'}</button><p><button type="button" style={{minHeight:44,padding:'0 18px'}} disabled={mutation.busy} onClick={copyMigration}>复制修改内容</button></p></div>
+        {copyStatus&&<p role="status">{copyStatus}</p>}
+        <details className="draft-migration-content"><summary>查看待保存的修改内容</summary><div className="draft-field"><textarea readOnly aria-label="待保存的修改内容" rows={8} value={recoveryActionsText(migration.actions)}/></div></details>
+      </>:(pendingProblem||attemptClearFailed)?<p>本机原请求记录无法核对，请先复制记录并清除后再提交。</p>:attemptPresent?<button type="button" className="formal-primary" disabled={mutation.busy} onClick={()=>send(pendingOperation??'confirm')}>{pendingOperation==='review-directory'?'核对原目录重审请求':'核对原下派请求'}</button>:<button type="submit" className="formal-primary" disabled={!binding||locked||!consent||!actions.length||actions.some(a=>a.category!=='query'&&!a.assignee_id&&!a.person_resolution?.selected_id)}>{mutation.busy?'正在下派…':actions.length>1?'下派 '+actions.length+' 项事项':'下派任务'}<ArrowRight size={18} aria-hidden="true"/></button>}
+      {migration?<p>修改尚未保存到本机，请先重试保存或复制内容。</p>:<p>修改会保留在本机，返回后可继续编辑。</p>}
     </div>
   </form>;
 }

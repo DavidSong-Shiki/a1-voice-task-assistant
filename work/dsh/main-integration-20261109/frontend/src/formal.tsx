@@ -388,7 +388,7 @@ function Workspace({api,session,config,theme,preference,chooseTheme,logout,logou
         {tab==='notifications' && <><div className="record-tabs"><button onClick={()=>go('records')}>录音与转写</button><button className="active">录音与任务提醒</button></div><Notifications {...{api,session,tick,open}} query={search}/></>}
         {tab==='people' && <Directory {...{api,session,tick,refresh,open}} restricted={scopedDirectory(config,session)} {...{employeeId,canText}} snapshot={board} employeeStatus={target?.employeeStatus??'all'} onEmployeeStatus={status=>navigation.navigate({...navigation.route,target:target?{...target,employeeStatus:status}:null},true)} onClose={back} onCompose={()=>setCompose(true)}/>}
         {tab==='records' && <><div className="record-tabs"><button className="active">录音与转写</button><button onClick={()=>go('notifications')}>录音与任务提醒{(unread.value?.unread_count??0)>0&&<b>{unread.value?.unread_count}</b>}</button></div><RecordingList {...{api,config,session,tick,refresh,open}} query={search}/></>}
-        {tab==='drafts' && <DraftList {...{api,tick,refresh,open}}/>}
+        {tab==='drafts' && <DraftList {...{api,tick,refresh,open,session}}/>}
         {tab==='history' && <HistoryList {...{api,tick,refresh,open}}/>}
         {tab==='more' && <div className="more-page"><UnifiedProfile api={api} session={session} open={open}/>
           {adminAccess==='allowed'&&<><h2 className="more-group-title">管理</h2><div className="more-group"><a className="more-admin-link" href="/admin/"><span className="more-icon"><Settings2 size={20}/></span><span className="more-copy"><strong>管理面板</strong><small>成员权限、任务数据与运行状态</small></span><ChevronRight size={17}/></a></div></>}

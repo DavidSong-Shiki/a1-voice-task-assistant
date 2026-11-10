@@ -7,7 +7,7 @@ export function SwipeDraft({children,label,opened,onReveal,onOpen,onDelete,delet
   const moved=useRef(false);
   const [drag,setDrag]=useState<number|null>(null);
   const offset=drag??(opened?-88:0);
-  return <div className={'swipe-draft'+(opened?' is-open':'')}>
+  return <div className={'swipe-draft'+(opened?' is-open':'')} onKeyDown={e=>{if(e.key==='Escape'&&opened){e.preventDefault();onReveal(false);}}}>
     {deletable&&<button type="button" className="swipe-draft-delete" style={{visibility:offset<0?'visible':'hidden'}} tabIndex={opened?0:-1} aria-hidden={!opened} aria-label={'删除草稿：'+label} onClick={onDelete}><Trash2 size={21} aria-hidden="true"/><span>删除</span></button>}
     <div className={'swipe-draft-face'+(drag!==null?' is-dragging':'')} style={{transform:`translateX(${offset}px)`}}
       onPointerDown={e=>{if(!deletable||e.button!==0)return;start.current={x:e.clientX,y:e.clientY,base:opened?-88:0,axis:''};moved.current=false;}}

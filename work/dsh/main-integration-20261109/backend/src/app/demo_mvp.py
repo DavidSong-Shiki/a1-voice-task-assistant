@@ -146,6 +146,8 @@ def _task_projection(value):
 
 def _view(row):
     value=task_view(row)
+    if row.kind=='input':
+        value['can_delete']=bool(value.get('state')=='draft' and not value.get('deleted') and not value.get('results') and not value.get('confirmed_actions'))
     if row.kind=='task':return _task_projection(value)
     if row.kind=='task_request':
         schema=value.get('result_schema','legacy.free_text')
@@ -203,6 +205,34 @@ def _get(db,identifier,kind,user,*,creator_only=False):
     else:allowed=value.get('assignee',{}).get('id')==user['id']
     if not allowed:fail('NOT_FOUND',404)
     return row
+
+def _recording_link(value):
+    """The recording a draft came from, if any; missing link means already detached."""
+    recording_id=value.get('recording_id')
+    source_ref=value.get('source_ref') or ''
+    if not recording_id and source_ref.startswith('local-recording:'):
+        recording_id=source_ref.removeprefix('local-recording:')
+    return recording_id
+
+def _recording_busy(db,user,identifier,value):
+    """A linked recording still processing or with an unknown outcome blocks deletion."""
+    recording_id=_recording_link(value)
+    if not recording_id:return False
+    try:recording=_get(db,recording_id,'leader_recording',user,creator_only=True)
+    except HTTPException as error:
+        if error.status_code==404:return False
+        raise
+    recorded=unpack(recording)
+    return recorded.get('input_id')==identifier and not recorded.get('deleted') and (recorded.get('workflow') or {}).get('state') in ('processing','unknown')
+
+def _deletable(db,user,row):
+    value=unpack(row)
+    if value.get('state')!='draft' or value.get('deleted') or value.get('results') or value.get('confirmed_actions'):return False
+    return not _recording_busy(db,user,row.id,value)
+
+def _input_view(db,user,row):
+    value=_view(row);value['can_delete']=_deletable(db,user,row)
+    return value
 
 def _leader(user):
     if user['role']!='leader':fail('LEADER_REQUIRED',403)
@@ -366,10 +396,32 @@ def confirm_business(identifier,body,user,db,*,confirmation_method='human',batch
         results.append({'action_id':card.action_id,'category':card.category,'resource_kind':kind,'resource_id':task.id,'task_id':task.id if kind=='task' else card.linked_task_id,'message':'已保存本地模拟执行任务' if kind=='task' else ('已创建工作台事项' if confirmation_method=='automatic_workbench' else '已创建模拟钉钉待办')})
     value.update(state='confirmed',confirmation_method=confirmation_method,confirmation_actor={'type':'test_policy' if confirmation_method=='test_auto_confirm' else 'bound_source_policy','policy_id':batch_id,'policy_version':1} if confirmation_method in ('test_auto_confirm','source_policy_auto_confirm') else ({'type':'automatic_workbench','id':user['id'],'scope':'workbench_only'} if confirmation_method=='automatic_workbench' else {'type':'human','id':user['id']}),manual_text_usable_confirmed=body.manual_text_usable,manual_text_confirmation={'actor':actor(user),'confirmed_at':now(),'scope':'visible_text_for_local_demo_only'} if body.manual_text_usable else None,confirmed_actions=[c.model_dump() for c in body.actions],person_confirmations=person_confirmations,results=results,confirmed_at=now())
     _cas(db,row,body.version,value);_audit(db,confirmation_method if confirmation_method in ('test_auto_confirm','source_policy_auto_confirm') else 'input_confirmed',user,row.id,details={'confirmation_method':confirmation_method,'batch_id':batch_id})
-    response=_view(row)
+    response=_input_view(db,user,row)
     if commit:return _finish(db,key,signature,response)
     _new(db,'mvp_idempotency',{'signature':signature,'response':response},key)
     return response
+
+def delete_business(identifier,body,user,db):
+    """Soft-delete one draft owned by the caller. Never removes records or source rows."""
+    from sqlalchemy import text
+    _leader(user)
+    expected_authorization=None
+    if settings.mode=='personal_pilot':
+        from app.personal_auth import policy
+        _,control=policy();expected_authorization={k:control[k] for k in ('generation','configuration_sha256')}
+    db.execute(text('BEGIN IMMEDIATE'))
+    row=_get(db,identifier,'input',user,creator_only=True)
+    key,signature,replay=_request(db,user,'input-delete:'+identifier,body)
+    if replay is not None:return replay
+    value=unpack(row)
+    if value.get('state')!='draft' or value.get('deleted') or value.get('results') or value.get('confirmed_actions'):
+        fail('INPUT_NOT_EDITABLE',409)
+    if row.version!=body.version:fail('VERSION_CONFLICT',409)
+    if _recording_busy(db,user,identifier,value):fail('INPUT_RECORDING_BUSY',409)
+    value.update(state='deleted',deleted=True,deleted_at=now(),deleted_by=actor(user),deleted_from_state='draft')
+    _cas(db,row,body.version,value)
+    _audit(db,'draft_deleted',user,row.id,details={'from_state':'draft','recording_id':_recording_link(value),'deleted_version':body.version+1})
+    return _finish(db,key,signature,_input_view(db,user,row),expected_authorization=expected_authorization)
 
 def create_text_input(body,user,db,*,commit=True):
     _leader(user);nonblank(body.text);nonblank(body.source_id);aware(body.entered_at)
@@ -390,7 +442,7 @@ def create_text_input(body,user,db,*,commit=True):
         old=unpack(source_row)
         if old['text_sha256']!=hashlib.sha256(body.text.encode()).hexdigest():fail('SOURCE_CONTENT_CONFLICT',409)
         existing=_get(db,old['input_id'],'input',user,creator_only=True)
-        response=_view(existing)
+        response=_input_view(db,user,existing)
         if commit:return _finish(db,key,signature,response)
         _new(db,'mvp_idempotency',{'signature':signature,'response':response},key);return response
     from app.demo_rules import parse_demo_text
@@ -406,7 +458,7 @@ def create_text_input(body,user,db,*,commit=True):
     row=_new(db,'input',{**body.model_dump(exclude={'idempotency_key'}),'source_canonical_id':stable_source,'received_at':now(),'provider_completeness_verified':False,'recording_time_verified':False,'source_authenticity':'operator_assertion_only','state':'draft','created_by':actor(user),'provider':'local_rules','actions':actions,'results':[],**({'directory_binding':dict(db.info['directory_guard'])} if db.info.get('directory_guard') else {})})
     _new(db,'mvp_source',{'input_id':row.id,'text_sha256':hashlib.sha256(body.text.encode()).hexdigest()},source_key)
     _audit(db,'draft_created',user,row.id)
-    response=_view(row)
+    response=_input_view(db,user,row)
     if commit:return _finish(db,key,signature,response)
     _new(db,'mvp_idempotency',{'signature':signature,'response':response},key);return response
 
@@ -576,10 +628,10 @@ def build_app(*,instance_id:str,personal_code_resolver=None,recording_transcribe
     @app.get(prefix+'/inputs')
     def inputs(user=Depends(auth),db=Depends(dbdep)):
         _leader(user)
-        return {'items':[_view(r) for r in db.scalars(select(Record).where(Record.organization_id==ORG,Record.kind=='input').order_by(Record.created_at.desc())) if unpack(r).get('source_kind')==SOURCE and unpack(r).get('created_by',{}).get('id')==user['id']]}
+        return {'items':[_input_view(db,user,r) for r in db.scalars(select(Record).where(Record.organization_id==ORG,Record.kind=='input').order_by(Record.created_at.desc())) if unpack(r).get('source_kind')==SOURCE and unpack(r).get('created_by',{}).get('id')==user['id']]}
     @app.get(prefix+'/inputs/{identifier}')
     def get_input(identifier:str,user=Depends(auth),db=Depends(dbdep)):
-        _leader(user);return _view(_get(db,identifier,'input',user,creator_only=True))
+        _leader(user);return _input_view(db,user,_get(db,identifier,'input',user,creator_only=True))
     @app.post(prefix+'/inputs/{identifier}/review-directory')
     def review_directory(identifier:str,body:KeyedVersion,user=Depends(auth),db=Depends(dbdep)):
         from sqlalchemy import text
@@ -616,7 +668,10 @@ def build_app(*,instance_id:str,personal_code_resolver=None,recording_transcribe
         value['directory_binding']=binding
         _cas(db,row,body.version,value)
         _audit(db,'input_directory_reviewed',user,row.id,{'before':old,'after':binding})
-        return _finish(db,key,signature,_view(row))
+        return _finish(db,key,signature,_input_view(db,user,row))
+    @app.post(prefix+'/inputs/{identifier}/delete')
+    def delete_input(identifier:str,body:KeyedVersion,user=Depends(auth),db=Depends(dbdep)):
+        return delete_business(identifier,body,user,db)
     @app.post(prefix+'/inputs/{identifier}/confirm')
     def confirm(identifier:str,body:Confirm,user=Depends(auth),db=Depends(dbdep)):
         return confirm_business(identifier,body,user,db)
