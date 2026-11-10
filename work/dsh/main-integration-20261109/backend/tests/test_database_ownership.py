@@ -1,0 +1,35 @@
+"""Cross-OS ownership and app-signed account lease regression checks."""
+import subprocess,sys,time
+from pathlib import Path
+import pytest
+from test_dws_import import bridge
+
+ROOT=Path(__file__).resolve().parents[1]
+sys.path.insert(0,str(ROOT))
+from tools.database_gate import database_owner
+
+def test_other_process_cannot_open_database_until_owner_releases(tmp_path):
+    (tmp_path/'data').mkdir()
+    script='from tools.database_gate import database_owner; import sys; c=database_owner(sys.argv[1]); c.__enter__()'
+    with database_owner(tmp_path):
+        result=subprocess.run([sys.executable,'-c',script,str(tmp_path)],cwd=ROOT,capture_output=True,text=True)
+        assert result.returncode!=0 and 'DATABASE_IN_USE_OR_UNCLEAN_SHUTDOWN' in result.stderr
+    with database_owner(tmp_path):pass
+    assert not (tmp_path/'data/database-owner').exists()
+
+def test_stale_owner_is_not_automatically_removed(tmp_path):
+    (tmp_path/'data/database-owner').mkdir(parents=True)
+    with pytest.raises(ValueError,match='DATABASE_IN_USE_OR_UNCLEAN_SHUTDOWN'):
+        with database_owner(tmp_path):pass
+    assert (tmp_path/'data/database-owner').is_dir()
+
+def test_running_host_uses_signed_lease_without_opening_sqlite(bridge,monkeypatch):
+    import sqlite3
+    monkeypatch.setattr(sqlite3,'connect',lambda *a,**k:pytest.fail('Host must never open shared live SQLite/WAL'))
+    assert bridge['host'].active()['mode']=='synthetic_fixture'
+
+def test_expired_app_lease_blocks_host_before_any_provider_call(bridge,monkeypatch):
+    from app.bridge_protocol import BridgeError
+    moment=time.time();monkeypatch.setattr(time,'time',lambda:moment+4)
+    with pytest.raises(BridgeError,match='LEADER_BINDING_REVOKED'):bridge['host'].active()
+    assert bridge['host'].calls==0

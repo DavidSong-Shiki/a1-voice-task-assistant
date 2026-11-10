@@ -1,0 +1,86 @@
+"""Owner-only recoverable recording removal. No media/task/budget deletion."""
+import copy
+from fastapi import Depends
+from fastapi.responses import JSONResponse
+from pydantic import Field
+from sqlalchemy import text
+from app import demo_mvp as m
+from app.service import unpack
+from app.models import now
+
+def active(value):
+    if value.get('deleted') is True:m.fail('RECORDING_DELETED',409)
+
+class Target(m.Strict):
+    recording_id:str=Field(pattern=r'^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$')
+    version:int=Field(ge=1)
+class Delete(m.Keyed):items:list[Target]=Field(min_length=1,max_length=50)
+class Restore(m.Keyed):version:int=Field(ge=1)
+class BatchConflict(Exception):
+    def __init__(self,items,status=409):self.items=items;self.status=status
+
+def register(app,*,auth):
+    @app.exception_handler(BatchConflict)
+    async def conflict(_,error):
+        return JSONResponse({'error':{'code':'RECORDING_BATCH_CONFLICT','message':'本次未删除任何录音，请核对状态','details':{'items':error.items}}},status_code=error.status)
+
+    @app.post('/api/v1/leader/recordings/delete')
+    def delete(body:Delete,user=Depends(auth),db=Depends(m.dbdep)):
+        from app.leader_console import recording_view
+        m._leader(user)
+        if len({t.recording_id for t in body.items})!=len(body.items):m.fail('DUPLICATE_RECORDING_ID',422)
+        db.execute(text('BEGIN IMMEDIATE'));key,signature,replay=m._request(db,user,'recordings-soft-delete',body)
+        if replay is not None:return replay
+        rows=[];errors=[]
+        for target in body.items:
+            try:row=m._get(db,target.recording_id,'leader_recording',user,creator_only=True)
+            except m.HTTPException:
+                errors.append({'recording_id':target.recording_id,'code':'NOT_FOUND','current_version':None});continue
+            value=unpack(row)
+            if row.version!=target.version:errors.append({'recording_id':row.id,'code':'VERSION_CONFLICT','current_version':row.version})
+            elif value.get('deleted') is True:errors.append({'recording_id':row.id,'code':'ALREADY_DELETED','current_version':row.version})
+            rows.append((row,value))
+        if errors:
+            db.rollback();raise BatchConflict(errors,404 if any(e['code']=='NOT_FOUND' for e in errors) else 409)
+        for row,value in rows:
+            flow=value.get('workflow') or {};processing=flow.get('state')=='processing'
+            value.setdefault('deletion_history',[]).append({'operation':'deleted','at':now(),'actor':m.actor(user),'was_processing':processing})
+            value.update(deleted=True,deleted_at=now(),deleted_by=m.actor(user),updated_at=now())
+            if processing:
+                flow.update(state='cancelled',phase='complete',code='RECORDING_SOFT_DELETED',deadline_at=None)
+            if flow.get('person_selection',{}).get('state')=='pending':flow['person_selection'].update(state='cancelled',resolved_at=now())
+            m._cas(db,row,row.version,value);m._audit(db,'recording_soft_deleted',user,row.id,details={'was_processing':processing,'tasks_preserved':True,'media_preserved':True})
+        return m._finish(db,key,signature,{'items':[recording_view(r,db,user) for r,_ in rows],'operation':'deleted','tasks_preserved':True,'external_notifications_sent':False})
+
+    @app.post('/api/v1/leader/recordings/{identifier}/cancel-dispatch')
+    def cancel_dispatch(identifier:str,body:Restore,user=Depends(auth),db=Depends(m.dbdep)):
+        from app.leader_console import recording_view
+        m._leader(user);db.execute(text('BEGIN IMMEDIATE'))
+        row=m._get(db,identifier,'leader_recording',user,creator_only=True)
+        key,signature,replay=m._request(db,user,'recording-cancel-dispatch:'+identifier,body)
+        if replay is not None:return replay
+        if row.version!=body.version:m.fail('VERSION_CONFLICT',409)
+        value=unpack(row);active(value);flow=value.get('workflow') or {}
+        if flow.get('state')!='processing':m.fail('RECORDING_NOT_PROCESSING',409)
+        if value.get('input_id') or value.get('dispatch',{}).get('resource_ids'):m.fail('RECORDING_ALREADY_DISPATCHED',409)
+        flow.update(state='cancelled',phase='complete',code='OWNER_CANCELLED_DISPATCH',deadline_at=None,cancelled_at=now())
+        value['workflow']=flow;value['updated_at']=now()
+        m._cas(db,row,row.version,value)
+        m._audit(db,'recording_dispatch_cancelled',user,row.id,details={'tasks_preserved':True,'media_preserved':True})
+        return m._finish(db,key,signature,{'recording':recording_view(row,db,user),'operation':'dispatch_cancelled','tasks_preserved':True,'external_notifications_sent':False})
+
+    @app.post('/api/v1/leader/recordings/{identifier}/restore')
+    def restore(identifier:str,body:Restore,user=Depends(auth),db=Depends(m.dbdep)):
+        from app.leader_console import recording_view
+        m._leader(user);db.execute(text('BEGIN IMMEDIATE'));row=m._get(db,identifier,'leader_recording',user,creator_only=True)
+        key,signature,replay=m._request(db,user,'recording-restore:'+identifier,body)
+        if replay is not None:return replay
+        if row.version!=body.version:m.fail('VERSION_CONFLICT',409)
+        value=unpack(row)
+        if value.get('deleted') is not True:m.fail('RECORDING_NOT_DELETED',409)
+        value.setdefault('deletion_history',[]).append({'operation':'restored','at':now(),'actor':m.actor(user)})
+        value.update(deleted=False,deleted_at=None,deleted_by=None,updated_at=now())
+        flow=value.get('workflow') or {}
+        if flow.get('state')=='cancelled' or flow.get('person_selection',{}).get('state')=='cancelled':flow.update(state='blocked',phase='complete',code='RESTORED_RECORDING_MANUAL_REVIEW_REQUIRED',deadline_at=None)
+        m._cas(db,row,row.version,value);m._audit(db,'recording_restored',user,row.id,details={'automatic_processing_resumed':False,'tasks_preserved':True})
+        return m._finish(db,key,signature,{'recording':recording_view(row,db,user),'operation':'restored','tasks_preserved':True,'automatic_processing_resumed':False})

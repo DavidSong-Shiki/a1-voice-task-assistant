@@ -1,0 +1,68 @@
+/* One motion language: brief feedback, reversible transitions, no scroll reveals. */
+:root{--motion-press:140ms;--motion-control:180ms;--motion-sheet:260ms}
+button,a,input,textarea,select,summary{transition:color var(--motion-control) ease,background-color var(--motion-control) ease,border-color var(--motion-control) ease,box-shadow var(--motion-control) ease,opacity var(--motion-control) ease,transform var(--motion-press) var(--ease-out)}
+button:active{transform:scale(.98);transition-duration:100ms}
+input,textarea,select{transform:none!important}
+.hold-button:active{transform:none}.theme-toggle:active{transform:rotate(15deg) scale(.94)}
+.app,.workspace,.sidebar,.topbar,.hold-dock,.mobile-tabs,.work-overview,.panel,.task-row,.message-row,.modal-head,.modal-content,.modal-footer,.sheet-popup,.compose-popup{transition:background-color 180ms ease,color 180ms ease,border-color 180ms ease}
+.adm-popup{--z-index:2000}.adm-popup-body{transition-timing-function:var(--ease-drawer)!important;transition-duration:var(--motion-sheet)!important}.adm-mask{transition-timing-function:var(--ease-out)!important;transition-duration:220ms!important}
+.mobile-tabs :is(button,a){position:relative;isolation:isolate}.mobile-tabs :is(button,a):before{content:'';position:absolute;inset:3px 9px;border-radius:13px;background:var(--ui-raised);opacity:0;transform:scale(.95);z-index:-1;transition:opacity 180ms var(--ease-out),transform 180ms var(--ease-out)}.mobile-tabs :is(button,a).active:before{opacity:1;transform:scale(1)}
+.filter-chips button,.record-tabs button,.nav-item,.nav-sub button,.theme-choice button{transition:background-color 180ms ease,color 180ms ease,box-shadow 180ms ease,transform 140ms var(--ease-out)}
+.message-row{transition:transform 200ms var(--ease-out),background-color 180ms ease}.select-circle{transition:background-color 140ms ease,border-color 140ms ease,transform 140ms var(--ease-out)}.select-circle.checked{transform:scale(1.06)}
+.column-pair i{transition:opacity 180ms ease,background-color 180ms ease}.plot-columns button{transition:background-color 180ms ease,color 180ms ease}.status-orbit circle{transition:stroke 180ms ease}.overview-metrics button:hover{background:var(--ui-hover)}
+/* Recording stays mounted so release reverses the same transition. */
+.hold-overlay{opacity:0;visibility:hidden;transform:translateY(8px);transition:opacity 180ms var(--ease-out),transform 220ms var(--ease-out),visibility 0s linear 220ms}
+.hold-overlay.visible{opacity:1;visibility:visible;transform:translateY(0);transition-delay:0s}
+.hold-overlay .cancel-circle{transition:background-color 140ms ease,color 140ms ease,transform 140ms var(--ease-out)}
+.hold-overlay.cancel .cancel-circle{transform:scale(1.08)}
+.hold-overlay .live-meter{transition:transform 100ms linear,background-color 180ms ease}
+/* Continuous task stream: separators carry structure without a stack of boxes. */
+.priority-layout>div,.main-scroll main:has(>.status-cards),.main-scroll main:has(>.attention-cards){--list-radius:16px}
+.task-row{border:0!important;border-bottom:1px solid var(--ui-border)!important;border-radius:0;margin-bottom:0;padding-top:21px;padding-bottom:21px;background:var(--ui-surface)!important}
+.task-row:first-of-type{border-top-left-radius:16px;border-top-right-radius:16px}.task-row:last-of-type{border-bottom-left-radius:16px;border-bottom-right-radius:16px;border-bottom:0!important}
+.detail-grid>div>.panel,.detail-grid>aside>.panel{border:0;border-bottom:1px solid var(--ui-border);border-radius:0;margin-bottom:0;padding-top:24px;padding-bottom:24px}
+.detail-grid>div>.panel:first-child,.detail-grid>aside>.panel:first-child{border-radius:18px 18px 0 0}.detail-grid>div>.panel:last-child,.detail-grid>aside>.panel:last-child{border-radius:0 0 18px 18px;border:0}
+.work-overview{box-shadow:none;margin-bottom:20px}.section-title{margin-top:20px}.page-title{margin-bottom:18px}.priority-layout{gap:18px}.voice-feature{box-shadow:none}.record-row{border-color:var(--ui-border)}
+@starting-style{.processing-dock,.error-banner,.bulk-tools,.field-error,.success{opacity:.1;transform:translateY(4px)}}
+.processing-dock,.error-banner,.bulk-tools,.field-error,.success{transition:opacity 180ms var(--ease-out),transform 180ms var(--ease-out)}
+@supports(interpolate-size:allow-keywords){details{interpolate-size:allow-keywords}details::details-content{height:0;opacity:0;overflow:clip;transition:height 200ms var(--ease-out),opacity 180ms var(--ease-out),content-visibility 200ms allow-discrete}details[open]::details-content{height:auto;opacity:1}}
+@media(hover:hover) and (pointer:fine){.task-row:hover{background:var(--ui-hover)!important}.status-key button:hover,.quick-links button:hover,.related-actions button:hover{background:var(--ui-hover);border-radius:8px}}
+@media(max-width:760px){.task-row{padding:18px 17px}.detail-grid>aside{margin-top:16px}.mobile-tabs :is(button,a).active{background:none}.mobile-tabs :is(button,a):before{inset:3px 5px}.work-overview{margin-bottom:19px}}
+html[data-input="keyboard"] *,html[data-input="keyboard"] *:before,html[data-input="keyboard"] *:after{transition-duration:0s!important;animation:none!important}
+@media(prefers-reduced-motion:reduce){*,*:before,*:after{transition-duration:0s!important;animation:none!important}.hold-overlay{transform:none!important}.hold-overlay .live-meter,.hold-overlay.cancel .cancel-circle{transform:none!important}}
+/* Collapse is the one intentional layout transition, limited to 200 ms. */
+.soft-collapse{display:grid;grid-template-rows:0fr;opacity:0;visibility:hidden;transition:grid-template-rows 200ms var(--ease-out),opacity 160ms var(--ease-out),visibility 0s linear 200ms}
+.soft-collapse>div{overflow:hidden;min-height:0}
+.soft-collapse.is-open{grid-template-rows:1fr;opacity:1;visibility:visible;transition-delay:0s}
+.expand-capture>svg:last-child{transition:transform 180ms var(--ease-out)}
+@media(prefers-reduced-motion:reduce){.soft-collapse{transition:none!important}}
+.instant-popup .adm-popup-body{transform:none!important;transition:none!important;pointer-events:auto!important}
+.instant-popup .adm-mask{opacity:1!important;transition:none!important}
+html:has(.hold-overlay.visible) .adm-toast-mask{visibility:hidden!important}
+/* Touch recording must not invoke selection, loupe or the iOS callout. */
+.hold-dock,.hold-dock *,.hold-overlay,.hold-overlay *{
+ -webkit-user-select:none!important;
+ user-select:none!important;
+ -webkit-touch-callout:none!important;
+ -webkit-user-drag:none;
+}
+.hold-button{touch-action:none;-webkit-tap-highlight-color:transparent}
+html.recording-gesture,html.recording-gesture body,html.recording-gesture body *{
+ -webkit-user-select:none!important;
+ user-select:none!important;
+ -webkit-touch-callout:none!important;
+}
+/* Overlay search without resizing the scroll viewport or shifting its anchor. */
+.topbar{position:relative}
+.topbar>.scroll-search{position:absolute;top:100%;left:0;right:0;padding-left:inherit;padding-right:inherit;background:var(--ui-bg);overflow:hidden}
+.main-scroll main::before{content:"";display:block;height:var(--search-space,52px)}
+.scroll-search{opacity:1;transition:opacity 160ms var(--ease-out);overflow:hidden}
+.search-reveal{transform:translateY(0);transition:transform 200ms var(--ease-out)}
+.search-collapsed .scroll-search{opacity:0;pointer-events:none}
+.search-collapsed .search-reveal{transform:translateY(-100%)}
+.directory-search-sticky{position:sticky;top:var(--search-space,52px);z-index:5;background:var(--ui-bg)}
+@media(prefers-reduced-motion:reduce){.scroll-search,.search-reveal{transition:none}.search-collapsed .search-reveal{transform:none}}
+.coverage-disclosure[open]>:not(summary){animation:coverage-reveal 160ms var(--ease-out)}
+@keyframes coverage-reveal{from{opacity:.6;transform:translateY(-3px)}to{opacity:1;transform:translateY(0)}}
+@media(prefers-reduced-motion:reduce){.coverage-disclosure[open]>:not(summary){animation:none}}
+html[data-input="keyboard"] .coverage-disclosure[open]>:not(summary){animation:none}

@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "enabled": true,
+  "organization_id": "CHANGE_ME_VERIFIED_CORP_ID",
+  "owner_user_id": "CHANGE_ME_VERIFIED_SSO_USER_ID_NOT_EMPLOYEE_NUMBER",
+  "client_id": "CHANGE_ME_EXISTING_TEST_APP_CLIENT_ID",
+  "app_secret_file": "/run/pilot/app-secret",
+  "app_corp_binding_ref": "CHANGE_ME_SUPERVISOR_APP_CORP_EVIDENCE",
+  "owner_identity_binding_ref": "CHANGE_ME_NATIVE_SSO_USER_ID_EVIDENCE",
+  "public_origin": "https://vmi3196410.contaboserver.net",
+  "display_name": "本人内测",
+  "session_seconds": 3600,
+  "trusted_proxy_ips": ["127.0.0.1", "::1"]
+}

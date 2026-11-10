@@ -1,0 +1,218 @@
+{
+  "version": 1,
+  "evidence_kind": "approved_synthetic_model_replay",
+  "live_model_requests_allowed": false,
+  "scope": "workbench_only_no_notifications",
+  "cases": [
+    {
+      "case_id": "asr-single-absolute",
+      "audio_sha256": "e1e562c5548e3cfc661de12478d76c9d4404bfd729a79897ac147021c9d4a93c",
+      "text": "请安装部王志明在2026年10月30日下午3点前完成合成设备检查。",
+      "input_sha256": "2380b2905f3013c1b0d467802c6be563f96046ca8d51265c4042ef9933ad77cc",
+      "plan": {
+        "schema_version": "workbench.1",
+        "needs_attention": false,
+        "actions": [
+          {
+            "category": "execution",
+            "speech_act": "direct",
+            "task_text": "完成合成设备检查",
+            "assignee_mention": "王志明",
+            "department_mention": "安装部",
+            "due_text": "2026年10月30日下午3点前",
+            "no_due": false,
+            "target_task_hint": null,
+            "missing_fields": [],
+            "evidence": [
+              "请安装部王志明在2026年10月30日下午3点前完成合成设备检查。"
+            ]
+          }
+        ]
+      },
+      "requested_model": "deepseek-flash",
+      "response_model": "deepseek-flash",
+      "source_result_kind": "real_model_synthetic_text"
+    },
+    {
+      "case_id": "asr-same-name-other-department",
+      "audio_sha256": "aaa3e7ee0a3da6469d1a7f607a781126e567251b6da9f8b9c6a44bbcfe2251c9",
+      "text": "请采购部王志明在2026年10月31日上午10点前完成合成采购清单核对。",
+      "input_sha256": "1554b9d471b14b09fdb982acca8b6bacaee2e32b03e76b01a46ec8bf196441ba",
+      "plan": {
+        "schema_version": "workbench.1",
+        "needs_attention": false,
+        "actions": [
+          {
+            "category": "execution",
+            "speech_act": "direct",
+            "task_text": "完成合成采购清单核对",
+            "assignee_mention": "王志明",
+            "department_mention": "采购部",
+            "due_text": "2026年10月31日上午10点前",
+            "no_due": false,
+            "target_task_hint": null,
+            "missing_fields": [],
+            "evidence": [
+              "请采购部王志明在2026年10月31日上午10点前完成合成采购清单核对。"
+            ]
+          }
+        ]
+      },
+      "requested_model": "deepseek-flash",
+      "response_model": "deepseek-flash",
+      "source_result_kind": "real_model_synthetic_text"
+    },
+    {
+      "case_id": "asr-explicit-no-deadline",
+      "audio_sha256": "6f6c5c2e56039b9caec7320f918f24a3fbcc5ed1577eb7770db6bd286a54ee04",
+      "text": "请仓储部理晓峰完成合成库存检查，不设截止时间。",
+      "input_sha256": "e52eedcc50d224e27a2668db70ed772413dab598b42529d0b74145407726d2e0",
+      "plan": {
+        "schema_version": "workbench.1",
+        "needs_attention": false,
+        "actions": [
+          {
+            "category": "execution",
+            "speech_act": "direct",
+            "task_text": "完成合成库存检查",
+            "assignee_mention": "理晓峰",
+            "department_mention": "仓储部",
+            "due_text": null,
+            "no_due": true,
+            "target_task_hint": null,
+            "missing_fields": [],
+            "evidence": [
+              "请仓储部理晓峰完成合成库存检查，不设截止时间。"
+            ]
+          }
+        ]
+      },
+      "requested_model": "deepseek-flash",
+      "response_model": "deepseek-flash",
+      "source_result_kind": "real_model_synthetic_text"
+    },
+    {
+      "case_id": "asr-ambiguous-person-must-block",
+      "audio_sha256": "3aa2af5600174eab9f3241e0e2d9452ed6e960cbeedb591a66dbb765ade79520",
+      "text": "请王志明在2026年10月30日下午3点前完成合成设备检查。",
+      "input_sha256": "b1ede639f7998230951af57b6d292e64f8ffd96081060ce564360f2c34a4e364",
+      "plan": {
+        "schema_version": "workbench.1",
+        "needs_attention": false,
+        "actions": [
+          {
+            "category": "execution",
+            "speech_act": "direct",
+            "task_text": "完成合成设备检查",
+            "assignee_mention": "王志明",
+            "department_mention": null,
+            "due_text": "2026年10月30日下午3点前",
+            "no_due": false,
+            "target_task_hint": null,
+            "missing_fields": [],
+            "evidence": [
+              "请王志明在2026年10月30日下午3点前完成合成设备检查。"
+            ]
+          }
+        ]
+      },
+      "requested_model": "deepseek-flash",
+      "response_model": "deepseek-flash",
+      "source_result_kind": "real_model_synthetic_text"
+    },
+    {
+      "case_id": "asr-unknown-anchor-must-block",
+      "audio_sha256": "2ed76784187bc3bfccb2936dd386ac391e200b90a9ae2e7c6a4a0aea444e6bc1",
+      "text": "请安装部王志明明天下午3点前完成合成设备检查。",
+      "input_sha256": "716b577d75ed274371d4500874e409627cc238b960c854183ba66b8c31700c52",
+      "plan": {
+        "schema_version": "workbench.1",
+        "needs_attention": false,
+        "actions": [
+          {
+            "category": "execution",
+            "speech_act": "direct",
+            "task_text": "完成合成设备检查",
+            "assignee_mention": "王志明",
+            "department_mention": "安装部",
+            "due_text": "明天下午3点前",
+            "no_due": false,
+            "target_task_hint": null,
+            "missing_fields": [],
+            "evidence": [
+              "请安装部王志明明天下午3点前完成合成设备检查。"
+            ]
+          }
+        ]
+      },
+      "requested_model": "deepseek-flash",
+      "response_model": "deepseek-flash",
+      "source_result_kind": "real_model_synthetic_text"
+    },
+    {
+      "case_id": "asr-update-original-single-absolute",
+      "audio_sha256": "1b91953bf4663b86c7a60e14965eebb93406f3e356cc91d91938e8b6cf6596c4",
+      "text": "请安装部王志明在2026年10月31日下午4点前完成合成设备复查。",
+      "input_sha256": "b8ee0d230406d8aa7f40aaa7f9895a2d85cd17e30ec8bfa1119b0fe47cff6044",
+      "plan": {
+        "schema_version": "workbench.1",
+        "needs_attention": false,
+        "actions": [
+          {
+            "category": "execution",
+            "speech_act": "direct",
+            "task_text": "完成合成设备复查",
+            "assignee_mention": "王志明",
+            "department_mention": "安装部",
+            "due_text": "2026年10月31日下午4点前",
+            "no_due": false,
+            "target_task_hint": null,
+            "missing_fields": [],
+            "evidence": [
+              "请安装部王志明在2026年10月31日下午4点前完成合成设备复查。"
+            ]
+          }
+        ]
+      },
+      "requested_model": "deepseek-flash",
+      "response_model": "deepseek-flash",
+      "source_result_kind": "real_model_synthetic_text"
+    },
+    {
+      "case_id": "asr-colloquial-c001-no-due",
+      "audio_sha256": "1ffa986fa1bceec35e576fad97308e88beff95f6630a920458d0d3eb3aba171d",
+      "text": "王志明，麻烦你检查机房设备并记录异常，不设截止时间。",
+      "input_sha256": "460e4ec74ab439408b2529f3056b034615b69bacdeee08e16f14d70887b5a469",
+      "plan": {
+        "actions": [
+          {
+            "assignee_mention": "王志明",
+            "category": "execution",
+            "department_mention": null,
+            "due_text": null,
+            "evidence": [
+              "王志明，麻烦你检查机房设备并记录异常，不设截止时间。"
+            ],
+            "missing_fields": [],
+            "no_due": true,
+            "speech_act": "direct",
+            "target_task_hint": null,
+            "task_text": "检查机房设备并记录异常"
+          }
+        ],
+        "needs_attention": false,
+        "schema_version": "workbench.1"
+      },
+      "requested_model": "deepseek-flash",
+      "response_model": "deepseek-flash",
+      "source_result_kind": "real_model_synthetic_text",
+      "provenance": {
+        "corpus_id": "C001",
+        "variant": "original",
+        "claim_id": "4c208c6bb7ab564a8bf6c86d5d5717e50c706e8fef635cb4923e854470118790",
+        "asr_evidence_sha256": "613a659cdb579721294cea5a7284dc0ae615b307295f0a88b795eb5c88c4474d",
+        "model_journal_sha256": "493273f87b3bb9fe0ee705129eb4dfcf276e148b5051b60e8d299ae37c1243f6"
+      }
+    }
+  ]
+}

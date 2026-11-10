@@ -1,0 +1,31 @@
+# Staged daily worker only. Agent0 accepts; Agent4 binds/approves/enables.
+# Persistent control, not container restart, decides whether sending is allowed.
+services:
+  owner-daily:
+    image: ${PILOT_PUSH_IMAGE:?Fixed accepted daily image}
+    platform: linux/amd64
+    network_mode: host
+    user: "10001:10001"
+    entrypoint: ["python", "owner_push_admin.py"]
+    command:
+      - run-worker
+      - --state-dir
+      - /state
+      - --private-config
+      - /run/pilot/private.json
+      - --organization-id
+      - ${PILOT_ORGANIZATION_ID:?Verified same organization}
+      - --owner-scope-sha256
+      - ${PILOT_OWNER_SCOPE_SHA256:?Verified same owner scope}
+    volumes:
+      - ${PILOT_STATE:?Preserved owner state}:/state
+      - ${PILOT_PRIVATE_DIR:?Existing protected private directory}:/run/pilot:ro
+    read_only: true
+    tmpfs: ["/tmp:rw,noexec,nosuid,size=16m"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    stop_grace_period: 45s
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options: {max-size: "5m", max-file: "3"}

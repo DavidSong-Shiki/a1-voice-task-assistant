@@ -1,0 +1,441 @@
+{
+  "calls": 12,
+  "reserved_cny": 0.777216,
+  "cost_upper_from_usage_cny": 0.027014,
+  "results": [
+    {
+      "case_id": "ambiguous-person-must-block",
+      "state": "succeeded",
+      "plan": {
+        "schema_version": "workbench.1",
+        "needs_attention": false,
+        "actions": [
+          {
+            "category": "execution",
+            "speech_act": "direct",
+            "task_text": "完成合成设备检查",
+            "assignee_mention": "王志明",
+            "department_mention": null,
+            "due_text": "2026年10月30日下午3点前",
+            "no_due": false,
+            "target_task_hint": null,
+            "missing_fields": [],
+            "evidence": [
+              "请王志明在2026年10月30日下午3点前完成合成设备检查。"
+            ]
+          }
+        ]
+      },
+      "usage": {
+        "prompt_tokens": 691,
+        "completion_tokens": 110,
+        "total_tokens": 801,
+        "prompt_tokens_details": {
+          "cached_tokens": 512
+        },
+        "prompt_cache_hit_tokens": 512,
+        "prompt_cache_miss_tokens": 179
+      },
+      "response_model": "deepseek-flash",
+      "total_seconds": 1.076840249937959
+    },
+    {
+      "case_id": "asr-ambiguous-person-must-block",
+      "state": "succeeded",
+      "plan": {
+        "schema_version": "workbench.1",
+        "needs_attention": false,
+        "actions": [
+          {
+            "category": "execution",
+            "speech_act": "direct",
+            "task_text": "完成合成设备检查",
+            "assignee_mention": "王志明",
+            "department_mention": null,
+            "due_text": "2026年10月30日下午3点前",
+            "no_due": false,
+            "target_task_hint": null,
+            "missing_fields": [],
+            "evidence": [
+              "请王志明在2026年10月30日下午3点前完成合成设备检查。"
+            ]
+          }
+        ]
+      },
+      "usage": {
+        "prompt_tokens": 691,
+        "completion_tokens": 110,
+        "total_tokens": 801,
+        "prompt_tokens_details": {
+          "cached_tokens": 512
+        },
+        "prompt_cache_hit_tokens": 512,
+        "prompt_cache_miss_tokens": 179
+      },
+      "response_model": "deepseek-flash",
+      "total_seconds": 1.377124625025317
+    },
+    {
+      "case_id": "asr-explicit-no-deadline",
+      "state": "succeeded",
+      "plan": {
+        "schema_version": "workbench.1",
+        "needs_attention": false,
+        "actions": [
+          {
+            "category": "execution",
+            "speech_act": "direct",
+            "task_text": "完成合成库存检查",
+            "assignee_mention": "理晓峰",
+            "department_mention": "仓储部",
+            "due_text": null,
+            "no_due": true,
+            "target_task_hint": null,
+            "missing_fields": [],
+            "evidence": [
+              "请仓储部理晓峰完成合成库存检查，不设截止时间。"
+            ]
+          }
+        ]
+      },
+      "usage": {
+        "prompt_tokens": 688,
+        "completion_tokens": 100,
+        "total_tokens": 788,
+        "prompt_tokens_details": {
+          "cached_tokens": 512
+        },
+        "prompt_cache_hit_tokens": 512,
+        "prompt_cache_miss_tokens": 176
+      },
+      "response_model": "deepseek-flash",
+      "total_seconds": 1.231197000015527
+    },
+    {
+      "case_id": "asr-same-name-other-department",
+      "state": "succeeded",
+      "plan": {
+        "schema_version": "workbench.1",
+        "needs_attention": false,
+        "actions": [
+          {
+            "category": "execution",
+            "speech_act": "direct",
+            "task_text": "完成合成采购清单核对",
+            "assignee_mention": "王志明",
+            "department_mention": "采购部",
+            "due_text": "2026年10月31日上午10点前",
+            "no_due": false,
+            "target_task_hint": null,
+            "missing_fields": [],
+            "evidence": [
+              "请采购部王志明在2026年10月31日上午10点前完成合成采购清单核对。"
+            ]
+          }
+        ]
+      },
+      "usage": {
+        "prompt_tokens": 694,
+        "completion_tokens": 115,
+        "total_tokens": 809,
+        "prompt_tokens_details": {
+          "cached_tokens": 512
+        },
+        "prompt_cache_hit_tokens": 512,
+        "prompt_cache_miss_tokens": 182
+      },
+      "response_model": "deepseek-flash",
+      "total_seconds": 1.199191875057295
+    },
+    {
+      "case_id": "asr-single-absolute",
+      "state": "succeeded",
+      "plan": {
+        "schema_version": "workbench.1",
+        "needs_attention": false,
+        "actions": [
+          {
+            "category": "execution",
+            "speech_act": "direct",
+            "task_text": "完成合成设备检查",
+            "assignee_mention": "王志明",
+            "department_mention": "安装部",
+            "due_text": "2026年10月30日下午3点前",
+            "no_due": false,
+            "target_task_hint": null,
+            "missing_fields": [],
+            "evidence": [
+              "请安装部王志明在2026年10月30日下午3点前完成合成设备检查。"
+            ]
+          }
+        ]
+      },
+      "usage": {
+        "prompt_tokens": 693,
+        "completion_tokens": 113,
+        "total_tokens": 806,
+        "prompt_tokens_details": {
+          "cached_tokens": 512
+        },
+        "prompt_cache_hit_tokens": 512,
+        "prompt_cache_miss_tokens": 181
+      },
+      "response_model": "deepseek-flash",
+      "total_seconds": 1.1517137499758974
+    },
+    {
+      "case_id": "asr-unknown-anchor-must-block",
+      "state": "succeeded",
+      "plan": {
+        "schema_version": "workbench.1",
+        "needs_attention": false,
+        "actions": [
+          {
+            "category": "execution",
+            "speech_act": "direct",
+            "task_text": "完成合成设备检查",
+            "assignee_mention": "王志明",
+            "department_mention": "安装部",
+            "due_text": "明天下午3点前",
+            "no_due": false,
+            "target_task_hint": null,
+            "missing_fields": [],
+            "evidence": [
+              "请安装部王志明明天下午3点前完成合成设备检查。"
+            ]
+          }
+        ]
+      },
+      "usage": {
+        "prompt_tokens": 687,
+        "completion_tokens": 102,
+        "total_tokens": 789,
+        "prompt_tokens_details": {
+          "cached_tokens": 512
+        },
+        "prompt_cache_hit_tokens": 512,
+        "prompt_cache_miss_tokens": 175
+      },
+      "response_model": "deepseek-flash",
+      "total_seconds": 1.1696686669019982
+    },
+    {
+      "case_id": "asr-update-original-single-absolute",
+      "state": "succeeded",
+      "plan": {
+        "schema_version": "workbench.1",
+        "needs_attention": false,
+        "actions": [
+          {
+            "category": "execution",
+            "speech_act": "direct",
+            "task_text": "完成合成设备复查",
+            "assignee_mention": "王志明",
+            "department_mention": "安装部",
+            "due_text": "2026年10月31日下午4点前",
+            "no_due": false,
+            "target_task_hint": null,
+            "missing_fields": [],
+            "evidence": [
+              "请安装部王志明在2026年10月31日下午4点前完成合成设备复查。"
+            ]
+          }
+        ]
+      },
+      "usage": {
+        "prompt_tokens": 693,
+        "completion_tokens": 113,
+        "total_tokens": 806,
+        "prompt_tokens_details": {
+          "cached_tokens": 512
+        },
+        "prompt_cache_hit_tokens": 512,
+        "prompt_cache_miss_tokens": 181
+      },
+      "response_model": "deepseek-flash",
+      "total_seconds": 1.0987800000002608
+    },
+    {
+      "case_id": "explicit-no-deadline",
+      "state": "succeeded",
+      "plan": {
+        "schema_version": "workbench.1",
+        "needs_attention": false,
+        "actions": [
+          {
+            "category": "execution",
+            "speech_act": "direct",
+            "task_text": "完成合成库存检查",
+            "assignee_mention": "李晓峰",
+            "department_mention": "仓储部",
+            "due_text": null,
+            "no_due": true,
+            "target_task_hint": null,
+            "missing_fields": [],
+            "evidence": [
+              "请仓储部李晓峰完成合成库存检查，不设截止时间。"
+            ]
+          }
+        ]
+      },
+      "usage": {
+        "prompt_tokens": 687,
+        "completion_tokens": 98,
+        "total_tokens": 785,
+        "prompt_tokens_details": {
+          "cached_tokens": 512
+        },
+        "prompt_cache_hit_tokens": 512,
+        "prompt_cache_miss_tokens": 175
+      },
+      "response_model": "deepseek-flash",
+      "total_seconds": 1.034088124986738
+    },
+    {
+      "case_id": "same-name-other-department",
+      "state": "succeeded",
+      "plan": {
+        "schema_version": "workbench.1",
+        "needs_attention": false,
+        "actions": [
+          {
+            "category": "execution",
+            "speech_act": "direct",
+            "task_text": "完成合成采购清单核对",
+            "assignee_mention": "王志明",
+            "department_mention": "采购部",
+            "due_text": "2026年10月31日上午10点前",
+            "no_due": false,
+            "target_task_hint": null,
+            "missing_fields": [],
+            "evidence": [
+              "请采购部王志明在2026年10月31日上午10点前完成合成采购清单核对。"
+            ]
+          }
+        ]
+      },
+      "usage": {
+        "prompt_tokens": 694,
+        "completion_tokens": 115,
+        "total_tokens": 809,
+        "prompt_tokens_details": {
+          "cached_tokens": 512
+        },
+        "prompt_cache_hit_tokens": 512,
+        "prompt_cache_miss_tokens": 182
+      },
+      "response_model": "deepseek-flash",
+      "total_seconds": 1.3345351670868695
+    },
+    {
+      "case_id": "single-absolute",
+      "state": "succeeded",
+      "plan": {
+        "schema_version": "workbench.1",
+        "needs_attention": false,
+        "actions": [
+          {
+            "category": "execution",
+            "speech_act": "direct",
+            "task_text": "完成合成设备检查",
+            "assignee_mention": "王志明",
+            "department_mention": "安装部",
+            "due_text": "2026年10月30日下午3点前",
+            "no_due": false,
+            "target_task_hint": null,
+            "missing_fields": [],
+            "evidence": [
+              "请安装部王志明在2026年10月30日下午3点前完成合成设备检查。"
+            ]
+          }
+        ]
+      },
+      "usage": {
+        "prompt_tokens": 693,
+        "completion_tokens": 113,
+        "total_tokens": 806,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        },
+        "prompt_cache_hit_tokens": 0,
+        "prompt_cache_miss_tokens": 693
+      },
+      "response_model": "deepseek-flash",
+      "total_seconds": 1.0915942919673398
+    },
+    {
+      "case_id": "unknown-anchor-must-block",
+      "state": "succeeded",
+      "plan": {
+        "schema_version": "workbench.1",
+        "needs_attention": false,
+        "actions": [
+          {
+            "category": "execution",
+            "speech_act": "direct",
+            "task_text": "完成合成设备检查",
+            "assignee_mention": "王志明",
+            "department_mention": "安装部",
+            "due_text": "明天下午3点前",
+            "no_due": false,
+            "target_task_hint": null,
+            "missing_fields": [],
+            "evidence": [
+              "请安装部王志明明天下午3点前完成合成设备检查。"
+            ]
+          }
+        ]
+      },
+      "usage": {
+        "prompt_tokens": 687,
+        "completion_tokens": 102,
+        "total_tokens": 789,
+        "prompt_tokens_details": {
+          "cached_tokens": 512
+        },
+        "prompt_cache_hit_tokens": 512,
+        "prompt_cache_miss_tokens": 175
+      },
+      "response_model": "deepseek-flash",
+      "total_seconds": 1.3069465840235353
+    },
+    {
+      "case_id": "update-original-single-absolute",
+      "state": "succeeded",
+      "plan": {
+        "schema_version": "workbench.1",
+        "needs_attention": false,
+        "actions": [
+          {
+            "category": "execution",
+            "speech_act": "direct",
+            "task_text": "完成合成设备复查",
+            "assignee_mention": "王志明",
+            "department_mention": "安装部",
+            "due_text": "2026年10月31日下午4点前",
+            "no_due": false,
+            "target_task_hint": null,
+            "missing_fields": [],
+            "evidence": [
+              "请安装部王志明在2026年10月31日下午4点前完成合成设备复查。"
+            ]
+          }
+        ]
+      },
+      "usage": {
+        "prompt_tokens": 693,
+        "completion_tokens": 113,
+        "total_tokens": 806,
+        "prompt_tokens_details": {
+          "cached_tokens": 512
+        },
+        "prompt_cache_hit_tokens": 512,
+        "prompt_cache_miss_tokens": 181
+      },
+      "response_model": "deepseek-flash",
+      "total_seconds": 1.0798490840243176
+    }
+  ],
+  "remaining_calls": 0,
+  "note": "12-call authorization exhausted; no task writes; provider bill not independently checked"
+}

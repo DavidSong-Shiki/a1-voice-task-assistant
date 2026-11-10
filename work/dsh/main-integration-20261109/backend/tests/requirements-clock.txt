@@ -1,0 +1,2 @@
+# Test-only clock fixture. Never installed into production images.
+freezegun==1.5.5

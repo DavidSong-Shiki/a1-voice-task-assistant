@@ -1,0 +1,156 @@
+"""New live-profile gates only. Fake keys/directory/ASR and MockTransport;
+no actual model, enterprise data, UDS ASR, secret or external network is used.
+"""
+import asyncio,copy,hashlib,json,sqlite3
+from datetime import datetime,timedelta,timezone
+from pathlib import Path
+from uuid import uuid4
+import httpx,pytest
+from test_personal_pilot import pilot
+from test_leader_console import recording,upload,ok
+from test_person_context_seam import ApprovedDirectory
+L='/api/v1/leader'
+
+def setup_live(pilot,tmp_path,*,failure=None,usage=None,attention=False,due_text=None,plan_factory=None,owner_recipient=False,extra_install_members=(),authorized_age=timedelta(seconds=5)):
+ from app import demo_mvp as m,live_model_budget as budget
+ from app.enterprise_directory import authorize_all,sync
+ from app.personal_policy import scope_hash
+ from app.live_model import STAGE,LiveAnalyzer
+ class FakeFormal(ApprovedDirectory):
+  evidence_kind='dingtalk_readonly'
+  async def children(self,parent):return await super().children(parent)+([{'dept_id':4,'parent_id':1,'name':'仓储部'}] if parent=='1' else [])
+  async def members(self,department,cursor):
+   if department=='4':return {'list':[{'userid':pilot.cfg['owner_user_id'] if owner_recipient else 'synthetic-c','name':'李晓峰'}],'has_more':False}
+   result=await super().members(department,cursor)
+   if department=='2':result['list']+=list(extra_install_members)
+   return result
+ authorize_all(authorization_ref='synthetic:fake-formal-directory',synthetic=False);asyncio.run(sync(FakeFormal(pilot.cfg['organization_id'])))
+ folder=tmp_path/'live-private';folder.mkdir(mode=0o700);key=folder/'fake-key.raw';key.write_text('SYNTHETIC-KEY-NOT-A-CREDENTIAL');key.chmod(0o600)
+ budget_state=tmp_path/'budget-state';budget_state.mkdir(mode=0o700);(budget_state/'data').mkdir(mode=0o700)
+ at=datetime.now(timezone.utc);cfg={'version':2,'enabled':True,'mode':'live_deepseek_transcript','stage_id':STAGE,'authorization_ref':'synthetic:test-grant','account_ref':'TEST-ACCOUNT-OPAQUE','owner_scope_sha256':scope_hash(pilot.cfg),'authorized_after':(at-authorized_age).isoformat(),'pricing_verified_at':(at-timedelta(seconds=10)).isoformat(),'pricing_valid_until':(at+timedelta(hours=1)).isoformat(),'pricing_ref':'official-pricing-20261028-synthetic','asr_socket':'/run/asr/service.sock','api_key_file':str(key),'budget_state_dir':str(budget_state)}
+ profile=folder/'live.json';profile.write_text(json.dumps(cfg));profile.chmod(0o600);budget.initialize(budget.path(budget_state),cfg)
+ from app.live_enable_checkpoint import create
+ create(cfg,enabled_after=at.isoformat(),enable_ref='synthetic:explicit-enable')
+ texts=[];calls=[];asr_calls=[]
+ async def asr(req):
+  asr_calls.append(req['recording_id']);text=texts.pop(0);return {'text':text,'audio_sha256':req['audio_sha256'],'evidence_kind':'local_asr','completeness':'full','provider':{'name':'SIMULATED-ASR-NOT-ACTUAL'}}
+ asr.evidence_kind='local_asr'
+ def provider(req):
+  assert str(req.url)=='https://api.deepseek.com/chat/completions' and req.method=='POST'
+  body=json.loads(req.content);text=json.loads(body['messages'][-1]['content'])['text'];calls.append(body)
+  assert body['model']=='deepseek-flash' and body['thinking']=={'type':'disabled'} and body['stream'] is False and body['max_tokens']==4096
+  assert set(body)=={'model','stream','thinking','temperature','max_tokens','response_format','messages','user_id'} and body['user_id'].startswith('a1-')
+  assert not any(s in req.content.decode() for s in ['synthetic-a','synthetic-b','TEST-FIXED-CORP','TEST-ONLY-OWNER-UID','audio_path','departments'])
+  if failure=='timeout':raise httpx.ReadTimeout('SYNTHETIC-PRIVATE-DO-NOT-EXPOSE')
+  if failure=='permission':authorize_all(authorization_ref='synthetic:revoked',synthetic=False,enabled=False)
+  name='李晓凤' if '李晓凤' in text else '李晓峰' if '李晓峰' in text else '王志明'
+  dept=next((d for d in ('安装部','采购部','仓储部') if d+name in text),None)
+  plan={'schema_version':'workbench.1','needs_attention':attention,'actions':[{'category':'execution','speech_act':'direct','task_text':'完成合成检查','assignee_mention':name,'department_mention':dept,'due_text':due_text,'no_due':due_text is None,'target_task_hint':None,'missing_fields':['assignee'] if attention else [],'evidence':[text]}]}
+  if plan_factory is not None:plan=plan_factory(text)
+  return httpx.Response(200,json={'model':'deepseek-flash','usage':usage or {'prompt_tokens':100,'completion_tokens':200,'total_tokens':300},'choices':[{'finish_reason':'stop','message':{'content':json.dumps(plan,ensure_ascii=False)}}]})
+ analyzer=LiveAnalyzer(profile,pilot.state,transport=httpx.MockTransport(provider));pilot.app=m.build_app(instance_id=m.settings.instance_id,personal_code_resolver=pilot.resolver,recording_transcriber=asr,recording_analyzer=analyzer)
+ return {'c':pilot.login()[0],'cfg':cfg,'profile':profile,'analyzer':analyzer,'texts':texts,'calls':calls,'asr_calls':asr_calls,'budget_file':budget.path(budget_state)}
+
+def speak(lab,text):
+ lab['texts'].append(text);r=recording(lab['c']);ok(upload(lab['c'],r));return ok(lab['c'].get(L+'/recordings/'+r['id']))
+def choose(lab,r,other=None):
+ c=lab['c'];g=ok(c.get(L+'/person-selections/'+r['id']));p=next(p for p in g['candidates'] if p['id']!=other) if other else g['candidates'][0]
+ b={'idempotency_key':uuid4().hex,'recording_version':g['recording_version'],'selection_version':g['selection_version'],'roster_revision':g['roster_revision'],'authorization_revision':g['authorization_revision'],'action_id':g['action_id'],'candidate_id':p['id']}
+ result=ok(c.post(L+'/person-selections/'+r['id']+'/select',json=b));assert ok(c.post(L+'/person-selections/'+r['id']+'/select',json=b))==result;return g,result
+
+def test_one_synthetic_end_to_end_unique_same_title_ambiguous_and_approximate(pilot,tmp_path):
+ from app.live_model_budget import summary
+ lab=setup_live(pilot,tmp_path);c=lab['c'];r=speak(lab,'请安装部王志明完成合成检查，不设截止时间。')
+ assert r['workflow']['state']=='succeeded',r['workflow'];assert r['workflow']['model_execution']=='live_deepseek_transcript' and r['workflow']['evidence_kind']=='local_asr_with_live_text_model'
+ first=r['instruction']['resources'][0]['assignee']['id']
+ r2=speak(lab,'请王志明完成合成检查，不设截止时间。');assert r2['workflow']['code']=='PERSON_SELECTION_REQUIRED'
+ assert len(ok(c.get('/api/v1/demo-mvp/tasks'))['items'])==1
+ g,result=choose(lab,r2,other=first);assert len(g['candidates'])==2 and result['resources'][0]['assignee']['id']!=first
+ r3=speak(lab,'请仓储部李晓凤完成合成检查，不设截止时间。');assert r3['workflow']['code']=='PERSON_SELECTION_REQUIRED',r3['workflow']
+ g,result=choose(lab,r3);assert len(g['candidates'])==1 and result['resources'][0]['assignee']['name']=='李晓峰'
+ assert len(lab['calls'])==3 and len(lab['asr_calls'])==3 and len(ok(c.get('/api/v1/demo-mvp/tasks'))['items'])==3
+ assert ok(c.get('/api/v1/demo-mvp/notifications'))['items']==[]
+ status=summary(lab['budget_file'],lab['cfg']);assert status['held_or_settled_micro_cny']==5400 and status['attempt_count']==3
+ import os
+ if os.getenv('A1_LIVE_DTO_OUTPUT'):Path(os.environ['A1_LIVE_DTO_OUTPUT']).write_text(json.dumps({'evidence_kind':'synthetic_asr_and_mock_http_only','config':ok(c.get(L+'/config')),'unique_recording':r,'ambiguous_recording':r2,'approximate_recording':r3,'budget':status,'actual_model_calls':0},ensure_ascii=False,indent=2)+'\n')
+
+def test_model_person_uncertainty_requires_choice_even_unique(pilot,tmp_path):
+ lab=setup_live(pilot,tmp_path,attention=True);r=speak(lab,'请李晓峰完成合成检查，不设截止时间。');assert r['workflow']['code']=='PERSON_SELECTION_REQUIRED',r['workflow'];g,result=choose(lab,r);assert len(g['candidates'])==1 and len(lab['calls'])==1
+
+@pytest.mark.parametrize('failure,usage,code',[('timeout',None,'MODEL_PROVIDER_RESULT_UNKNOWN'),(None,{'prompt_tokens':100,'completion_tokens':4097,'total_tokens':4197},'MODEL_USAGE_OUT_OF_BOUNDS')])
+def test_unknown_or_over_bound_retains_reserve_freezes_no_retry(pilot,tmp_path,failure,usage,code):
+ from app import live_model_budget as budget
+ from app.recording_workflow import recover
+ lab=setup_live(pilot,tmp_path,failure=failure,usage=usage);r=speak(lab,'请李晓峰完成合成检查，不设截止时间。')
+ assert r['workflow']['state']=='unknown' and r['workflow']['code']==code,r['workflow']
+ s=budget.summary(lab['budget_file'],lab['cfg']);assert s['held_or_settled_micro_cny']==budget.RESERVE and s['stop_code']
+ asyncio.run(recover(pilot.app));r2=speak(lab,'请李晓峰完成合成检查，不设截止时间。');assert r2['workflow']['state']=='blocked'
+ assert len(lab['calls'])==1 and len(lab['asr_calls'])==1 and lab['c'].get(r['audio_url']).status_code==200
+ assert ok(lab['c'].get('/api/v1/demo-mvp/tasks'))['items']==[]
+
+def test_price_lock_expiry_and_old_recording_are_not_queued(pilot,tmp_path):
+ from app.live_model import LiveAnalyzer
+ lab=setup_live(pilot,tmp_path);c=lab['c'];old=recording(c)
+ at=datetime.now(timezone.utc)
+ from app.models import Session,Record
+ with Session() as db:
+  row=db.get(Record,old['id']);row.created_at=(datetime.fromisoformat(lab['cfg']['authorized_after'])-timedelta(seconds=1)).isoformat();db.commit()
+ r=ok(upload(c,old));assert r['workflow']['code']=='LIVE_NEW_RECORDING_REQUIRED' and not lab['calls'] and not lab['asr_calls']
+ lab['cfg']['authorized_after']=(at-timedelta(seconds=5)).isoformat();lab['cfg']['pricing_verified_at']=(at-timedelta(hours=2)).isoformat();lab['cfg']['pricing_valid_until']=(at-timedelta(hours=1)).isoformat();lab['profile'].write_text(json.dumps(lab['cfg']));pilot.app.state.recording_analyzer=LiveAnalyzer(lab['profile'],pilot.state)
+ r=speak(lab,'请李晓峰完成合成检查，不设截止时间。');assert r['workflow']['code']=='MODEL_PRICING_CONFIRMATION_EXPIRED' and not lab['calls']
+
+def test_permission_revocation_after_http_spends_budget_but_never_dispatches(pilot,tmp_path):
+ from app.live_model_budget import summary
+ lab=setup_live(pilot,tmp_path,failure='permission');r=speak(lab,'请李晓峰完成合成检查，不设截止时间。');assert r['workflow']['state']!='succeeded'
+ assert ok(lab['c'].get('/api/v1/demo-mvp/tasks'))['items']==[];assert summary(lab['budget_file'],lab['cfg'])['held_or_settled_micro_cny']==1800
+
+def test_budget_atomic_claim_and_stage_account_missing_file_fail_closed(pilot,tmp_path):
+ from app import live_model_budget as budget
+ from app.voice_model import ModelError
+ from concurrent.futures import ThreadPoolExecutor
+ lab=setup_live(pilot,tmp_path);request={'recording_id':str(uuid4()),'audio_sha256':'a'*64,'input_sha256':'b'*64}
+ def claim(_):
+  try:return budget.reserve(lab['budget_file'],lab['cfg'],request,b'wire')
+  except ModelError as e:return str(e)
+ with ThreadPoolExecutor(max_workers=2) as pool:results=list(pool.map(claim,range(2)))
+ assert sum(len(r)==64 for r in results)==1 and 'MODEL_ATTEMPT_ALREADY_CLAIMED_NO_RETRY' in results
+ with pytest.raises(FileExistsError):budget.initialize(lab['budget_file'],lab['cfg'])
+ with pytest.raises(ModelError,match='SCOPE_MISMATCH'):budget.summary(lab['budget_file'],{**lab['cfg'],'account_ref':'ANOTHER'})
+ assert not lab['budget_file'].is_relative_to(pilot.state)
+ lab['budget_file'].unlink();r=speak(lab,'请李晓峰完成合成检查，不设截止时间。');assert r['workflow']['code']=='MODEL_BUDGET_NOT_INITIALIZED' and not lab['calls']
+
+def test_budget_bound_and_request_count_are_persistent_and_fail_closed(pilot,tmp_path):
+ from app import live_model_budget as budget
+ from app.voice_model import ModelError
+ lab=setup_live(pilot,tmp_path)
+ for _ in range(2):
+  r={'recording_id':str(uuid4()),'audio_sha256':'a'*64,'input_sha256':'b'*64};k=budget.reserve(lab['budget_file'],lab['cfg'],r,b'wire');assert budget.settle(lab['budget_file'],lab['cfg'],k,usage={'prompt_tokens':budget.INPUT_BOUND,'completion_tokens':budget.OUTPUT_CAP,'total_tokens':budget.INPUT_BOUND+budget.OUTPUT_CAP})
+ with pytest.raises(ModelError,match='BUDGET_EXHAUSTED'):budget.reserve(lab['budget_file'],lab['cfg'],{**r,'recording_id':str(uuid4())},b'wire')
+ assert budget.summary(lab['budget_file'],lab['cfg'])['held_or_settled_micro_cny']==2*budget.RESERVE<9_000_000
+ # No reset helper: use a separate synthetic test ledger for request-count bound.
+ second=tmp_path/'other-test.sqlite3';budget.initialize(second,lab['cfg'])
+ for _ in range(budget.MAX_REQUESTS):
+  r={'recording_id':str(uuid4()),'audio_sha256':'a'*64,'input_sha256':'b'*64};k=budget.reserve(second,lab['cfg'],r,b'wire');budget.settle(second,lab['cfg'],k,usage={'prompt_tokens':1,'completion_tokens':1,'total_tokens':2})
+ with pytest.raises(ModelError,match='REQUEST_LIMIT_REACHED'):budget.reserve(second,lab['cfg'],{**r,'recording_id':str(uuid4())},b'wire')
+ assert budget.summary(second,lab['cfg'])['attempt_count']==budget.MAX_REQUESTS
+
+def test_prior_processing_checkpoint_not_resumed_even_direct_worker(pilot,tmp_path):
+ from app import demo_mvp as m
+ from app.models import Session,Record
+ from app.service import unpack
+ from app.recording_workflow import recover,run_queued
+ lab=setup_live(pilot,tmp_path);c=lab['c'];r=recording(c)
+ # Save audio with automatic providers absent, then model a pre-live queued job.
+ saved=pilot.app.state.recording_transcriber;pilot.app.state.recording_transcriber=None;r=ok(upload(c,r));pilot.app.state.recording_transcriber=saved
+ with Session() as db:
+  row=db.get(Record,r['id']);v=unpack(row);v['workflow'].update(state='processing',phase='queued',queue_deadline_epoch=9999999999,deadline_epoch=9999999999,authorization_generation=pilot.policy['generation']);m._cas(db,row,row.version,v);db.commit()
+ asyncio.run(recover(pilot.app));asyncio.run(run_queued(r['id'],{'id':'pilot-owner','role':'leader'},saved,lab['analyzer']))
+ result=ok(c.get(L+'/recordings/'+r['id']));assert result['workflow']['code']=='LIVE_EXPLICIT_NEW_TRIGGER_REQUIRED'
+ assert not lab['calls'] and not lab['asr_calls'] and c.get(result['audio_url']).status_code==200
+
+def test_key_missing_and_budget_corruption_send_nothing(pilot,tmp_path):
+ from app.live_model_budget import summary
+ from app.voice_model import ModelError
+ lab=setup_live(pilot,tmp_path);Path(lab['cfg']['api_key_file']).unlink();r=speak(lab,'请李晓峰完成合成检查，不设截止时间。');assert r['workflow']['code']=='MODEL_KEY_NOT_CONFIGURED' and not lab['calls']
+ with sqlite3.connect(lab['budget_file']) as db:db.execute('UPDATE metadata SET data=?',(json.dumps({'version':1}),));db.commit()
+ with pytest.raises(ModelError,match='SCOPE_MISMATCH'):summary(lab['budget_file'],lab['cfg'])

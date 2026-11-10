@@ -1,0 +1,47 @@
+{
+  "source_file_sha256": "ffcbbe9ae4e7fb2e80a010856e7435d0ccc2764edc031ad9dab1dc5dd88be7f3",
+  "tools": {
+    "get_minutes_basic_info": {
+      "properties": {
+        "taskUuid": {
+          "description": "Note identifier, taken from the uuid returned by list_my_minutes",
+          "type": "string"
+        }
+      },
+      "type": "object",
+      "required": [
+        "taskUuid"
+      ]
+    },
+    "get_minutes_transcription": {
+      "properties": {
+        "taskUuid": {
+          "description": "Note identifier, taken from the uuid returned by list_my_minutes",
+          "type": "string"
+        },
+        "nextToken": {
+          "description": "Pagination cursor, taken from the previous response's nextToken. Omit it for the first page. It is an opaque string: do not construct or modify it yourself. When you send it, also resend the same direction you used for the first page; a cursor from one ordering is not valid for the other",
+          "type": "string"
+        },
+        "maxResults": {
+          "minimum": 1,
+          "maximum": 500,
+          "type": "integer",
+          "description": "Paragraphs per page, 200 by default, 500 at most"
+        },
+        "direction": {
+          "enum": [
+            0,
+            1
+          ],
+          "type": "integer",
+          "description": "Order of paragraphs: 0 (default) oldest-first, 1 newest-first. Use 1 when the user asks about the end of the recording. Keep it the same across all pages of one traversal"
+        }
+      },
+      "type": "object",
+      "required": [
+        "taskUuid"
+      ]
+    }
+  }
+}

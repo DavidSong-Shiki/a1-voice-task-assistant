@@ -1,0 +1,120 @@
+import {recordingGuidance} from './recording-feedback';
+export const leader = '/api/v1/leader';
+const auth = '/api/v1/auth';
+const demoMvp = '/api/v1/demo-mvp';
+export const idPath = encodeURIComponent;
+
+export interface Session {
+  mode: string;
+  user: {id: string; name: string; department?: string; role: string; can_switch_to_employee?: boolean; access_scope?: unknown};
+  features: Record<string, boolean>;
+  capabilities?: {can_open_admin?: boolean};
+  actor_binding_sha256?: string;
+}
+export interface Config {
+  contract_version: string;
+  runtime_mode: string;
+  user: Session['user'];
+  features: Record<string, boolean>;
+  workflow: Record<string, unknown>;
+  recording?: {max_bytes: number; allowed_mime_types: string[]};
+  scope?: {visibility: string; assignment?: string};
+  text_dispatch?: {
+    text_command_dispatch_enabled: boolean;
+    structured_assignment_enabled: boolean;
+    automatic_dispatch_blocked_code?: string | null;
+    provider_evidence?: string;
+    scope?: string;
+    external_delivery?: string;
+    single_item_only?: boolean;
+    [key: string]: unknown;
+  };
+}
+export class ApiError extends Error {
+  constructor(public status: number, public code: string, message: string) {super(message);}
+}
+const labels: Record<string,string> = {
+  AUTH_REQUIRED: '请在钉钉重新登录',
+  NOT_FOUND: '该记录不存在或当前账号无权访问',
+  VERSION_CONFLICT: '记录已更新，请刷新后重新核对',
+  DIRECTORY_STALE: '通讯录已过期，后台会自动更新。请稍后重新读取；持续未恢复请联系管理员。草稿已保留。',
+  DIRECTORY_SYNC_RUNNING: '通讯录正在同步，请稍后重新读取。草稿已保留。',
+  DIRECTORY_SYNC_FAILED: '通讯录同步未完成，后台会重试。请稍后重新读取；持续失败请联系管理员。',
+  DIRECTORY_PERMISSION_UNAVAILABLE: '无法读取钉钉通讯录，请联系管理员检查通讯录权限。草稿已保留。',
+  DIRECTORY_CHANGE_REVIEW_REQUIRED: '通讯录人员变化较大，需要管理员核对后恢复下派。草稿已保留。',
+  DIRECTORY_NOT_READY: '通讯录尚未准备好，请稍后重新读取或联系管理员。',
+  DIRECTORY_DISPATCH_DISABLED: '通讯录下派授权已停用，请联系管理员。',
+  DIRECTORY_VERSION_CHANGED: '组织目录已更新，请按新目录重审',
+  CSRF_REQUIRED: '会话校验失败，请重新登录',
+  FEATURE_DISABLED: '当前会话未开放该功能',
+  ORIGIN_REJECTED: '当前入口未获授权',
+};
+export function csrf() {
+  const value = document.cookie.match(/(?:^|;\s*)__Host-a1_personal_csrf=([^;]*)/)?.[1] ?? '';
+  try {return decodeURIComponent(value);} catch {return '';}
+}
+export class FormalApi {
+  employeeId='';
+  leaderId='';
+  actorBinding='';
+  #controller = new AbortController();
+  #closed = false;
+  constructor(private readonly onUnauthorized?: () => void) {}
+  get current() {return !this.#closed;}
+  close() {
+    this.#closed = true;
+    this.#controller.abort();
+  }
+  request = async (path: string, init: RequestInit = {}) => {
+    const url = new URL(path, location.origin);
+    if (!path.startsWith('/') || url.origin !== location.origin || !this.current) throw Error('请求已停止');
+    const controller = new AbortController();
+    const signal = this.#controller.signal;
+    const abort = () => controller.abort();
+    if (init.signal?.aborted) abort();
+    signal.addEventListener('abort', abort, {once:true});
+    init.signal?.addEventListener('abort', abort, {once:true});
+    const timeout = window.setTimeout(abort, 20000);
+    try {
+      const response = await fetch(url, {...init, credentials:'same-origin', cache:'no-store', redirect:'error', signal:controller.signal});
+      if (!this.current) throw Error('会话已变化');
+      if (response.status === 401) this.onUnauthorized?.();
+      return response;
+    } finally {
+      clearTimeout(timeout);
+      signal.removeEventListener('abort', abort);
+      init.signal?.removeEventListener('abort', abort);
+    }
+  };
+  async json<T>(path: string, init?: RequestInit): Promise<T> {
+    const response = await this.request(path, init);
+    const data = await response.json().catch(() => null);
+    if (response.ok && !this.current) throw Error('会话已变化');
+    if (!response.ok) {
+      const code = data?.error?.code ?? data?.detail?.code ?? data?.detail;
+      const name = typeof code === 'string' ? code : 'REQUEST_FAILED';
+      throw new ApiError(response.status, name, labels[name] ?? (recordingGuidance[name] ? recordingGuidance[name].title+'。'+recordingGuidance[name].text : undefined) ?? (response.status===408?'请求超时，结果尚未确认，请核对原提交或稍后重新读取。':response.status>=500?'服务暂时不可用，请稍后重新读取。已填写的内容会保留。':response.status===403?'当前账号没有此操作权限，请联系管理员。':response.status===404?'暂时找不到此记录，请刷新列表核对。':response.status===409?'记录已更新，请读取最新状态后再操作。':'操作未完成，请检查填写内容后重试。'));
+    }
+    if (!data || typeof data !== 'object') throw Error('服务端返回无法核对');
+    return data as T;
+  }
+  // Older workflow routes share /demo-mvp with the pilot. The current cookie
+  // still authenticates them server-side. This client never uses demo login.
+  api = <T,>(path: string, body?: unknown, options?: {signal?: AbortSignal}) =>
+    this.json<T>(path.startsWith('/api/') ? path : demoMvp + path, {
+      method: body === undefined ? 'GET' : 'POST',
+      signal: options?.signal,
+      headers: body === undefined ? {} : {'Content-Type':'application/json','X-CSRF-Token':csrf()},
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+  async enter(onSessionChecked?:()=>void) {
+    const session = await this.api<Session>(auth + '/session');
+    if (session.mode !== 'personal_pilot' || session.user?.role !== 'leader' || !session.user.id) throw Error('请使用已获授权的钉钉领导账号');
+    onSessionChecked?.();
+    const [config,employee]=await Promise.all([this.api<Config>(leader+'/config'),this.api<{contract_version:string;scope:string;user:{id:string;role:string}}>('/api/v1/employee/session')]);
+    if(employee.contract_version!=='employee.v1'||employee.scope!=='self'||employee.user?.role!=='employee'||!employee.user.id)throw Error('本人处理范围无法核对');
+    this.leaderId=session.user.id;this.employeeId=employee.user.id;this.actorBinding=session.actor_binding_sha256??'';
+    if (config.contract_version !== 'leader.v2' || config.runtime_mode !== 'personal_pilot' || config.user?.id !== session.user.id || config.scope?.visibility !== 'created_by_current_leader') throw Error('领导工作台访问范围无法核对');
+    return {session, config};
+  }
+}

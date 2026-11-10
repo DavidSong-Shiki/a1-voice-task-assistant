@@ -1,0 +1,752 @@
+import {RecordingTimeline} from './RecordingTimeline';
+import {recordingGuidance,recordingStatus} from './recording-feedback';
+import {ReceivedActions} from './unified-received';
+import {ArrowRight,AudioLines,FileText,Folder,RefreshCw,Search,ChevronRight,X} from 'lucide-react';
+import {Button,Checkbox,ProgressBar} from 'antd-mobile';
+import {useEditorState,useLocalEdit} from './formal-editor';
+import {Popup} from './AccessiblePopup';
+import {TranscriptionControls} from './formal-transcription';
+import {useEffect,useMemo,useRef,useState,type FormEvent} from 'react';
+import {attachmentTransport,closeAttachmentPreviews,createAttachmentDrafts,renderAttachments,attachmentsForEvent} from './baseline/attachments.js';
+import {mountTaskMessageActions} from './baseline/task-messages.js';
+import {createReviewLedger,mountReview} from './baseline/review-attempts.js';
+import {mountInbox,mountPush,requestSha} from './baseline/lifecycle.js';
+import {createDirectoryService} from './baseline/directory-service.js';
+import {createRecordingManagementState,renderRecordingManagement} from './baseline/recording-management.js';
+import {renderPersonSelection} from './baseline/person-selection.js';
+import {FormalApi,csrf,idPath,leader,type Config,type Session} from './formal-api';
+import {Empty,Read,TaskRows,assertId,definitelyRejected,fmt,kinds,readTask,sameAudio,statuses,useLoad,useMutation,type List,type Page,type Person,type Target,type Task} from './formal-data';
+
+const confirmationLabels:Record<string,string>={confirmed:'已确认',unconfirmed:'无法核实',exception:'核实有异常'};
+
+type WithOpen = {api:FormalApi;open:(target:Target)=>void};
+type RefreshProps = {tick:number;refresh:()=>void};
+const matchesSearch=(query:string,...fields:(string|undefined)[])=>!query||fields.some(field=>field?.toLocaleLowerCase().includes(query.toLocaleLowerCase()));
+
+function scope(session:Session) {
+  return /^[a-f0-9]{64}$/.test(session.actor_binding_sha256??'') ? session.actor_binding_sha256 : undefined;
+}
+export function LegacyHost({mount,revision,className=''}:{mount:(root:HTMLDivElement,current:()=>boolean)=>void;revision?:string|number;className?:string}) {
+  const ref=useRef<HTMLDivElement>(null);
+  const latest=useRef(mount);latest.current=mount;
+  useEffect(()=>{
+    const root=ref.current!;
+    let alive=true;
+    latest.current(root,()=>alive&&root.isConnected);
+    return ()=>{alive=false;root.replaceChildren();closeAttachmentPreviews();};
+  },[revision]);
+  return <div className={`formal-legacy ${className}`} ref={ref}/>;
+}
+export function TaskDetail({api,session,id,refresh,open,reviewOpen=false,supplementOpen=false,onClose,onSettled}:WithOpen & {session:Session;id:string;refresh:()=>void;reviewOpen?:boolean;supplementOpen?:boolean;onClose?:()=>void;onSettled?:()=>void}) {
+  const [reload,setReload]=useState(0);
+  const state=useLoad(id+':'+reload,signal=>readTask(api,id,signal));
+  const attachmentRole='leader';
+  const transport=useMemo(()=>attachmentTransport({role:attachmentRole,fetcher:api.request,csrf,current:()=>api.current}),[api,attachmentRole]);
+  const attachmentDrafts=useMemo(()=>createAttachmentDrafts(),[api,id]);
+  const limits=useLoad('attachments:'+attachmentRole,async()=>transport.capabilities().catch(()=>null));
+  const showAttachments=limits.value!==undefined;
+  const retry=()=>setReload(n=>n+1);
+  return <Read state={state} retry={retry}>{task=>{
+    const binding=scope(session);
+    let canReview=(task.relationship!=='received'||task.sent_by_me)&&task.status==='awaiting_acceptance';
+    if((task.relationship!=='received'||task.sent_by_me)&&binding&&!canReview)try{canReview=!!createReviewLedger(localStorage,binding).get(task.id);}catch{canReview=true;}
+    const options=(purpose:string)=>{
+      if(!limits.value)return null;
+      const key=purpose+':'+id;
+      return {limits:limits.value,draft:attachmentDrafts.get(key),
+        upload:(file:File,attachmentId:string)=>transport.upload(id,file,attachmentId),
+        remove:(attachmentId:string)=>transport.remove(id,attachmentId),
+        clear:()=>attachmentDrafts.clear(key)};
+    };
+    const audio=sameAudio(task.source?.audio_url);
+    return <div className="detail-grid"><div>
+      <section className="panel detail-summary"><div className="task-row-head"><span className={'status '+task.status}>{statuses[task.status]||'状态待核对'}</span><span className="kind-label">{kinds[task.kind]||'工作台事项'}</span></div><h2>{task.title}</h2><p className="subnote">{task.relationship==='received'?`${task.created_by?.name??'同事'} → 我 · 我负责处理`:`我 → ${task.assignee?.name??'负责人'} · 我发起的安排`}</p>
+        <div className="detail-meta">{task.assignee?.name&&<><span className="avatar">{task.assignee.name.slice(-2)}</span><div><strong>{task.assignee.name}</strong><small>{task.assignee.department} · 负责人</small></div></>}<span>截止时间<strong>{task.no_due?'无截止时间':fmt(task.due_at)||'未提供'}</strong></span></div>
+        {task.relationship!=='received'&&task.kind==='execution'&&Number.isInteger(task.progress_percent)&&<><div className="progress-title"><span>实际进度</span><strong>{task.progress_percent}<small>%</small></strong></div><ProgressBar percent={task.progress_percent!} style={{'--track-width':'9px'}}/></>}
+        {(task.relationship!=='received'||task.sent_by_me)&&showAttachments&&binding&&<TaskActions {...{api,task,binding,open,supplementOpen,onClose,onSettled,refresh}} attachments={options('instruction')}/>}
+      </section>
+      {task.relationship==='received'&&<ReceivedActions task={task} api={api} refresh={()=>{retry();refresh();}}/>}
+      {task.kind==='execution'&&<section className="panel formal-panel"><h2>进度与成果</h2>
+        {task.progress?.length?[...task.progress].reverse().map((entry,i)=><div className="formal-entry" key={i}><small>{fmt(entry.updated_at)}</small><p>{entry.content}</p>
+          {entry.artifact&&<p>成果 {entry.artifact}</p>}{entry.blockers&&<p>阻塞 {entry.blockers}</p>}
+          <LegacyHost mount={root=>renderAttachments(root,attachmentsForEvent(task.attachments,entry))}/></div>):<Empty>暂无进度汇报</Empty>}
+      </section>}
+      {task.kind==='execution'&&!!task.report_history?.length&&<section className="panel formal-panel"><h2>关联汇报</h2>{task.report_history.map((item,i)=><div className="formal-entry" key={item.request_id??i}><small>{fmt(item.submitted_at)}</small><p>{item.content}</p>{item.request_id&&<button onClick={()=>open({kind:'task',id:item.request_id!})}>查看汇报请求</button>}</div>)}</section>}
+      {(task.kind==='confirmation'||task.kind==='report')&&<section className="panel formal-panel"><h2>{task.relationship==='received'?(task.kind==='confirmation'?'我的确认回复':'我的汇报结果'):(task.kind==='confirmation'?'员工确认结果':'员工汇报')}</h2>
+        {task.reply?<><small>{fmt(task.reply.submitted_at)}</small><p>{task.reply.content}</p>{task.kind==='confirmation'?<p>{task.result_schema==='confirmation.v1'?(confirmationLabels[task.reply.confirmation_outcome??'']||'暂无可核对的确认结论'):`历史格式回复：${task.reply.result||task.reply.content||'未提供'}`}</p>:task.reply.result&&<p>{task.reply.result}</p>}</>:<Empty>暂无员工回复</Empty>}</section>}
+      {task.kind==='execution'&&<section className="panel formal-panel"><h2>领导验收</h2>{task.reviews?.map((entry,i)=><div className="formal-entry" key={i}><p>{entry.decision==='accept'?'通过':'退回'} · {entry.reason}</p><LegacyHost mount={root=>renderAttachments(root,attachmentsForEvent(task.attachments,entry))}/></div>)}
+        {showAttachments&&binding&&canReview&&<Button color="primary" onClick={()=>open({kind:'review',id})}>验收处理</Button>}
+        {showAttachments&&binding&&reviewOpen&&<ReviewSheet {...{api,task,binding,onClose,onSettled}} attachments={options('review')} reload={()=>{retry();refresh();}}/>}
+      </section>}
+      </div><aside><section className="panel formal-panel trace"><h2>来源与附件</h2>{task.source?.text&&<p className="original-text">{task.source.text}</p>}{audio&&<audio controls src={audio} preload="none"/>}
+        {(task.relationship!=='received'||task.sent_by_me)&&task.input_id&&<button onClick={()=>open({kind:'input',id:task.input_id!})}>查看原始指令</button>}
+        <LegacyHost mount={root=>renderAttachments(root,task.attachments??[])}/>
+        <details><summary>操作轨迹</summary>{task.timeline?.map((event,i)=><p key={i}>{fmt(event.created_at)} · {event.event} · {event.actor?.name}</p>)}</details></section></aside>
+    </div>;
+  }}</Read>;
+}
+function TaskActions({api,task,binding,open,supplementOpen,onClose,onSettled,refresh,attachments}:WithOpen & {task:Task;binding:string;supplementOpen:boolean;onClose?:()=>void;onSettled?:()=>void;refresh:()=>void;attachments:unknown}) {
+  const [edit,setEdit]=useState({dirty:false,busy:false,error:false});
+  useEditorState(edit);
+  const [feedback,setFeedback]=useState('');
+  const [instructionRoot,setInstructionRoot]=useState<HTMLDivElement|null>(null);
+  return <><LegacyHost revision={supplementOpen&&instructionRoot?'supplement':'task'} mount={(root,current)=>mountTaskMessageActions({
+    root,task,api:api.api,scope:binding,isCurrent:()=>api.current&&current(),attachments,
+    instructionRoot:supplementOpen?instructionRoot:null,onInstructionRequest:()=>open({kind:'supplement',id:task.id}),onInstructionClose:onClose,onInstructionComplete:onSettled,
+    onEdit:setEdit,onFeedback:setFeedback,toast:refresh,
+  })}/>{feedback&&<p role="status">{feedback}</p>}
+    <Popup visible={supplementOpen} position="bottom" bodyClassName="sheet-popup" destroyOnClose onMaskClick={onClose}>
+      <div className="modal-shell"><div className="modal-head"><div><small>领导工作台</small><h2>提交补充指令</h2></div><button className="icon-button" aria-label="关闭补充指令" onClick={onClose}><X size={21}/></button></div>
+      <div className="workflow-host formal-legacy" ref={setInstructionRoot}/></div>
+    </Popup>
+  </>;
+}
+function ReviewSheet({api,task,binding,onClose,onSettled,attachments,reload}:{api:FormalApi;task:Task;binding:string;onClose?:()=>void;onSettled?:()=>void;attachments:unknown;reload:()=>void}) {
+  const [edit,setEdit]=useState({dirty:false,busy:false,error:false});
+  useEditorState(edit);
+  return <Popup visible position="bottom" bodyClassName="sheet-popup" destroyOnClose onMaskClick={onClose}>
+    <div className="modal-shell"><div className="modal-head"><div><small>领导工作台</small><h2>验收处理</h2></div><button className="icon-button" aria-label="关闭验收" onClick={onClose}><X size={21}/></button></div>
+    <div className="review-context"><div className="context-task"><span className={'status '+task.status}>{statuses[task.status]}</span><h3>{task.title}</h3><small>{task.progress_percent===undefined?'':`当前进度 ${task.progress_percent}% · `}验收保留原有进度</small></div></div>
+      <LegacyHost className="workflow-host" mount={(root,current)=>mountReview({root,task,api:api.api,isCurrent:()=>api.current&&current(),scope:binding,storage:localStorage,attachments,onEdit:setEdit,onReload:async()=>reload(),onConfirmed:onSettled})}/>
+    </div>
+  </Popup>;
+}
+function MessageInbox({role,api,session,tick,open,query}:WithOpen & {role:'leader'|'employee';session:Session;tick:number;query:string}) {
+ const inbox=useRef<{refresh:()=>void;setQuery:(query:string)=>void}>();
+ useEffect(()=>{inbox.current?.setQuery(query);},[query]);
+ useEffect(()=>{if(tick>0)inbox.current?.refresh();},[tick]);
+ const binding=scope(session);
+ if(!binding)return <Empty>当前账号范围无法核对。</Empty>;
+ return <section><h2>{role==='employee'?'收到的安排与反馈':'发出事项的处理反馈'}</h2><LegacyHost mount={(root,current)=>{inbox.current=mountInbox({role,root,api:api.api,isCurrent:()=>api.current&&current(),binding,storage:localStorage,externalSearch:true,filter:{type:'',query},onOpen:(id:string)=>open({kind:'task',id}),onPush:null});}}/></section>;
+}
+export function Messages({api,session,tick,open,query,push,onBack}:WithOpen & {session:Session;tick:number;query:string;push:boolean;onBack:()=>void}) {
+ return <section className="formal-messages">{push?<><button onClick={onBack}>返回任务消息</button>{((session.user.access_scope?['employee']:['leader','employee']) as ('leader'|'employee')[]).map(role=><LegacyHost key={role} revision={tick} mount={(root,current)=>void mountPush({root,role,api:api.api,isCurrent:()=>api.current&&current(),onOpen:(id:string)=>open({kind:'task',id})})}/>)}</>:<>{(['employee','leader'] as const).map(role=><MessageInbox key={role} {...{role,api,session,tick,open,query}}/>)}</>}</section>;
+}
+
+type Notification = {id:string;task_id?:string;recording_id?:string;selection_id?:string;task_title:string;read:boolean;pinned_at?:string;reasons:string[];occurred_at?:string};
+type Notices = {items:Notification[];revision:number;unread_count:number;next_cursor:string|null};
+async function readNotificationSearch(api:FormalApi,signal:AbortSignal) {
+  const seen=new Set<string>(),cursors=new Set<string>();
+  const items:Notification[]=[];
+  let page:Notices|undefined;
+  let cursor:string|null=null;
+  do {
+    const result:Notices=await api.api<Notices>(leader+'/notifications?limit=50'+(cursor?'&cursor='+idPath(cursor):''),undefined,{signal});
+    if(!Array.isArray(result.items)||!Number.isSafeInteger(result.revision)||page&&result.revision!==page.revision)
+      throw Error('提醒列表已变化，请重新读取后搜索');
+    for(const item of result.items){
+      if(!item?.id||seen.has(item.id))throw Error('提醒分页结果不一致，请重新读取');
+      seen.add(item.id);items.push(item);
+    }
+    cursor=result.next_cursor;
+    if(cursor){if(cursors.has(cursor)||!result.items.length)throw Error('提醒分页未完整，请重新读取');cursors.add(cursor);}
+    page=result;
+  }while(cursor);
+  return {...page,items};
+}
+
+type NoticeWrite = {path:string;body:{idempotency_key:string;expected_revision?:number;action?:string;ids?:string[]};receipt:boolean};
+export function Notifications({api,session,tick,open,query}:WithOpen & {session:Session;tick:number;query:string}) {
+  const enabled=session.features?.internal_attention_notifications===true;
+  const [cursor,setCursor]=useState('');
+  const [selected,setSelected]=useState<string[]>([]);
+  const [reload,setReload]=useState(0);
+  const [confirm,setConfirm]=useState<'clear'|'clear_all'|null>(null);
+  const mutation=useMutation();
+  const binding=scope(session);
+  const storageKey=binding&&'a1-v2-attention:'+binding;
+  const [pending,setPending]=useState<NoticeWrite|null>(()=>storageKey?JSON.parse(localStorage.getItem(storageKey)||'null'):null);
+  const searching=Boolean(query);
+  const state=useLoad('notice:'+(searching?'search':cursor)+':'+tick+':'+reload,signal=>{
+    if(!enabled||!binding)return Promise.resolve({items:[],revision:0,unread_count:0,next_cursor:null});
+    return searching?readNotificationSearch(api,signal):api.api<Notices>(leader+'/notifications?limit=20'+(cursor?'&cursor='+idPath(cursor):''),undefined,{signal});
+  });
+  function reread(){setCursor('');setSelected([]);setReload(n=>n+1);}
+  function submit(write:NoticeWrite, receipt=false) {
+    if(!storageKey)return;
+    void mutation.run(async()=>{
+      if(!receipt){localStorage.setItem(storageKey,JSON.stringify(write));setPending(write);}
+      try {
+        if(receipt&&write.receipt) {
+          const result=await api.api<{idempotency_key:string;request_sha256:string;state:string}>(leader+'/notifications/bulk-receipts/'+idPath(write.body.idempotency_key));
+          if(result.idempotency_key!==write.body.idempotency_key||result.state!=='committed'||result.request_sha256!==await requestSha(write.body))throw Error('提醒回执与原请求无法对应');
+        } else {
+          const result=await api.api<{revision:number;scope:string}>(write.path,write.body);
+          if(!Number.isSafeInteger(result.revision)||(write.body.expected_revision!==undefined&&result.scope!=='workbench_only'))throw Error('提醒结果待核对');
+        }
+        localStorage.removeItem(storageKey);setPending(null);setConfirm(null);reread();
+      }catch(error){
+        if(!receipt&&definitelyRejected(error)){localStorage.removeItem(storageKey);setPending(null);reread();}
+        throw error;
+      }
+    });
+  }
+  if(!binding)return <Empty>工作台提醒的当前账号范围无法核对。</Empty>;
+  if(session.features?.internal_attention_notifications!==true)return <Empty>当前会话未开放工作台提醒。</Empty>;
+  return <>
+    {pending&&<div className="formal-banner"><span>原操作待核对</span><button disabled={mutation.busy} onClick={()=>submit(pending,true)}>{pending.receipt?'查询原回执':'核对原操作'}</button></div>}
+    {mutation.feedback&&<p className="error-banner" role="alert">{mutation.feedback}</p>}
+    <Read state={state} retry={reread}>{data=>{
+      const disabled=mutation.busy||Boolean(pending);
+      const visible=data.items.filter(item=>matchesSearch(query,item.task_title,item.task_id,item.recording_id));
+      const currentSelection=selected.filter(id=>visible.some(item=>item.id===id));
+      function bulk(action:string) {
+        const whole=action==='clear_all'||action==='read_all';
+        submit({path:leader+'/notifications/'+(whole?action.replace('_','-'):'bulk'),body:{idempotency_key:crypto.randomUUID(),expected_revision:data.revision,...(!whole&&{action,ids:currentSelection})},receipt:!whole});
+      }
+      return <><div className="formal-controls"><span>未读 {data.unread_count} 条</span>
+        <button disabled={disabled||!data.unread_count} onClick={()=>bulk('read_all')}>全部已读</button>
+        <button disabled={disabled||!data.items.length} onClick={()=>setConfirm('clear_all')}>清空提醒</button>
+        <button disabled={disabled||!currentSelection.length} onClick={()=>bulk('pin')}>置顶所选</button>
+        <button disabled={disabled||!currentSelection.length} onClick={()=>bulk('unpin')}>取消置顶</button>
+        <button disabled={disabled||!currentSelection.length} onClick={()=>setConfirm('clear')}>清除所选</button></div>
+        {confirm&&<div className="formal-banner" role="alert"><span>{confirm==='clear_all'?'确认清空全部提醒？':'确认清除所选提醒？'}</span><button disabled={disabled} onClick={()=>bulk(confirm)}>确认</button><button onClick={()=>setConfirm(null)}>取消</button></div>}
+        {visible.length===0?<Empty>{query?'没有符合条件的提醒':'暂无工作台提醒'}</Empty>:<div className="messages-list">{visible.map(item=>{
+          const target:Target|null=item.selection_id?{kind:'person',id:item.selection_id}:item.recording_id?{kind:'recording',id:item.recording_id}:item.task_id?{kind:'task',id:item.task_id}:null;
+          return <div className="message-row formal-notice" key={item.id}><label><input type="checkbox" checked={currentSelection.includes(item.id)} onChange={e=>setSelected(old=>e.target.checked?[...old,item.id]:old.filter(id=>id!==item.id))}/><span className="formal-sr">选择 {item.task_title}</span></label>
+            <button className="message-main" disabled={!target} onClick={()=>target&&open(target)}><span className="message-icon orange"><AudioLines size={19}/></span><div><div className="message-title"><strong>{item.task_title}</strong>{!item.read&&<i/>}</div><small>{fmt(item.occurred_at)} · {item.read?'已读':'未读'}{item.pinned_at?' · 置顶':''}</small></div></button>
+            {!item.read&&<button className="text-button" disabled={disabled} onClick={()=>submit({path:leader+'/notifications/'+idPath(item.id)+'/read',body:{idempotency_key:crypto.randomUUID()},receipt:false})}>标为已读</button>}</div>;
+        })}</div>}
+        <div className="formal-controls">{!searching&&cursor&&<button onClick={reread}>返回首页</button>}{data.next_cursor&&<button onClick={()=>{setSelected([]);setCursor(data.next_cursor!);}}>下一页</button>}</div></>;
+    }}</Read>
+  </>;
+}
+
+type Department = {id:string;name:string;parent_id:string|null;path?:string[]};
+type Employee = Person & {assignable?:boolean;account_activated?:boolean;departments?:{id:string;name:string;path:{id:string;name:string}[]|string}[]};
+type Cursor = {page:number;rosterRevision:string;authorizationRevision:number};
+function departmentPaths(person:Employee) {
+  return person.departments?.map(dept=>Array.isArray(dept.path)?dept.path.map(part=>part.name).join(' / '):dept.path||dept.name)??(person.department?[person.department]:[]);
+}
+export function Directory({api,session,tick,refresh,onCompose,open,restricted,employeeId,onClose,canText}:RefreshProps & {api:FormalApi;session:Session;onCompose:()=>void;open:(target:Target)=>void;restricted:boolean;employeeId?:string;onClose:()=>void;canText:boolean}) {
+  const [department,setDepartment]=useState('');
+  const [descendants,setDescendants]=useState(true);
+  const [query,setQuery]=useState('');
+  const [cursor,setCursor]=useState<Cursor|null>(null);
+  const flat=Boolean(session.user.access_scope)||restricted;
+  const service=useMemo(()=>createDirectoryService(api.api,{flat}),[api,flat]);
+  const treeRequest=useRef<{tick:number;promise:Promise<{items:Department[]}>}>();
+  function loadTree(){
+    if(treeRequest.current?.tick!==tick)treeRequest.current={tick,promise:service.departments()};
+    return treeRequest.current.promise;
+  }
+  const tree=useLoad('tree'+tick,loadTree);
+  const list=useLoad(JSON.stringify([tick,department,descendants,query,cursor]),async signal=>{
+    await loadTree();
+    return service.list({departmentId:department,includeDescendants:descendants,query,cursor,signal}) as Promise<{items:Employee[];total:number;nextCursor:Cursor|null}>;
+  });
+  const detail=useLoad((employeeId??'')+':'+tick,async signal=>{
+    if(!employeeId)return null;
+    await loadTree();
+    if(flat)await service.list({query,includeDescendants:true,signal});
+    const result=await service.detail(employeeId) as {employee:Employee;tasks:Task[]};
+    if(result.employee?.id!==employeeId)throw Error('员工资料与当前成员不一致');
+    return result;
+  });
+  const selected=tree.value?.items.find(item=>item.id===department);
+  const select=(value:string)=>{setDepartment(value);setCursor(null);};
+  const retry=()=>{setCursor(null);refresh();};
+  return <>
+    <div className="directory-search"><Search aria-hidden="true" size={17}/><input name="employee-search" autoComplete="off" aria-label="搜索员工姓名" placeholder="搜索员工姓名" value={query} maxLength={100} onChange={e=>{setQuery(e.target.value);setCursor(null);}}/>{query&&<button className="icon-button" aria-label="清除成员搜索" onClick={()=>{setQuery('');setCursor(null);}}><X size={16}/></button>}<button className="icon-button" aria-label="刷新组织目录" onClick={retry}><RefreshCw size={16}/></button></div>
+
+    {!flat&&<div className="directory-tools"><Checkbox checked={descendants} onChange={value=>{setDescendants(value);setCursor(null);}}>包含子部门</Checkbox><span>按人员身份去重</span></div>}
+    <Read state={tree} retry={retry}>{data=><>
+      {!flat&&<section className="panel formal-panel"><div className="formal-controls"><button onClick={()=>select(selected?.parent_id??'')}>{department?'返回上级':'组织目录'}</button><strong>{selected?.name}</strong></div>
+        <div className="department-list">{data.items.filter(d=>department?d.parent_id===department:d.parent_id===null).map(item=><button key={item.id} onClick={()=>select(item.id)}><Folder size={20}/><span>{item.name}</span><ChevronRight size={17}/></button>)}</div></section>}
+      <Read state={list} retry={retry}>{people=><><p>当前范围 {people.total} 人</p>
+        {people.items.length===0?<Empty>当前范围没有成员</Empty>:<div className="people-list">{people.items.map(person=><div key={person.id} className="person-row"><button onClick={()=>open({kind:'employee',id:person.id})}><span className="avatar">{person.name?.slice(-2)}</span><div><strong>{person.name}</strong><small>{departmentPaths(person).join(' · ')}</small></div></button>
+        <span>{person.assignable===true?'允许下派':'仅目录可见'}</span></div>)}</div>}
+        <div className="formal-controls">{cursor&&<button onClick={()=>setCursor(null)}>返回首页</button>}{people.nextCursor&&<button onClick={()=>setCursor(people.nextCursor)}>下一页</button>}</div></>}</Read>
+    </>}</Read>
+    <Popup visible={!!employeeId} position="bottom" bodyClassName="sheet-popup" onMaskClick={onClose} destroyOnClose>
+      {employeeId&&<div className="modal-shell"><div className="modal-head"><div><small>领导工作台</small><h2>员工资料</h2></div><button className="icon-button" aria-label="关闭员工资料" onClick={onClose}><X size={21}/></button></div>
+      <div className="modal-content"><Read state={detail} retry={retry}>{data=>data&&<>
+        <div className="person-profile"><span className="avatar">{data.employee.name?.slice(-2)}</span><h2>{data.employee.name}</h2></div>
+        {departmentPaths(data.employee).map((path,index)=><div className="path-row" key={index}><Folder aria-hidden="true" size={16}/>{path.replaceAll(' / ',' > ')}</div>)}
+        <div className="permission-list"><span>通讯录可见<b>是</b></span><span>允许下派<b>{data.employee.assignable===true?'是':'否'}</b></span>
+          {typeof data.employee.account_activated==='boolean'&&<span>账号激活<b>{data.employee.account_activated?'已激活':'未激活'}</b></span>}</div>
+        <Button color="primary" block disabled={data.employee.assignable!==true||!canText} onClick={onCompose}>新建文字指令</Button>
+        <h3>当前领导创建的事项 · {data.tasks.length} 条</h3><TaskRows items={data.tasks} open={open}/>
+      </>}</Read></div></div>}
+    </Popup>
+  </>;
+}
+
+type Outcome = {action_id:string;category:string;resource_kind:string;resource_id:string;task_id?:string;message?:string;result?:{result?:Record<string,unknown>;[key:string]:unknown}};
+type LinkedResource = {resource_id:string;version:number;title:string;category:string;status:string;assignee?:Person;due_at?:string|null};
+type Recording = {
+  id:string;version:number;title:string;filename:string;created_at:string;mime_type:string;sha256?:string;
+  audio_url?:string;deleted?:boolean;input_id?:string;asr_job_id?:string;
+  workflow?:{state:string;phase?:string;code?:string;person_selection?:{id:string;state:string}};
+  transcript?:{text:string;completeness?:string;provider?:string|{name?:string;model_id?:string;revision?:string;device?:string};evidence_kind?:string};
+  instruction?:{text:string;input_id:string;version:number;state:string;origin:string;resources:LinkedResource[];query_receipts:Outcome[];history:{revision:number;text:string;changed_at:string}[]};
+  dispatch?:{state:string;scope:string;notifications_sent:boolean};
+};
+export type AudioDraft = {blob:Blob;seconds:number;createKey:string;uploadKey:string;createdAt?:string;id?:string;version?:number};
+const recordPath=(id:string)=>leader+'/recordings/'+idPath(id);
+export async function saveAudio(api:FormalApi,config:Config,draft:AudioDraft,persist:()=>Promise<void>) {
+  const {blob,seconds,createKey,uploadKey}=draft;
+  const mime=blob.type.split(';')[0].trim().toLowerCase();
+  if(!config.recording?.allowed_mime_types.includes(mime))throw Error('当前录音格式未开放');
+  if(blob.size===0)throw Error('这条草稿没有有效音频，无法上传。可保留草稿后重新录制。');
+  if(blob.size>config.recording.max_bytes)throw Error('这条录音超过上传大小上限，可保留草稿后分段录制。');
+  const digest=await crypto.subtle.digest('SHA-256',await blob.arrayBuffer());
+  const sha256=Array.from(new Uint8Array(digest),byte=>byte.toString(16).padStart(2,'0')).join('');
+  const filename='录音-'+(draft.createdAt??=new Date().toISOString()).replaceAll(':','-')+'.'+(mime==='audio/mp4'?'m4a':mime.split('/')[1]);
+  let record=draft.id
+    ? assertId(await api.api<Recording>(recordPath(draft.id)),draft.id)
+    : await api.api<Recording>(leader+'/recordings',{idempotency_key:createKey,title:filename,filename,mime_type:mime,duration_ms:Math.round(seconds*1000)});
+  if(!record.id||record.filename!==filename||record.mime_type!==mime||!Number.isSafeInteger(record.version))throw Error('录音创建回执无法对应');
+  draft.id=record.id;
+  if(!record.sha256){
+    draft.version??=record.version;
+    await persist();
+    try{
+      record=assertId(await api.json<Recording>(recordPath(draft.id)+'/audio',{method:'PUT',
+        headers:{'Content-Type':mime,'X-CSRF-Token':csrf(),'X-A1-Version':String(draft.version),'X-A1-Idempotency-Key':uploadKey},body:blob}),draft.id);
+    }catch(error){
+      if(definitelyRejected(error)||!api.current)throw error;
+      record=assertId(await api.api<Recording>(recordPath(draft.id)),draft.id);
+    }
+  }
+  if(record.sha256!==sha256)throw Error(record.sha256?'服务端音频与原文件不一致':'尚未核实原录音是否保存，请再次核对');
+  return record.id;
+}
+
+const dispatchLabels:Record<string,string>={not_dispatched:'尚未下派',dispatched:'已下派到工作台',updated:'工作台事项已更新'};
+const transcriptCompleteness:Record<string,string>={full:'完整转写',partial:'部分转写',unknown:'完整性待核对'};
+const transcriptEvidence:Record<string,string>={synthetic_fixture:'合成转写样本',local_asr:'本地语音转写',local_asr_model:'本地语音转写',provider:'转写服务生成',manual:'人工录入',owner_text:'人工录入'};
+export function RecordingList({api,config,session,tick,refresh,open,query}:WithOpen & RefreshProps & {config:Config;session:Session;query:string}) {
+  const canManage=session.features?.recording_management===true&&config.features?.recording_management===true;
+  const management=useMemo(()=>createRecordingManagementState(),[api]);
+  const [version,setVersion]=useState(0);
+  const [initialReload,setInitialReload]=useState(0);
+  const [active,setActive]=useState<Recording[]>();
+  const [appliedQuery,setAppliedQuery]=useState(query);
+  const latestQuery=useRef(query);latestQuery.current=query;
+  function settleSearch(){if(!management.busy&&!management.refreshing)setAppliedQuery(latestQuery.current);}
+  useEffect(settleSearch,[query]);
+  const lastTick=useRef(tick);
+  const state=useLoad(canManage?'managed-recordings'+initialReload:'recordings'+tick,signal=>api.api<List<Recording>>(leader+'/recordings',undefined,{signal}));
+  const readRecordings=async(visibility:string,signal?:AbortSignal)=>{
+    const result=await api.api<List<Recording>&{visibility:string}>(leader+'/recordings?visibility='+idPath(visibility),undefined,{signal});
+    if(result.visibility!==visibility||!Array.isArray(result.items)||result.items.some(row=>typeof row?.id!=='string'||!Number.isSafeInteger(row.version)))
+      throw Error('录音列表响应不完整');
+    return result.items;
+  };
+  function publish(items:Recording[],visibility:string){
+    if(visibility==='deleted')management.deletedItems=items;
+    else setActive(items);
+    setVersion(value=>value+1);
+  }
+  useEffect(()=>{
+    if(!canManage||lastTick.current===tick)return;
+    lastTick.current=tick;
+    if(management.busy||management.refreshing)return;
+    const controller=new AbortController();
+    const visibility=management.visibility;
+    const ready=()=>api.current&&!controller.signal.aborted&&management.visibility===visibility&&!management.busy&&!management.refreshing;
+    readRecordings(visibility,controller.signal).then(items=>{if(ready())publish(items,visibility);}).catch(()=>{
+      if(ready()){management.message='录音列表刷新失败，请重新读取。';setVersion(value=>value+1);}
+    });
+    return ()=>controller.abort();
+  },[api,canManage,management,tick]);
+  if(session.features?.recording!==true||config.features?.recording!==true)return <Empty>当前会话未开放录音记录。</Empty>;
+  return <Read state={state} retry={canManage?()=>setInitialReload(value=>value+1):refresh}>{data=>{
+    const items=active??data.items;
+    const matches=(row:Recording)=>matchesSearch(appliedQuery,row.title,row.filename,row.id,row.instruction?.text,row.transcript?.text);
+    if(canManage)return <section className="formal-recordings"><LegacyHost revision={version+':'+appliedQuery} mount={(root,current)=>renderRecordingManagement({
+      root,items,matches,onSettled:settleSearch,state:management,api:api.api,isCurrent:()=>api.current&&current(),
+      onOpen:(row:Recording)=>open({kind:'recording',id:row.id}),
+      onConfirmed:(message:string,result:{operation:string;recording?:Recording;items?:Recording[]})=>{
+        management.message=message;
+        if(result.operation==='restored'&&result.recording)management.deletedItems=management.deletedItems.filter((row:Recording)=>row.id!==result.recording?.id);
+        if(result.operation==='deleted')setActive(items.filter(row=>!result.items?.some(deleted=>deleted.id===row.id)));
+      },
+      onChanged:async(snapshot?:{items:Recording[];visibility:string})=>{
+        const visibility=management.visibility;
+        try{
+          const fresh=snapshot&&snapshot.visibility===visibility?snapshot.items:await readRecordings(visibility);
+          if(current()&&api.current&&management.visibility===visibility)publish(fresh,visibility);
+        }catch(error){
+          if(!current()||!api.current||management.visibility!==visibility)return;
+          management.message=(management.message?management.message+' ':'')+'列表刷新失败，请重新读取。';
+          setVersion(value=>value+1);
+        }
+      },
+      readRecordings,
+      onRefreshed:(fresh:Recording[]|null,visibility:string)=>{if(current()&&fresh)publish(fresh,visibility);settleSearch();},
+    })}/></section>;
+    const visible=items.filter(matches);
+    return visible.length?<div className="formal-list">{visible.map(row=><button className="formal-row" key={row.id} onClick={()=>open({kind:'recording',id:row.id})}><span><strong>{row.title||row.filename}</strong><small>{fmt(row.created_at)} · {recordingStatus(row.workflow)}</small></span><span aria-hidden="true">›</span></button>)}</div>:<Empty>暂无录音</Empty>;
+  }}</Read>;
+}
+export function PersonSelection({api,id,refresh,open}:WithOpen & {id:string;refresh:()=>void}) {
+  const [version,setVersion]=useState(0);
+  const attempts=useRef(new Map()).current;
+  const reload=()=>setVersion(v=>v+1);
+  const state=useLoad(id+':'+version,signal=>api.api(leader+'/person-selections/'+idPath(id),undefined,{signal}));
+  return <Read state={state} retry={reload}>{detail=><div className="panel formal-panel"><LegacyHost mount={(root,current)=>renderPersonSelection({
+    root,detail,api:api.api,isCurrent:()=>current()&&api.current,attempts,
+    onRefresh:reload,onAuthError:()=>{},onApplied:()=>{refresh();open({kind:'recording',id});},
+  })}/></div>}</Read>;
+}
+export function RecordingDetail({api,id,config,session,tick,refresh,open,onClose}:WithOpen & RefreshProps & {id:string;config:Config;session:Session;onClose?:()=>void}) {
+  const [poll,setPoll]=useState(0);
+  const state=useLoad(id+':'+tick+':'+poll,signal=>api.api<Recording>(recordPath(id),undefined,{signal}).then(row=>assertId(row,id)));
+  const value=state.value;
+  const [stable,setStable]=useState<Recording>();
+  useEffect(()=>{if(value)setStable(value);},[value]);
+  useEffect(()=>{
+    // Schedule only after a read settles. No overlapping requests or writes.
+    if((value??stable)?.workflow?.state!=='processing'||(!value&&!state.error))return;
+    const timer=window.setTimeout(()=>{if(document.visibilityState==='visible')setPoll(v=>v+1);},state.error?5000:1500);
+    const visible=()=>{if(document.visibilityState==='visible')setPoll(v=>v+1);};
+    document.addEventListener('visibilitychange',visible);
+    return()=>{clearTimeout(timer);document.removeEventListener('visibilitychange',visible);};
+  },[value,stable,state.error]);
+  return <>
+    {stable&&<RecordingBody row={value??stable} stale={!value} readError={!!state.error} {...{api,config,refresh,open,onClose}} canManage={session.features?.recording_management===true&&config.features?.recording_management===true} binding={scope(session)}/>}
+    {(!stable||state.error)&&<Read state={state} retry={refresh}>{()=>null}</Read>}
+  </>;
+}
+function RecordingBody({row,stale,readError,api,config,refresh,open,binding,canManage,onClose}:WithOpen & {row:Recording;stale:boolean;readError:boolean;config:Config;refresh:()=>void;binding?:string;canManage:boolean;onClose?:()=>void}) {
+  const currentText=row.instruction?.text??row.transcript?.text??'';
+  const draft=useLocalEdit<{version:number;text:string}|null>(binding?'a1-v2-record-edit:'+binding+':'+row.id:'',null,value=>{
+    if(!value||typeof value!=='object')return false;
+    const edit=value as {version?:number;text?:string};
+    return Number.isSafeInteger(edit.version)&&typeof edit.text==='string';
+  });
+  const pending=useAttempt(binding?'a1-v2-record-pending:'+binding+':'+row.id:'');
+  const cancellation=useAttempt(binding?'a1-v2-record-cancel:'+binding+':'+row.id:'');
+  const deletion=useAttempt(binding?'a1-v2-record-delete:'+binding+':'+row.id:'');
+  const edited=draft.value?.text;
+  const draftStale=!!draft.value&&draft.value.version!==row.version;
+  const mutation=useMutation();
+  useEditorState({dirty:draft.dirty,busy:mutation.busy,error:draft.error});
+  const audio=sameAudio(row.audio_url);
+  const selected=row.workflow?.person_selection;
+  const code=row.workflow?.code;
+  const guidance=code?recordingGuidance[code]:undefined;
+  const instructionField=useRef<HTMLTextAreaElement>(null);
+  function focusInstruction(){instructionField.current?.focus();instructionField.current?.scrollIntoView({block:'center',behavior:'auto'});}
+  const sourceProvider=row.transcript?.provider;
+  const provider=typeof sourceProvider==='string'?sourceProvider:
+    sourceProvider&&typeof sourceProvider.name==='string'?sourceProvider.name:undefined;
+  const completeness=row.transcript?.completeness;
+  const evidence=row.transcript?.evidence_kind;
+  const disabled=stale||mutation.busy||!!cancellation.attempt||!!cancellation.error||!!deletion.attempt||!!deletion.error||row.deleted||!audio||row.workflow?.state==='processing'||row.workflow?.state==='unknown'||config.workflow?.instruction_update_enabled!==true;
+  async function save(event:FormEvent) {
+    event.preventDefault();
+    if(disabled||pending.error||draft.error||draftStale&&!pending.attempt)return;
+    await mutation.run(async()=>{
+      const resources=row.instruction?.resources??[];
+      if(resources.some(resource=>!Number.isSafeInteger(resource.version)))throw Error('任务关联版本不完整');
+      if(pending.attempt){
+        await api.api(recordPath(row.id));
+        throw Error('已读取当前录音。原提交回执仍待核对，未再次提交。');
+      }
+      const body={version:row.version,input_version:row.instruction?.version??null,
+        resource_versions:Object.fromEntries(resources.map(resource=>[resource.resource_id,resource.version])),idempotency_key:crypto.randomUUID(),text:(edited??currentText).trim()};
+      pending.save({path:recordPath(row.id)+'/instruction',body});
+      try{
+        const response=await api.api<{recording:Recording;instruction?:Recording['instruction'];external_notifications_sent:boolean}>(recordPath(row.id)+'/instruction',body);
+        if(response.recording?.id!==row.id||response.recording.version<=body.version||response.instruction?.text!==body.text)throw Error('指令保存结果待核对');
+        pending.save(null);draft.clear();refresh();
+      }catch(error){if(editorRejected(error))pending.save(null);throw error;}
+    });
+  }
+  return <>
+    <section className="panel formal-panel record-detail-head"><span className="record-status review">{recordingStatus(row.workflow)}</span><h2>{row.title||row.filename}</h2>
+      <p>{fmt(row.created_at)}</p>
+      {!row.deleted&&<RecordingTimeline flow={row.workflow} audioSaved={!!row.sha256} transcribed={!!row.transcript} readError={readError}/>}
+      {row.deleted&&<p>已删除</p>}{audio&&!row.deleted&&<audio controls preload="none" src={audio}/>}
+    </section>
+    {!row.deleted&&<TranscriptionControls api={api} recordingId={row.id} jobId={row.asr_job_id} sha={row.sha256} binding={binding}/>}
+    <details className="panel formal-panel" open><summary>查看来源与指令版本</summary><h2>原始转写</h2>
+      {row.transcript?<><p className="original-text">{row.transcript.text}</p><small>{[transcriptCompleteness[completeness??'']||'完整性待核对',transcriptEvidence[evidence??'']||transcriptEvidence[provider??'']].filter(Boolean).join(' · ')}</small></>:<Empty>服务端暂无原始转写</Empty>}
+      {!!row.instruction?.history.length&&<details><summary>原指令修订记录</summary>{row.instruction.history.map(entry=><div className="formal-entry" key={entry.revision}><small>{fmt(entry.changed_at)}</small><p className="original-text">{entry.text}</p></div>)}</details>}
+    </details>
+    <section className="panel formal-panel result-panel"><h2>指令与结果</h2><p>工作台状态 {dispatchLabels[row.dispatch?.state??'']||'待核对'}</p>
+      {(code||provider||evidence||completeness)&&<details><summary>技术详情</summary>
+        {code&&<p>处理代码 <code>{code}</code></p>}
+        {provider&&<p>转写提供方 <code>{provider}</code></p>}
+        {completeness&&<p>完整性标识 <code>{completeness}</code></p>}
+        {evidence&&<p>来源标识 <code>{evidence}</code></p>}
+      </details>}
+      {row.instruction?.input_id&&<button onClick={()=>open({kind:'input',id:row.instruction!.input_id})}>查看任务拆分和结果</button>}
+      {(guidance||['needs_attention','blocked','failed','unknown'].includes(row.workflow?.state??''))&&<div className="ambiguity recording-guidance" role="status" aria-live="polite"><strong>{guidance?.title||'请核对处理结果'}</strong><p>{guidance?.text||'当前处理未能确认完成。请刷新状态、查看关联结果；若仍未恢复，请保留录音并反馈。'}</p><div className="formal-controls">{selected?.state==='pending'&&<button type="button" onClick={()=>open({kind:'person',id:selected.id})}>核对指令中的人员</button>}{guidance?.edit&&!disabled&&!pending.attempt&&!draftStale&&<button type="button" onClick={focusInstruction}>修改指令正文</button>}<button type="button" disabled={mutation.busy||stale} onClick={refresh}>刷新处理状态</button></div></div>}
+      <details className="record-deadline-rules"><summary>常用时间默认规则</summary><p>上午／早上／早晨 12:00；下午／下班／收工 17:00；晚上／今晚 20:00；今天内／当天完成 23:59。</p><p>上班 09:00；中午 12:00；午饭前 11:30；午饭后完成 13:00；午休前 11:30，午休期间完成／结束前 12:30。</p><p>明确钟点优先。未说日期按录音当天；时间已过不会自动顺延。任务下方会显示实际截止时间。</p></details>
+      <form className="formal-form" onSubmit={save}><label>指令正文<textarea ref={instructionField} aria-describedby="record-instruction-help" maxLength={10000} required value={String(pending.attempt?.body.text??edited??currentText)} readOnly={disabled||!!pending.attempt||draftStale} onChange={event=>draft.write({version:row.version,text:event.target.value})}/></label>
+        <small id="record-instruction-help">{pending.attempt?'上次提交结果尚未确认，只核对原提交，请勿重复下派。':disabled?'当前暂不可编辑，请先核对处理状态。':'修改正文后可保存并处理；原录音会保留，无需重新录音。'}</small>
+        <button type="submit" className="formal-primary" disabled={disabled||!!pending.error||draft.error||(!pending.attempt&&(draftStale||!edited?.trim()||edited===currentText))}>{pending.attempt?'读取当前录音状态':'保存并处理指令'}</button>
+        {(draft.error||pending.error)&&<p role="alert">本机编辑记录无法保存或核对，请先复制正文。</p>}
+        {draftStale&&!pending.attempt&&<p role="status">录音版本已更新，原正文已保留。核对最新版本后再继续。</p>}
+        {draftStale&&!pending.attempt&&<button type="button" onClick={()=>draft.write({version:row.version,text:edited??''})}>按当前版本继续编辑</button>}
+        {draft.dirty&&!pending.attempt&&<button type="button" onClick={draft.clear}>放弃本机草稿</button>}
+        {mutation.feedback&&<p className="error-banner" role="alert">{mutation.feedback}</p>}
+      </form>
+      {row.instruction?.resources.map(resource=><button key={resource.resource_id} className="formal-row" onClick={()=>open({kind:'task',id:resource.resource_id})}><span><strong>{resource.title}</strong><small>{kinds[resource.category]} · {statuses[resource.status]||resource.status}{resource.due_at&&<> · 截止 {fmt(resource.due_at)}</>}</small></span><span aria-hidden="true">›</span></button>)}
+      <Results items={row.instruction?.query_receipts??[]} open={open}/>
+
+
+    </section>
+    {canManage&&<RecordingCancel {...{row,stale,api,mutation,refresh}} pending={cancellation} blocked={draft.dirty||!!pending.attempt||!!pending.error||draft.error||!binding||!!deletion.attempt||!!deletion.error}/>}
+    {canManage&&<RecordingDelete {...{row,stale,api,mutation,deletion,refresh,onClose}} blocked={draft.dirty||!!pending.attempt||!!pending.error||draft.error||!binding||!!cancellation.attempt||!!cancellation.error}/>} 
+
+  </>;
+}
+
+function RecordingCancel({row,stale,api,mutation,pending,refresh,blocked}:{row:Recording;stale:boolean;api:FormalApi;mutation:ReturnType<typeof useMutation>;pending:ReturnType<typeof useAttempt>;refresh:()=>void;blocked:boolean}) {
+  const [confirmation,setConfirmation]=useState<number|null>(null);
+  const [feedback,setFeedback]=useState('');
+  const disabled=stale||mutation.busy||blocked||!!pending.error;
+  const finish=()=>{pending.save(null);setConfirmation(null);setFeedback('已取消下派，录音已保留。');refresh();};
+  function cancel(){
+    if(disabled||confirmation!==row.version||pending.attempt||row.deleted||row.workflow?.state!=='processing')return;
+    void mutation.run(async()=>{
+      const body={idempotency_key:crypto.randomUUID(),version:confirmation};
+      pending.save({path:recordPath(row.id)+'/cancel-dispatch',body});
+      try{
+        const result=await api.api<{operation:string;recording:Recording}>(recordPath(row.id)+'/cancel-dispatch',body);
+        if(result.operation!=='dispatch_cancelled'||result.recording?.id!==row.id||result.recording.version<=body.version||result.recording.workflow?.code!=='OWNER_CANCELLED_DISPATCH')throw Error('取消结果待核对');
+        finish();
+      }catch(error){
+        if(editorRejected(error)){pending.save(null);setConfirmation(null);setFeedback('未能取消，处理状态可能已变化。请刷新详情；已经下派的任务不会撤回。');}
+        else setFeedback('取消结果待核对，请读取当前状态，不会重复提交。');
+      }
+    });
+  }
+  function verify(){void mutation.run(async()=>{
+    const current=assertId(await api.api<Recording>(recordPath(row.id)),row.id);
+    if(current.workflow?.code==='OWNER_CANCELLED_DISPATCH')finish();
+    else {setFeedback('当前尚未确认取消，原请求仍保留；未重复提交。');refresh();}
+  });}
+  if(!pending.attempt&&!pending.error&&row.workflow?.state!=='processing')return feedback?<p role="status">{feedback}</p>:null;
+  return <section className="record-detail-delete" aria-label="取消下派">
+    {pending.error?<p role="alert">本机取消记录无法读取，请保留浏览器数据后重试。</p>:pending.attempt?<><p role="status">{feedback||'上次取消结果待核对。'}</p><button disabled={mutation.busy} onClick={verify}>读取取消下派状态</button></>:confirmation===null?<>
+      <button type="button" className="record-delete-button" disabled={disabled} onClick={()=>setConfirmation(row.version)}>取消下派</button><small>停止当前处理，保留录音</small>
+    </>:<div className="record-delete-confirm"><h3>确认取消下派？</h3><p>停止这条录音的后续处理，录音仍然保留。已发出的识别请求可能仍会完成，但不会继续生成任务。已下派的任务不撤回。</p>
+      {confirmation!==row.version&&<p role="alert">录音状态已变化，请返回后重新确认。</p>}
+      <div><button disabled={mutation.busy} onClick={()=>setConfirmation(null)}>返回</button><button className="record-delete-button" disabled={disabled||confirmation!==row.version} onClick={cancel}>确认取消下派</button></div></div>}
+    {!pending.attempt&&feedback&&<><p role="status">{feedback}</p><button disabled={mutation.busy} onClick={refresh}>刷新录音详情</button></>}
+  </section>;
+}
+
+function RecordingDelete({row,stale,api,mutation,deletion,refresh,onClose,blocked}:{row:Recording;stale:boolean;api:FormalApi;mutation:ReturnType<typeof useMutation>;deletion:ReturnType<typeof useAttempt>;refresh:()=>void;onClose?:()=>void;blocked:boolean}) {
+  const [confirmation,setConfirmation]=useState<number|null>(null);
+  const [feedback,setFeedback]=useState('');
+  const disabled=stale||mutation.busy||blocked||!!deletion.error;
+  const changed=confirmation!==null&&confirmation!==row.version;
+  const finish=()=>{deletion.save(null);setConfirmation(null);setFeedback('录音已删除，可在“查看已删除录音”中恢复。已下派任务不受影响。');refresh();onClose?.();};
+  function remove(){
+    if(disabled||changed||confirmation===null||deletion.attempt||row.deleted)return;
+    void mutation.run(async()=>{
+      setFeedback('');
+      const body={idempotency_key:crypto.randomUUID(),items:[{recording_id:row.id,version:confirmation}]};
+      deletion.save({path:leader+'/recordings/delete',body});
+      try{
+        const result=await api.api<{operation:string;tasks_preserved:boolean;items:Recording[]}>(leader+'/recordings/delete',body);
+        const item=result.items?.[0];
+        if(result.operation!=='deleted'||result.tasks_preserved!==true||result.items.length!==1||item?.id!==row.id||item.deleted!==true||!Number.isSafeInteger(item.version)||item.version<=confirmation)throw Error('删除结果尚未确认');
+        finish();
+      }catch(error){
+        if(editorRejected(error)){deletion.save(null);setConfirmation(null);setFeedback('未能删除，录音状态可能已变化。请刷新详情后重新确认。');}
+        else setFeedback('删除结果尚未确认，请读取此条录音的当前状态，不会重复提交删除。');
+      }
+    });
+  }
+  function verify(){
+    if(mutation.busy)return;
+    void mutation.run(async()=>{
+      const current=assertId(await api.api<Recording>(recordPath(row.id)),row.id);
+      if(current.deleted===true)finish();
+      else {setFeedback('当前尚未确认删除，原请求仍保留；未重复提交。');refresh();}
+    });
+  }
+  return <section className="record-detail-delete" aria-label="删除录音">
+    {deletion.error?<p role="alert">本机删除记录无法读取，请保留浏览器数据后重试。</p>:deletion.attempt?<>
+      <p role="status">{feedback||'上次删除结果尚未确认。'}</p><button type="button" disabled={mutation.busy} onClick={verify}>读取此条录音的删除状态</button>
+    </>:row.deleted?<p role="status">{feedback||'此录音已删除，可在“查看已删除录音”中恢复。'}</p>:confirmation===null?<>
+      <button type="button" className="record-delete-button" disabled={disabled} onClick={()=>{setFeedback('');setConfirmation(row.version);}}>删除此条录音</button>
+      <small>可恢复，不会删除已下派的任务</small>
+      {blocked&&<p>请先保存或放弃未提交的编辑，并核对未完成的提交。</p>}
+    </>:<div className="record-delete-confirm">
+      <h3>确认删除此条录音？</h3><p>录音将移至已删除列表，可恢复。已下派的任务不会删除。{row.workflow?.state==='processing'?'正在进行的录音处理将停止。':''}</p>
+      {changed&&<p role="alert">录音状态已变化，请取消后重新确认。</p>}
+      <div><button type="button" disabled={mutation.busy} onClick={()=>setConfirmation(null)}>取消</button><button type="button" className="record-delete-button" disabled={disabled||changed} onClick={remove}>确认删除此条录音</button></div>
+    </div>}
+    {!deletion.attempt&&feedback&&!row.deleted&&<p role="status">{feedback}</p>}
+    {!deletion.attempt&&feedback&&!row.deleted&&<button type="button" disabled={mutation.busy} onClick={refresh}>刷新录音详情</button>}
+  </section>;
+}
+
+type Action = {action_id:string;category:string;title:string;assignee_id?:string|null;due_at?:string|null;no_due?:boolean;linked_task_id?:string|null;issues?:string[];person_resolution?:{selected_id?:string;basis?:string[]}};
+type Input = {id:string;version:number;text:string;state:string;actions:Action[];results?:Outcome[];created_at?:string;source_type?:string;source_id?:string};
+const editorRejected=(error:unknown)=>definitelyRejected(error)&&![408,429].includes(error.status);
+type RequestAttempt = {path:string;body:Record<string,unknown>};
+function useAttempt(key:string) {
+  const [initial]=useState(()=>{
+    try{return {attempt:key?JSON.parse(localStorage.getItem(key)||'null') as RequestAttempt|null:null,error:''};}
+    catch{return {attempt:null,error:'本机原请求记录无法读取，已停止提交。'};}
+  });
+  const [attempt,setAttempt]=useState(initial.attempt);
+  function save(value:RequestAttempt|null) {
+    if(initial.error||!key)throw Error(initial.error||'当前账号范围无法核对');
+    if(value)localStorage.setItem(key,JSON.stringify(value));else localStorage.removeItem(key);
+    setAttempt(value);
+  }
+  return {attempt,save,error:initial.error};
+}
+function WorkflowSteps({step}:{step:number}) {
+  return <div className="steps" aria-label="指令工作流">{['记录安排','核对事项','处理结果'].map((label,index)=><span key={label} className={step>=index?'active':''} aria-current={step===index?'step':undefined}><b>{index+1}</b>{label}</span>)}</div>;
+}
+export function Compose({api,binding,onDraft}:{api:FormalApi;binding:string;onDraft:(id:string,continueToReview:boolean)=>void}) {
+  const draft=useLocalEdit(binding?'a1-v2-compose-edit:'+binding:'','',value=>typeof value==='string');
+  const mutation=useMutation();
+  const storage=useAttempt(binding&&'a1-v2-create-draft:'+binding);
+  useEditorState({dirty:draft.dirty,busy:mutation.busy,error:draft.error});
+  function submit(event:FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const continueToReview=(event.nativeEvent as SubmitEvent).submitter?.getAttribute('value')!=='save';
+    void mutation.run(async()=>{
+      if(storage.attempt){
+        const list=await api.api<List<Input>>('/inputs');
+        const result=list.items.find(item=>item.source_id===storage.attempt?.body.source_id&&item.text===storage.attempt?.body.text);
+        if(!result)throw Error('未查到原草稿，提交仍待核对，未再次提交。');
+        storage.save(null);draft.clear();onDraft(result.id,continueToReview);return;
+      }
+      const source=crypto.randomUUID();
+      const write={path:'/inputs',body:{idempotency_key:source,source_id:source,source_type:'manual_text',entered_at:new Date().toISOString(),text:draft.value.trim(),transcript_status:'provided',transcript_completeness:'unknown'}};
+      storage.save(write);
+      try{
+        const data=await api.api<Input>(write.path,write.body);
+        if(!api.current)return;
+        if(!data.id||data.source_id!==write.body.source_id||data.text!==write.body.text)throw Error('草稿保存回执无法对应');
+        storage.save(null);draft.clear();onDraft(data.id,continueToReview);
+      }catch(error){if(editorRejected(error))storage.save(null);throw error;}
+    });
+  }
+  const locked=!!storage.error||draft.error||mutation.busy||(!storage.attempt&&!draft.value.trim());
+  return <form className="formal-form modal-workflow compose-workflow" onSubmit={submit}>
+    <div className="modal-content"><WorkflowSteps step={0}/><h3 className="compose-title">把安排说清楚，剩下的交给流程。</h3>
+    <div className="field"><label>原始指令<textarea autoFocus required rows={6} maxLength={10000} placeholder="填写安排，明确负责人和截止时间" value={String(storage.attempt?.body.text??draft.value)} readOnly={mutation.busy||!!storage.attempt} onChange={e=>draft.write(e.target.value)}/></label></div>
+    <p className="compose-help">草稿保存后，可逐项核对事项类型、人员与截止时间。</p>
+    {draft.dirty&&!storage.attempt&&<button className="text-button" type="button" onClick={draft.clear}>放弃本机草稿</button>}
+    {(storage.error||draft.error)&&<p role="alert">{storage.error||'本机草稿保存失败，请先复制指令正文。'}</p>}
+    {mutation.feedback&&<p className="error-banner" role="alert">{mutation.feedback}</p>}</div>
+    <div className="modal-footer">{storage.attempt?<Button color="primary" type="submit" disabled={locked}>核对原草稿保存</Button>:<>
+      <button type="submit" value="save" disabled={locked}>存草稿</button><button className="formal-primary" type="submit" value="continue" disabled={locked}>整理并核对<ArrowRight size={16}/></button></>}</div>
+  </form>;
+}
+export function DraftList({api,tick,refresh,open}:WithOpen & RefreshProps) {
+  const state=useLoad('drafts'+tick,signal=>api.api<List<Input>>('/inputs',undefined,{signal}));
+  return <Read state={state} retry={refresh}>{data=>{
+    const drafts=data.items.filter(item=>item.state==='draft');
+    return drafts.length?<>{drafts.map(item=><div className="panel draft" key={item.id}><div className="draft-label"><FileText aria-hidden="true" size={17}/><span>待核对</span><small>{item.actions?.length??0} 项事项</small></div><h3>{item.text}</h3><p>发送前核对身份、期限和关联任务。</p><div className="button-row"><Button color="primary" size="small" onClick={()=>open({kind:'input',id:item.id})}>继续核对<ArrowRight size={15}/></Button></div></div>)}</>:<Empty>暂无待核对草稿</Empty>;
+  }}</Read>;
+}
+function Results({items,open}:{items:Outcome[];open:(target:Target)=>void}) {
+  if(!items.length)return null;
+  return <section className="formal-results result-panel"><WorkflowSteps step={2}/><h3>服务端事项结果</h3>{items.map(item=><div className="formal-entry" key={item.action_id+':'+item.resource_id}><strong>{kinds[item.category]||item.category}</strong>
+    {item.message&&<p>{item.message}</p>}
+    {item.resource_kind==='query_receipt'?<><p>查询回执 {item.resource_id}</p>{item.result&&<dl>{Object.entries(item.result.result??item.result).filter(([,v])=>typeof v==='string'||typeof v==='number').map(([key,v])=><div key={key}><dt>{({status:'当时状态',progress_percent:'当时进度',title:'任务标题',queried_at:'查询时间'} as Record<string,string>)[key]||key}</dt><dd>{String(v)}</dd></div>)}</dl>}
+      {item.task_id&&<button onClick={()=>open({kind:'task',id:item.task_id!})}>打开被查询任务</button>}</>:
+      (item.resource_kind==='task'||item.resource_kind==='task_request')&&<button onClick={()=>open({kind:'task',id:item.resource_id})}>查看工作台事项</button>}
+  </div>)}</section>;
+}
+export function InputDetail({api,id,session,config,refresh,open}:WithOpen & {id:string;session:Session;config:Config;refresh:()=>void}) {
+  const [version,reload]=useState(0);
+  const state=useLoad(id+':'+version,signal=>api.api<Input>('/inputs/'+idPath(id),undefined,{signal}).then(input=>assertId(input,id)));
+  const update=()=>{reload(v=>v+1);refresh();};
+  return <Read state={state} retry={update}>{input=>{
+    const canConfirm=input.state==='draft'&&session.features?.manual_text===true&&session.features?.simulated_tasks===true&&config.features?.manual_text===true&&config.features?.simulated_tasks===true;
+    return canConfirm?<ConfirmDraft key={input.version} {...{api,input,session}} restricted={config.scope?.assignment==='counterpart_only'} onChange={update}/>:
+      <div className="modal-content"><h2>原始指令</h2><p className="original-text">{input.text}</p><small>{fmt(input.created_at)}</small><Results items={input.results??[]} open={open}/></div>;
+  }}</Read>;
+}
+type Candidate = Employee & {authorization?:{allowed?:boolean};can_assign?:boolean};
+function ConfirmDraft({api,input,session,restricted,onChange}:{api:FormalApi;input:Input;session:Session;restricted:boolean;onChange:()=>void}) {
+  const [consent,setConsent]=useState(false);
+  const binding=scope(session);
+  const draft=useLocalEdit<Action[]>(binding?'a1-v2-action-edit:'+binding+':'+input.id+':'+input.version:'',input.actions??[],value=>Array.isArray(value)&&value.every((action,index)=>action?.action_id===input.actions?.[index]?.action_id&&typeof action.title==='string'));
+  const actions=draft.value;
+  const storage=useAttempt(binding?'a1-v2-confirm:'+binding+':'+input.id:'');
+  const mutation=useMutation();
+  useEditorState({dirty:draft.dirty,busy:mutation.busy,error:draft.error});
+  const candidates=useLoad('assignable',async signal=>{
+    const service=createDirectoryService(api.api,{flat:restricted||!!session.user.access_scope});
+    await service.departments();
+    const people:Candidate[]=[];
+    let cursor:Cursor|null=null;
+    do{
+      const page:{items:Candidate[];nextCursor:Cursor|null}=await service.list({cursor,signal});
+      people.push(...page.items);cursor=page.nextCursor;
+    }while(cursor&&!signal.aborted);
+    return people;
+  });
+  const [taskQuery,setTaskQuery]=useState('');
+  const [search,setSearch]=useState('');
+  const tasks=useLoad(search,signal=>api.api<Page<Task>>(leader+'/tasks?page_size=50&q='+idPath(search),undefined,{signal}));
+  const locked=mutation.busy||!!storage.attempt||!!storage.error||draft.error;
+  const set=(index:number,patch:Partial<Action>)=>draft.write(actions.map((action,i)=>i===index?{...action,...patch}:action));
+  function send(operation:'confirm'|'review-directory') {
+    if(!binding)return;
+    void mutation.run(async()=>{
+      if(storage.attempt){
+        await api.api('/inputs/'+idPath(input.id));
+        throw Error('已读取当前指令。原提交回执仍待核对，未再次提交。');
+      }
+      const body:Record<string,unknown>={version:input.version,idempotency_key:crypto.randomUUID()};
+      if(operation==='confirm'){
+        body.manual_text_usable=true;
+        body.actions=actions.map(action=>({
+          action_id:action.action_id,category:action.category,title:action.title.trim(),assignee_id:action.category==='query'?null:action.assignee_id||action.person_resolution?.selected_id||null,
+          due_at:action.category!=='query'&&action.due_at?(action.due_at.length===16?action.due_at+':00+08:00':action.due_at):null,no_due:action.category!=='query'&&!!action.no_due,linked_task_id:action.category==='execution'?null:action.linked_task_id||null,notify:false,
+        }));
+      }
+      const write=storage.attempt??{path:'/inputs/'+idPath(input.id)+'/'+operation,body};
+      if(!storage.attempt)storage.save(write);
+      try{
+        const result=assertId(await api.api<Input>(write.path,write.body),input.id);
+        if(result.version<=Number(write.body.version)||(write.path.endsWith('/confirm')&&result.state!=='confirmed'))throw Error('指令处理回执待核对');
+        storage.save(null);draft.clear();onChange();
+      }catch(error){if(editorRejected(error))storage.save(null);throw error;}
+    });
+  }
+  return <form className="formal-form modal-workflow" onSubmit={event=>{event.preventDefault();if(consent&&!locked)send('confirm');}}>
+    <div className="modal-content"><WorkflowSteps step={1}/><h2>逐项核对</h2><details className="original-text"><summary>原始指令</summary><p>{input.text}</p></details>{draft.dirty&&!storage.attempt&&<button type="button" className="text-button" onClick={draft.clear}>放弃本机草稿</button>}{draft.error&&<p role="alert">本机核对记录无法保存，请先复制修改内容。</p>}
+    {storage.error&&<p role="alert">{storage.error}</p>}
+    {candidates.error&&<p role="alert">{candidates.error}</p>}
+    {tasks.error&&<p role="alert">{tasks.error}</p>}
+    <div className="formal-controls"><label>搜索可关联任务<input maxLength={200} value={taskQuery} onChange={e=>setTaskQuery(e.target.value)}/></label><button type="button" onClick={()=>setSearch(taskQuery.trim())}>查找</button></div>
+      {actions.map((action,i)=><fieldset className="action-form" key={action.action_id} disabled={locked}><legend>事项 {String(i+1).padStart(2,'0')}</legend>
+        <label>事项类型<select required value={action.category} onChange={e=>set(i,{category:e.target.value})}>{Object.entries(kinds).filter(([kind])=>kind!=='draft').map(([kind,label])=><option key={kind} value={kind}>{label}</option>)}</select></label>
+        <label>标题<input required value={action.title} maxLength={1000} onChange={e=>set(i,{title:e.target.value})}/></label>
+        {action.category!=='query'&&<><label>负责人<select required value={action.assignee_id??action.person_resolution?.selected_id??''} onChange={e=>set(i,{assignee_id:e.target.value})}>
+          <option value="">请选择人员</option>{candidates.value?.filter(isAssignable).map(person=><option key={person.id} value={person.id}>{person.name} · {person.department||person.departments?.map(dept=>Array.isArray(dept.path)?dept.path.map(part=>part.name).join(' / '):dept.path).join(' · ')}</option>)}
+        </select></label>
+        <label>截止时间（北京时间）<input type="datetime-local" required={!action.no_due} disabled={action.no_due} value={localDue(action.due_at)} onChange={e=>set(i,{due_at:e.target.value})}/></label>
+        <label><input type="checkbox" checked={!!action.no_due} onChange={e=>set(i,{no_due:e.target.checked,due_at:e.target.checked?null:action.due_at})}/>明确不设截止时间</label></>}
+        {action.category!=='execution'&&<label>关联已有任务<select required={action.category==='query'} value={action.linked_task_id??''} onChange={e=>set(i,{linked_task_id:e.target.value})}>
+          <option value="">请选择</option>{tasks.value?.items.filter(task=>task.kind==='execution').map(task=><option value={task.id} key={task.id}>{task.title} · {task.assignee?.name}</option>)}
+          {action.linked_task_id&&!tasks.value?.items.some(task=>task.id===action.linked_task_id)&&<option value={action.linked_task_id}>已选任务 {action.linked_task_id}</option>}
+        </select></label>}
+        {action.issues?.length?<p>{action.issues.join(' · ')}</p>:null}
+      </fieldset>)}
+      {!storage.attempt&&<label><input type="checkbox" checked={consent} onChange={e=>setConsent(e.target.checked)}/>已核对原文、人员与期限，确认处理工作台事项</label>}
+      {mutation.feedback&&<p className="error-banner" role="alert">{mutation.feedback}</p>}
+    </div>
+    <div className="modal-footer">{storage.attempt?<button type="button" className="formal-primary" onClick={()=>send('confirm')} disabled={mutation.busy}>核对原处理请求</button>:<>
+      <button type="button" disabled={!binding||locked} onClick={()=>send('review-directory')}>按新目录重审</button>
+      <button className="formal-primary" disabled={!binding||locked||!consent||!actions.length}>确认处理</button>
+    </>}</div>
+  </form>;
+}
+function isAssignable(person:Candidate) {return person.assignable===true||person.can_assign===true||person.authorization?.allowed===true;}
+function localDue(value?:string|null) {
+  if(!value)return '';
+  if(value.length===16)return value;
+  const time=Date.parse(value);
+  return Number.isFinite(time)?new Date(time+8*3600*1000).toISOString().slice(0,16):'';
+}

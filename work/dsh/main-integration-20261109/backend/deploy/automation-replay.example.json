@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "enabled": true,
+  "mode": "approved_synthetic_replay",
+  "asr_socket": "/run/asr/service.sock",
+  "model_replay_manifest": "/opt/pilot/src/app/approved-synthetic-model-results.json",
+  "model_replay_manifest_sha256": "91296f9fb80acea4eb2062265439eeb9770655cd4be387b68e6952bf1c17b351"
+}

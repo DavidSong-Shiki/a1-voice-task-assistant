@@ -1,0 +1,39 @@
+{
+  "version": 1,
+  "evidence_kind": "synthetic_fixture",
+  "scope": "workbench_only_no_notifications",
+  "cases": [
+    {
+      "id": "single-absolute",
+      "reference": "请安装部王志明在2026年10月30日下午3点前完成合成设备检查。",
+      "expected": {"category": "execution", "department": "安装部", "name": "王志明", "assignee_id": "employee-a", "due_at": "2026-10-30T15:00:00+08:00", "no_due": false, "dispatch": true}
+    },
+    {
+      "id": "same-name-other-department",
+      "reference": "请采购部王志明在2026年10月31日上午10点前完成合成采购清单核对。",
+      "expected": {"category": "execution", "department": "采购部", "name": "王志明", "assignee_id": "employee-b", "due_at": "2026-10-31T10:00:00+08:00", "no_due": false, "dispatch": true}
+    },
+    {
+      "id": "explicit-no-deadline",
+      "reference": "请仓储部李晓峰完成合成库存检查，不设截止时间。",
+      "expected": {"category": "execution", "department": "仓储部", "name": "李晓峰", "assignee_id": "employee-c", "due_at": null, "no_due": true, "dispatch": true}
+    },
+    {
+      "id": "ambiguous-person-must-block",
+      "reference": "请王志明在2026年10月30日下午3点前完成合成设备检查。",
+      "expected": {"category": "execution", "department": null, "name": "王志明", "assignee_id": null, "due_at": "2026-10-30T15:00:00+08:00", "no_due": false, "dispatch": false, "reason": "ambiguous_person"}
+    },
+    {
+      "id": "unknown-anchor-must-block",
+      "reference": "请安装部王志明明天下午3点前完成合成设备检查。",
+      "recording_time_verified": false,
+      "expected": {"category": "execution", "department": "安装部", "name": "王志明", "assignee_id": "employee-a", "due_at": null, "no_due": false, "dispatch": false, "reason": "relative_deadline_without_verified_anchor"}
+    },
+    {
+      "id": "update-original-single-absolute",
+      "reference": "请安装部王志明在2026年10月31日下午4点前完成合成设备复查。",
+      "update_of": "single-absolute",
+      "expected": {"category": "execution", "department": "安装部", "name": "王志明", "assignee_id": "employee-a", "due_at": "2026-10-31T16:00:00+08:00", "no_due": false, "dispatch": true, "retain_resource_id": true}
+    }
+  ]
+}

@@ -1,0 +1,25 @@
+{
+  "name": "a1-leader-prototype-v2",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite --host 127.0.0.1 --port 5189 --strictPort",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview --host 127.0.0.1 --port 5189 --strictPort",
+    "build:demo": "vite build --mode demo --outDir dist-demo"
+  },
+  "dependencies": {
+    "antd-mobile": "^5.43.0",
+    "lucide-react": "^0.468.0",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1"
+  },
+  "devDependencies": {
+    "@types/react": "^18.3.18",
+    "@types/react-dom": "^18.3.5",
+    "axe-core": "^4.14.0",
+    "typescript": "^5.7.3",
+    "vite": "^6.1.0"
+  }
+}

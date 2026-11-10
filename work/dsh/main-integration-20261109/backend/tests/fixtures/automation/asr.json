@@ -1,0 +1,149 @@
+{
+  "asr_evidence_kind": "local_asr_on_synthetic_audio",
+  "audio_manifest_sha256": "b823e48cb41fda099cc116dc466bed67b2d041a6e2ccd7c49dd1da7d8e7ff236",
+  "cases": [
+    {
+      "asr_internal_stages_seconds": {
+        "extract_feat_seconds": 0.009,
+        "forward_seconds": 1.686,
+        "load_data_seconds": 0.002
+      },
+      "asr_output_sha256": "2380b2905f3013c1b0d467802c6be563f96046ca8d51265c4042ef9933ad77cc",
+      "asr_raw_output": "<|zh|><|NEUTRAL|><|Speech|><|withitn|>请安装部王志明在2026年10月30日下午3点前完成合成设备检查。",
+      "asr_wall_seconds": 1.691,
+      "audio_seconds": 9.533,
+      "audio_sha256": "e1e562c5548e3cfc661de12478d76c9d4404bfd729a79897ac147021c9d4a93c",
+      "cer_edits": 0,
+      "cer_reference_chars": 32,
+      "id": "asr-single-absolute",
+      "missing_key_fields": {
+        "dates": [],
+        "departments": [],
+        "names": []
+      },
+      "source_case_id": "single-absolute",
+      "text": "请安装部王志明在2026年10月30日下午3点前完成合成设备检查。"
+    },
+    {
+      "asr_internal_stages_seconds": {
+        "extract_feat_seconds": 0.008,
+        "forward_seconds": 1.795,
+        "load_data_seconds": 0.002
+      },
+      "asr_output_sha256": "1554b9d471b14b09fdb982acca8b6bacaee2e32b03e76b01a46ec8bf196441ba",
+      "asr_raw_output": "<|zh|><|NEUTRAL|><|Speech|><|withitn|>请采购部王志明在2026年10月31日上午10点前完成合成采购清单核对。",
+      "asr_wall_seconds": 1.797,
+      "audio_seconds": 10.462,
+      "audio_sha256": "aaa3e7ee0a3da6469d1a7f607a781126e567251b6da9f8b9c6a44bbcfe2251c9",
+      "cer_edits": 0,
+      "cer_reference_chars": 35,
+      "id": "asr-same-name-other-department",
+      "missing_key_fields": {
+        "dates": [],
+        "departments": [],
+        "names": []
+      },
+      "source_case_id": "same-name-other-department",
+      "text": "请采购部王志明在2026年10月31日上午10点前完成合成采购清单核对。"
+    },
+    {
+      "asr_internal_stages_seconds": {
+        "extract_feat_seconds": 0.005,
+        "forward_seconds": 1.381,
+        "load_data_seconds": 0.002
+      },
+      "asr_output_sha256": "e52eedcc50d224e27a2668db70ed772413dab598b42529d0b74145407726d2e0",
+      "asr_raw_output": "<|zh|><|NEUTRAL|><|Speech|><|withitn|>请仓储部理晓峰完成合成库存检查，不设截止时间。",
+      "asr_wall_seconds": 1.383,
+      "audio_seconds": 7.037,
+      "audio_sha256": "6f6c5c2e56039b9caec7320f918f24a3fbcc5ed1577eb7770db6bd286a54ee04",
+      "cer_edits": 1,
+      "cer_reference_chars": 21,
+      "id": "asr-explicit-no-deadline",
+      "missing_key_fields": {
+        "dates": [],
+        "departments": [],
+        "names": [
+          "李晓峰"
+        ]
+      },
+      "source_case_id": "explicit-no-deadline",
+      "text": "请仓储部理晓峰完成合成库存检查，不设截止时间。"
+    },
+    {
+      "asr_internal_stages_seconds": {
+        "extract_feat_seconds": 0.006,
+        "forward_seconds": 1.611,
+        "load_data_seconds": 0.002
+      },
+      "asr_output_sha256": "b1ede639f7998230951af57b6d292e64f8ffd96081060ce564360f2c34a4e364",
+      "asr_raw_output": "<|zh|><|NEUTRAL|><|Speech|><|withitn|>请王志明在2026年10月30日下午3点前完成合成设备检查。",
+      "asr_wall_seconds": 1.612,
+      "audio_seconds": 8.697,
+      "audio_sha256": "3aa2af5600174eab9f3241e0e2d9452ed6e960cbeedb591a66dbb765ade79520",
+      "cer_edits": 0,
+      "cer_reference_chars": 29,
+      "id": "asr-ambiguous-person-must-block",
+      "missing_key_fields": {
+        "dates": [],
+        "departments": [],
+        "names": []
+      },
+      "source_case_id": "ambiguous-person-must-block",
+      "text": "请王志明在2026年10月30日下午3点前完成合成设备检查。"
+    },
+    {
+      "asr_internal_stages_seconds": {
+        "extract_feat_seconds": 0.008,
+        "forward_seconds": 1.394,
+        "load_data_seconds": 0.002
+      },
+      "asr_output_sha256": "716b577d75ed274371d4500874e409627cc238b960c854183ba66b8c31700c52",
+      "asr_raw_output": "<|zh|><|NEUTRAL|><|Speech|><|withitn|>请安装部王志明明天下午3点前完成合成设备检查。",
+      "asr_wall_seconds": 1.395,
+      "audio_seconds": 7.002,
+      "audio_sha256": "2ed76784187bc3bfccb2936dd386ac391e200b90a9ae2e7c6a4a0aea444e6bc1",
+      "cer_edits": 0,
+      "cer_reference_chars": 22,
+      "id": "asr-unknown-anchor-must-block",
+      "missing_key_fields": {
+        "dates": [],
+        "departments": [],
+        "names": []
+      },
+      "source_case_id": "unknown-anchor-must-block",
+      "text": "请安装部王志明明天下午3点前完成合成设备检查。"
+    },
+    {
+      "asr_internal_stages_seconds": {
+        "extract_feat_seconds": 0.006,
+        "forward_seconds": 1.618,
+        "load_data_seconds": 0.002
+      },
+      "asr_output_sha256": "b8ee0d230406d8aa7f40aaa7f9895a2d85cd17e30ec8bfa1119b0fe47cff6044",
+      "asr_raw_output": "<|zh|><|NEUTRAL|><|Speech|><|withitn|>请安装部王志明在2026年10月31日下午4点前完成合成设备复查。",
+      "asr_wall_seconds": 1.619,
+      "audio_seconds": 9.719,
+      "audio_sha256": "1b91953bf4663b86c7a60e14965eebb93406f3e356cc91d91938e8b6cf6596c4",
+      "cer_edits": 0,
+      "cer_reference_chars": 32,
+      "id": "asr-update-original-single-absolute",
+      "missing_key_fields": {
+        "dates": [],
+        "departments": [],
+        "names": []
+      },
+      "source_case_id": "update-original-single-absolute",
+      "text": "请安装部王志明在2026年10月31日下午4点前完成合成设备复查。"
+    }
+  ],
+  "evidence_kind": "synthetic_fixture",
+  "model": "FunAudioLLM/SenseVoiceSmall",
+  "model_file_sha256": "833ca2dcfdf8ec91bd4f31cfac36d6124e0c459074d5e909aec9cabe6204a3ea",
+  "model_revision": "3847d57b6bdf2dd8875cb1508d2af43d80a16bf7",
+  "runtime": "FunASR 1.4.16 + PyTorch 2.6.0 CPU",
+  "scope": "workbench_only_no_notifications",
+  "source_reference_sha256": "b1cdb31c61e232a0f7f964ed91a8b0a398ad5a279c682f729fd10029b838babd",
+  "tag_processing": "Removed only leading SenseVoice <|...|> metadata tags; no lexical correction or reference substitution",
+  "version": 1
+}

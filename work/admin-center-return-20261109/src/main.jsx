@@ -1,0 +1,1166 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createRoot } from 'react-dom/client';
+import {
+  Activity, ArrowLeft, ArrowUpRight, Building2, ChartNoAxesCombined, Check, CheckCheck, CheckCircle2, ChevronRight,
+  ClipboardList, Clock3, Download, History, Inbox, Info, LayoutDashboard, Loader2, LogOut,
+  Moon, RefreshCw, Search, Settings2, ShieldCheck, Sun, TriangleAlert, UserCheck, Users, UserX, X,
+} from 'lucide-react';
+import { api, ApiError, download } from './api';
+import { loginWithDingTalk } from './auth';
+import { bytes, clockLabel, labels, timeLabel, tone } from './format';
+import Operations from './Operations';
+import './style.css';
+
+const PAGES = [
+  ['overview', '管理概览', LayoutDashboard],
+  ['people', '人员与权限', Users],
+  ['data', '任务与数据', ChartNoAxesCombined],
+  ['runs', '运行状态', Activity],
+  ['settings', '设置与记录', Settings2],
+];
+const STATUS_TABS = [['all', '全部'], ['active', '已启用'], ['pending', '待启用'], ['disabled', '已停用']];
+const TASK_STATES = [
+  ['all', '全部状态'], ['open', '待处理'], ['in_progress', '进行中'],
+  ['returned', '待补全'], ['awaiting_acceptance', '待验收'], ['completed', '已完成'], ['overdue', '已逾期'],
+];
+
+function Badge({ children }) {
+  return <span className={'badge ' + tone(children)}><i />{children}</span>;
+}
+
+function Empty({ title = '没有符合条件的结果', text = '试试其他关键词，或清除筛选条件。', action }) {
+  return <div className="empty"><Inbox size={30} /><h3>{title}</h3><p>{text}</p>{action}</div>;
+}
+
+function Dialog({ title, subtitle, children, footer, onClose, drawer = false }) {
+  const ref = useRef();
+  useEffect(() => {
+    const focus = document.activeElement;
+    ref.current.showModal();
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.body.style.overflow = '';
+      focus?.focus?.();
+    };
+  }, []);
+  return (
+    <dialog
+      ref={ref}
+      className={drawer ? 'drawer' : ''}
+      aria-labelledby="dialog-title"
+      onCancel={(event) => { event.preventDefault(); onClose(); }}
+      onClick={(event) => { if (event.target === event.currentTarget) onClose(); }}
+    >
+      <div className="dialog-head">
+        <div><h2 id="dialog-title">{title}</h2>{subtitle && <p>{subtitle}</p>}</div>
+        <button className="icon-btn" aria-label="关闭" onClick={onClose}><X size={20} /></button>
+      </div>
+      <div className="dialog-body">{children}</div>
+      {footer && <div className="dialog-foot">{footer}</div>}
+    </dialog>
+  );
+}
+
+function Avatar({ person }) {
+  const name = person?.name || '未命名';
+  return <span className={'avatar tone-' + (Number((person?.id || '').slice(-2)) % 4 || 0)}>{name.slice(-2)}</span>;
+}
+
+function Stat({ label, value, unit, note, icon: Icon, onClick }) {
+  const Tag = onClick ? 'button' : 'div';
+  return (
+    <Tag className="stat" onClick={onClick}>
+      <div className="stat-top"><span>{label}</span><Icon size={18} /></div>
+      <strong>{value}<small>{unit}</small></strong>
+      <div className="stat-note">{note}{onClick && <ArrowUpRight size={15} />}</div>
+    </Tag>
+  );
+}
+
+function Section({ title, subtitle, action, onClick }) {
+  return (
+    <div className="section-head">
+      <div><h2>{title}</h2>{subtitle && <p>{subtitle}</p>}</div>
+      {action && <button className="text-button" onClick={onClick}>{action}<ArrowUpRight size={15} /></button>}
+    </div>
+  );
+}
+
+function SearchBox({ value, onChange, placeholder }) {
+  return (
+    <div className="search">
+      <Search size={18} />
+      <input aria-label={placeholder} placeholder={placeholder} value={value} onChange={(event) => onChange(event.target.value)} />
+      {value && <button aria-label="清除搜索" onClick={() => onChange('')}><X size={15} /></button>}
+    </div>
+  );
+}
+
+function OverviewChart({ trend }) {
+  const max = Math.max(4, ...trend.map((item) => item.created));
+  return (
+    <div className="chart" role="img" aria-label={trend.map((item) => `${item.date} 创建 ${item.created} 项、完成 ${item.completed} 项`).join('；')}>
+      <div className="chart-y">{[max, Math.round(max * 2 / 3), Math.round(max / 3), 0].map((value) => <span key={value}>{value}</span>)}</div>
+      <div className="chart-plot">
+        <div className="chart-lines"><i /><i /><i /><i /></div>
+        <div className="chart-bars">
+          {trend.map((item, index) => (
+            <div className="chart-column" key={item.date}>
+              <div className="bar-pair" title={`创建 ${item.created} 项，完成 ${item.completed} 项`}>
+                <i style={{ height: (item.created / max) * 100 + '%' }} />
+                <i style={{ height: (item.completed / max) * 100 + '%' }} />
+              </div>
+              <span>{index === trend.length - 1 ? '今天' : item.date.slice(5)}</span>
+            </div>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function LogList({ logs }) {
+  if (!logs.length) return <Empty title="还没有管理记录" text="开通、停用、交接和清理都会记录在这里。" />;
+  return (
+    <div className="log-list">
+      {logs.map((log) => (
+        <article key={log.id}>
+          <span className="log-mark"><History size={15} /></span>
+          <div>
+            <strong>{log.summary || log.action}</strong>
+            <p>{log.action}</p>
+            <small>{(log.actor && log.actor.name) || '系统'} · {clockLabel(log.at)}</small>
+          </div>
+        </article>
+      ))}
+    </div>
+  );
+}
+
+function Gate({ phase, message, onLogin, onRetry, busy }) {
+  const title = phase === 'login' ? '管理中心' : phase === 'disabled' ? '管理中心未启用' : '管理中心暂时无法打开';
+  const text = phase === 'login'
+    ? '请使用本人钉钉身份进入。管理权限由服务端校验，浏览器不能自行声明。'
+    : phase === 'disabled'
+      ? message || '当前账号没有管理中心权限。'
+      : message || '请稍后重试。';
+  return (
+    <div className="gate">
+      <div className="gate-card">
+        <div className="gate-brand"><b>A1<span>·</span></b><h1>{title}</h1></div>
+        <p className="body-copy">{text}</p>
+        {phase === 'login' ? (
+          <button className="primary" disabled={busy} onClick={onLogin}>
+            {busy ? <Loader2 size={18} className="spin" /> : <ShieldCheck size={18} />}使用钉钉身份登录
+          </button>
+        ) : (
+          <button className="primary" onClick={onRetry}><RefreshCw size={18} />重新检查</button>
+        )}
+        <div className="gate-note"><ShieldCheck size={15} />管理中心与工作台共用同一登录会话，不另建账号。</div>
+      </div>
+    </div>
+  );
+}
+
+const memberLoader = (params) => api.members({ ...params, page_size: 50 });
+const taskLoader = (params) => api.tasks({ ...params, page_size: 50 });
+const qualityLoader = async (params) => {
+  const value = await api.quality({ ...params, page_size: 50 });
+  return { ...value, items: value.cases.items, total: value.cases.total };
+};
+const storageLoader = (params) => api.storage({ ...params, page_size: 50 });
+const auditLoader = (params) => api.audit({ ...params, page_size: 50 });
+
+function useList(loader, initial, onAuthError, enabled = true) {
+  const [filters, setFilters] = useState(initial);
+  const [items, setItems] = useState([]);
+  const [total, setTotal] = useState(0);
+  const [page, setPage] = useState(0);
+  const [meta, setMeta] = useState(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState(null);
+  const seq = useRef(0);
+  const filtersRef = useRef(filters);
+  const pageRef = useRef(0);
+  filtersRef.current = filters;
+  pageRef.current = page;
+
+  const fetchPage = async (reset) => {
+    const token = ++seq.current;
+    setLoading(true);
+    setError(null);
+    try {
+      const nextPage = reset ? 1 : pageRef.current + 1;
+      const value = await loader({ ...filtersRef.current, page: nextPage });
+      if (token !== seq.current) return;
+      setItems((previous) => (reset ? value.items : [...previous, ...value.items]));
+      setTotal(value.total || 0);
+      setPage(nextPage);
+      setMeta(value);
+    } catch (problem) {
+      if (token !== seq.current) return;
+      setError(problem);
+      onAuthError(problem);
+    } finally {
+      if (token === seq.current) setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!enabled) return;
+    const timer = setTimeout(() => fetchPage(true), 250);
+    return () => clearTimeout(timer);
+    // Filters are the only trigger; fetchPage reads the latest values via refs.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [filters, enabled]);
+
+  return { filters, setFilters, items, total, page, meta, loading, error, more: () => fetchPage(false), reload: () => fetchPage(true) };
+}
+
+function PersonEditor({ person, members, onClose, onSave, busy }) {
+  const [draft, setDraft] = useState({
+    enabled: person.status === 'active',
+    role: person.role === 'viewer' ? 'viewer' : 'employee',
+    dispatch_scope: person.dispatch_scope,
+    note: person.note || '',
+  });
+  const [handover, setHandover] = useState('keep');
+  const [target, setTarget] = useState('');
+  const reducing = !draft.enabled || draft.role === 'viewer';
+  const needsHandover = reducing && person.open_tasks > 0;
+  const candidates = members.filter((item) => item.id !== person.id && item.assignable);
+  const disabled = person.is_owner || person.role === 'admin' || person.role === 'delegate';
+  const dirty = draft.enabled !== (person.status === 'active')
+    || draft.role !== (person.role === 'viewer' ? 'viewer' : 'employee')
+    || draft.dispatch_scope !== person.dispatch_scope
+    || (draft.note || '') !== (person.note || '');
+  return (
+    <Dialog
+      drawer
+      title={disabled ? '成员信息' : '成员管理'}
+      subtitle={`${person.name} · ${person.is_owner ? '管理空间' : (person.department || '未分配部门')}`}
+      onClose={onClose}
+      footer={disabled ? <button className="button" onClick={onClose}>关闭</button> : (
+        <>
+          <button className="button" onClick={onClose}>取消</button>
+          <button
+            className="primary"
+            disabled={!dirty || busy || (needsHandover && handover === 'reassign' && !target)}
+            onClick={() => onSave({
+              version: person.policy_version,
+              enabled: draft.enabled,
+              role: draft.role,
+              dispatch_scope: draft.dispatch_scope,
+              note: draft.note || null,
+              ...(needsHandover ? { handover_mode: handover, ...(handover === 'reassign' ? { handover_to: target } : {}) } : {}),
+            })}
+          >
+            {busy && <Loader2 size={16} className="spin" />}保存修改
+          </button>
+        </>
+      )}
+    >
+      <div className="identity">
+        <Avatar person={person} />
+        <div><h3>{person.name}</h3><p>{person.is_owner ? '管理空间' : (person.department || '未分配部门')} · {labels.status(person.status)}</p></div>
+        <Badge>{labels.status(person.status)}</Badge>
+      </div>
+      <div className="review-box">
+        <p><span>角色</span><b>{labels.role(person.role)}</b></p>
+        <p><span>数据范围</span><b>仅本人</b></p>
+        <p><span>登录资格</span><b>{person.login_enabled ? '已开通登录' : '未开通登录'}</b></p><p><span>接收任务</span><b>{person.assignable ? '允许' : '不允许'}</b></p>
+        <p><span>未完成任务</span><b>{person.open_tasks} 项</b></p>
+      </div>
+      {person.role === 'delegate' && <div className="notice"><Info size={18} />该成员是已授权的负责人。委派范围由私有授权决定，管理中心不能扩容。</div>}
+      {disabled ? (
+        <div className="notice"><ShieldCheck size={18} />所有者账号不能在这里停用或降级。</div>
+      ) : (
+        <>
+          <label className="field">任务权限状态
+            <select aria-label="任务权限状态" value={draft.enabled ? 'active' : 'disabled'} onChange={(event) => setDraft({ ...draft, enabled: event.target.value === 'active' })}>
+              <option value="active">已启用任务权限</option>
+              <option value="disabled">已停用</option>
+            </select>
+            <small>此设置仅控制任务权限，不会开通登录账号。登录资格由已授权账号名单决定；历史记录保留。</small>
+          </label>
+          <label className="field">角色
+            <select aria-label="角色" value={draft.role} onChange={(event) => setDraft({ ...draft, role: event.target.value })}>
+              <option value="employee">员工</option>
+              <option value="viewer">只读</option>
+            </select>
+            <small>只读成员可以查看自己的任务，但不能接收新任务或提交进展。管理员与负责人角色不在此扩容。</small>
+          </label>
+          <label className="field">数据范围
+            <select aria-label="数据范围" value="self" disabled>
+              <option value="self">仅本人（当前可强制执行的范围）</option>
+            </select>
+            <small>员工端只返回本人任务；更宽范围需要新的授权与发布。</small>
+          </label>
+          <label className="field">下派范围
+            <select aria-label="下派范围" value={draft.dispatch_scope} onChange={(event) => setDraft({ ...draft, dispatch_scope: event.target.value })}>
+              <option value="assigned">仅被下派</option>
+              <option value="none">不可下派</option>
+            </select>
+            <small>不可下派会阻止新任务和交接目标选择；已有任务保留。</small>
+          </label>
+          <label className="field">备注
+            <input aria-label="备注" maxLength={500} value={draft.note} onChange={(event) => setDraft({ ...draft, note: event.target.value })} placeholder="可选，仅管理员可见" />
+          </label>
+          {needsHandover && (
+            <div className="notice amber">
+              <TriangleAlert size={20} />
+              <div>
+                <strong>还有 {person.open_tasks} 项未完成任务</strong>
+                <p>停用或改为只读前，请选择保留现有任务，或交接给其他可下派成员。</p>
+                <label className="field">处理方式
+                  <select aria-label="任务处理方式" value={handover} onChange={(event) => setHandover(event.target.value)}>
+                    <option value="keep">保留现有任务（成员停用）</option>
+                    <option value="reassign">交接给其他成员</option>
+                  </select>
+                </label>
+                {handover === 'reassign' && (
+                  <label className="field">接手成员
+                    <select aria-label="接手成员" value={target} onChange={(event) => setTarget(event.target.value)}>
+                      <option value="">选择可下派成员</option>
+                      {candidates.map((item) => <option key={item.id} value={item.id}>{item.name} · {item.department || '未分配部门'}</option>)}
+                    </select>
+                    <small>交接会按现有任务引擎更新任务并产生员工通知。</small>
+                  </label>
+                )}
+              </div>
+            </div>
+          )}
+        </>
+      )}
+    </Dialog>
+  );
+}
+
+function TaskDetail({ task, onClose }) {
+  return (
+    <Dialog drawer title="任务详情" subtitle={task.id} onClose={onClose} footer={<button className="button" onClick={onClose}>关闭详情</button>}>
+      <div className="task-detail-head">
+        <Badge>{task.overdue ? '已逾期' : labels.state(task.status)}</Badge>
+        <h3 className="detail-title">{task.title}</h3>
+      </div>
+      <div className="review-box">
+        <p><span>执行人</span><b>{task.person_name || '—'}</b></p>
+        <p><span>部门</span><b>{task.department || '未分配部门'}</b></p>
+        <p><span>创建</span><b>{clockLabel(task.created_at)}</b></p>
+        <p><span>截止</span><b>{task.no_due ? '无截止时间' : clockLabel(task.due_at)}</b></p>
+        <p><span>进度</span><b>{task.progress_percent || 0}%</b></p>
+        <p><span>附件</span><b>{task.attachments?.length || 0} 个</b></p>
+      </div>
+      {task.blockers && <div className="notice amber"><TriangleAlert size={18} />当前受阻：{task.blockers}</div>}
+      {task.description && <><h3>任务说明</h3><p className="body-copy">{task.description}</p></>}
+      <h3>处理情况</h3>
+      {task.progress?.length ? (
+        <ol className="case-timeline">
+          {task.progress.slice(-8).reverse().map((item, index) => (
+            <li key={item.id || index}>
+              <strong>{(item.author && item.author.name) || '成员'}</strong> · {clockLabel(item.updated_at)}
+              <p>{item.content}</p>
+              {item.artifact && <small>成果：{item.artifact}</small>}
+            </li>
+          ))}
+        </ol>
+      ) : <p className="body-copy">还没有进展记录。</p>}
+      <h3>操作记录</h3>
+      {task.timeline?.length ? (
+        <ol className="case-timeline">
+          {task.timeline.slice(0, 12).map((item, index) => (
+            <li key={index}><strong>{item.event}</strong> · {clockLabel(item.at)}<small>{(item.actor && item.actor.name) || '系统'}</small></li>
+          ))}
+        </ol>
+      ) : <p className="body-copy">没有可见的审计记录。</p>}
+      <div className="notice"><Info size={18} />管理页只读查看。任务执行、验收和附件在工作台完成。</div>
+    </Dialog>
+  );
+}
+
+export default function App() {
+  const [phase, setPhase] = useState('loading');
+  const [message, setMessage] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [session, setSession] = useState(null);
+  const [overview, setOverview] = useState(null);
+  const [settings, setSettings] = useState(null);
+  const [page, setPage] = useState(() => (PAGES.some(([id]) => id === location.hash.slice(1)) ? location.hash.slice(1) : 'overview'));
+  const [theme, setTheme] = useState(() => localStorage.getItem('a1-admin-theme') || 'light');
+  const [days, setDays] = useState(7);
+  const [query, setQuery] = useState('');
+  const [department, setDepartment] = useState('全部部门');
+  const [taskState, setTaskState] = useState('all');
+  const [peopleStatus, setPeopleStatus] = useState('all');
+  const [activeOnly, setActiveOnly] = useState(false);
+  const [selected, setSelected] = useState([]);
+  const [modal, setModal] = useState(null);
+  const [toast, setToast] = useState('');
+  const [settingsTab, setSettingsTab] = useState('规则');
+  const [auditCategory, setAuditCategory] = useState('admin');
+  const [auditQuery, setAuditQuery] = useState('');
+  const [taskDetail, setTaskDetail] = useState(null);
+  const [caseDetail, setCaseDetail] = useState(null);
+  const [settingsDraft, setSettingsDraft] = useState(null);
+  const [saveBusy, setSaveBusy] = useState(false);
+  const settingsSaving = useRef(false);
+  const [overviewLoad, setOverviewLoad] = useState({ loading: true, error: '' });
+  const [overviewRetry, setOverviewRetry] = useState(0);
+  const [settingsError, setSettingsError] = useState('');
+  const [settingsRetry, setSettingsRetry] = useState(0);
+  const settingsDirty = !!settingsDraft && !!settings && ['require_approval','new_member_role','new_member_dispatch_scope','note'].some(key => (settingsDraft[key] ?? '') !== (settings[key] ?? ''));
+  useEffect(() => {
+    if (!settingsDirty) return;
+    const protect = event => { event.preventDefault(); event.returnValue = ''; };
+    window.addEventListener('beforeunload', protect);
+    return () => window.removeEventListener('beforeunload', protect);
+  }, [settingsDirty]);
+  const toastTimer = useRef();
+
+  const tell = useCallback((text) => {
+    clearTimeout(toastTimer.current);
+    setToast(text);
+    toastTimer.current = setTimeout(() => setToast(''), 4000);
+  }, []);
+  useEffect(() => () => clearTimeout(toastTimer.current), []);
+
+  const authError = useCallback((problem) => {
+    if (!(problem instanceof ApiError)) return;
+    if (problem.status === 401) setPhase('login');
+    if (problem.status === 403) {
+      setMessage(problem.message);
+      setPhase('disabled');
+    }
+  }, []);
+
+  const members = useList(memberLoader, { query: '', department: '', status: 'all' }, authError, phase === 'ready');
+  const tasks = useList(taskLoader, { days, department: '', status: 'all', query: '' }, authError, phase === 'ready');
+  const quality = useList(qualityLoader, { days, reason: 'all', outcome: 'all' }, authError, phase === 'ready');
+  const storage = useList(storageLoader, { days, category: 'all', eligible: false }, authError, phase === 'ready');
+  const audit = useList(auditLoader, { category: 'admin', query: '' }, authError, phase === 'ready');
+
+  const loadSession = useCallback(async () => {
+    setPhase('loading');
+    setMessage('');
+    try {
+      const value = await api.session();
+      setSession(value);
+      setPhase('ready');
+    } catch (problem) {
+      if (problem instanceof ApiError && problem.status === 401) setPhase('login');
+      else if (problem instanceof ApiError && problem.status === 403) { setMessage(problem.message); setPhase('disabled'); }
+      else { setMessage(problem.message || '无法连接到管理中心。'); setPhase('error'); }
+    }
+  }, []);
+
+  useEffect(() => { loadSession(); }, [loadSession]);
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    localStorage.setItem('a1-admin-theme', theme);
+  }, [theme]);
+
+  useEffect(() => {
+    const onHash = () => {
+      const next = PAGES.some(([id]) => id === location.hash.slice(1)) ? location.hash.slice(1) : 'overview';
+      setPage(next);
+      setSelected([]);
+      window.scrollTo(0, 0);
+      if (next === 'overview') setDepartment('全部部门');
+    };
+    window.addEventListener('hashchange', onHash);
+    return () => window.removeEventListener('hashchange', onHash);
+  }, []);
+
+  useEffect(() => {
+    if (phase !== 'ready') return;
+    let cancelled = false;
+    setOverview(null);
+    setOverviewLoad({ loading: true, error: '' });
+    api.overview(days).then(value => {
+      if (!cancelled) { setOverview(value); setOverviewLoad({ loading: false, error: '' }); }
+    }).catch(problem => {
+      if (!cancelled) { authError(problem); setOverviewLoad({ loading: false, error: '暂时无法读取管理数据，请重试。' }); }
+    });
+    return () => { cancelled = true; };
+  }, [phase, days, overviewRetry, authError]);
+
+  useEffect(() => {
+    if (phase !== 'ready') return;
+    let cancelled = false;
+    setSettingsError('');
+    api.settings().then(configuration => {
+      if (cancelled) return;
+      setSettings(configuration);
+      setSettingsDraft(previous => previous ?? { ...configuration, note: configuration.note || '' });
+    }).catch(problem => {
+      if (!cancelled) { authError(problem); setSettingsError('暂时无法读取管理设置，请重试。'); }
+    });
+    return () => { cancelled = true; };
+  }, [phase, settingsRetry, authError]);
+
+  useEffect(() => {
+    if (phase !== 'ready') return;
+    const departmentValue = department === '全部部门' ? '' : department;
+    members.setFilters((previous) => (previous.department === departmentValue && previous.query === query && previous.status === peopleStatus
+      ? previous : { ...previous, department: departmentValue, query, status: peopleStatus }));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [department, query, peopleStatus]);
+
+  useEffect(() => {
+    if (phase !== 'ready') return;
+    const departmentValue = department === '全部部门' ? '' : department;
+    tasks.setFilters((previous) => (previous.days === days && previous.department === departmentValue && previous.query === query && previous.status === taskState
+      ? previous : { ...previous, days, department: departmentValue, query, status: taskState }));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [days, department, query, taskState]);
+
+  useEffect(() => {
+    if (phase !== 'ready') return;
+    quality.setFilters((previous) => (previous.days === days ? previous : { ...previous, days }));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [days]);
+
+  useEffect(() => {
+    if (phase !== 'ready') return;
+    storage.setFilters((previous) => (previous.days === days ? previous : { ...previous, days }));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [days]);
+
+  useEffect(() => {
+    if (phase !== 'ready') return;
+    audit.setFilters((previous) => (previous.category === auditCategory && previous.query === auditQuery
+      ? previous : { ...previous, category: auditCategory, query: auditQuery }));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [auditCategory, auditQuery]);
+
+  const login = async () => {
+    setBusy(true);
+    setMessage('');
+    try {
+      await loginWithDingTalk();
+      await loadSession();
+    } catch (problem) {
+      setMessage(problem.message || '登录未完成，请重试。');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const refresh = async () => {
+    setOverviewRetry(value => value + 1);
+    // Refresh data without replacing unsaved settings.
+    members.reload(); tasks.reload(); quality.reload(); storage.reload(); audit.reload();
+    if (!settingsDraft) setSettingsRetry(value => value + 1);
+  };
+
+  const saveMember = async (body) => {
+    setSaveBusy(true);
+    try {
+      const value = await api.updateMember(modal.id, body);
+      tell(value.handover_count ? `已保存，交接 ${value.handover_count} 项任务` : '成员设置已保存');
+      setModal(null);
+      setSelected([]);
+      await refresh();
+    } catch (problem) {
+      authError(problem);
+      tell(problem.message || '保存失败');
+    } finally {
+      setSaveBusy(false);
+    }
+  };
+
+  const saveBulk = async (mode, target) => {
+    setSaveBusy(true);
+    try {
+      const value = await api.bulkMembers({
+        ids: modal.ids,
+        action: modal.action,
+        ...(modal.action === 'disable' ? { handover_mode: mode, ...(mode === 'reassign' ? { handover_to: target } : {}) } : {}),
+      });
+      tell(`已更新 ${value.updated.length} 人${value.handover_count ? `，交接 ${value.handover_count} 项任务` : ''}`);
+      setModal(null);
+      setSelected([]);
+      await refresh();
+    } catch (problem) {
+      authError(problem);
+      tell(problem.message || '批量操作失败');
+    } finally {
+      setSaveBusy(false);
+    }
+  };
+
+  const openTask = async (identifier) => {
+    try {
+      setTaskDetail(await api.task(identifier));
+    } catch (problem) {
+      authError(problem);
+      tell(problem.message || '无法读取任务详情');
+    }
+  };
+
+  const openCase = async (identifier) => {
+    try {
+      setCaseDetail(await api.qualityCase(identifier));
+    } catch (problem) {
+      authError(problem);
+      tell(problem.message || '无法读取案例详情');
+    }
+  };
+
+  const cleanup = async (ids, includeOrphans) => {
+    setSaveBusy(true);
+    try {
+      const value = await api.cleanup({ ids, include_orphans: includeOrphans, revision: storage.meta?.cleanup?.revision || '' });
+      tell(`已清理 ${value.removed} 个文件，释放 ${bytes(value.bytes)}${value.failed.length ? `，${value.failed.length} 项待重试` : ''}`);
+      await refresh();
+      return true;
+    } catch (problem) {
+      authError(problem);
+      tell(problem.message || '清理失败');
+      return false;
+    } finally {
+      setSaveBusy(false);
+    }
+  };
+
+  const saveSettings = async () => {
+    if (!settingsDraft || settingsSaving.current || !settingsDirty) return;
+    settingsSaving.current = true;
+    setSaveBusy(true);
+    const submitted = Object.fromEntries(['version','require_approval','new_member_role','new_member_dispatch_scope','note'].map(key => [key,settingsDraft[key]]));
+    try {
+      const value = await api.saveSettings(submitted);
+      const saved = { ...settings, ...submitted, ...value, note: value.note ?? submitted.note };
+      setSettings(saved);
+      setSettingsDraft(previous => previous === settingsDraft ? saved : { ...previous, version: saved.version });
+      tell('管理设置已保存');
+      audit.reload();
+    } catch (problem) {
+      authError(problem);
+      tell(problem.message || '保存失败，填写内容已保留');
+    } finally {
+      settingsSaving.current = false;
+      setSaveBusy(false);
+    }
+  };
+
+  const exportCsv = async (path, filename, label) => {
+    try {
+      await download(path, filename);
+      tell(label + '已导出');
+    } catch (problem) {
+      if (problem.status) authError(problem);
+      tell(problem.message || '导出失败');
+    }
+  };
+
+  const go = (target) => {
+    setSelected([]);
+    if (target === page) window.scrollTo({ top: 0 });
+    else location.hash = target;
+  };
+
+  const people = useMemo(() => members.items.map((item) => ({
+    ...item,
+    statusLabel: labels.status(item.status),
+    roleLabel: labels.role(item.role),
+    scope: '仅本人',
+    assign: item.dispatch_scope === 'assigned' ? '仅被下派' : '不可下派',
+    last: timeLabel(item.last_active),
+    active: item.status === 'active',
+  })).filter((item) => {
+    if (activeOnly && !item.active) return false;
+    if (department !== '全部部门' && item.department !== department && !(item.departments || []).includes(department)) return false;
+    if (query && !`${item.name}${item.department || ''}${item.roleLabel}${item.id}`.includes(query.trim())) return false;
+    return true;
+  }), [members.items, activeOnly, department, query]);
+
+  const filteredTasks = useMemo(() => tasks.items.map((item) => ({
+    ...item,
+    state: item.overdue && item.status !== 'completed' ? '已逾期' : labels.state(item.status),
+  })).filter((item) => {
+    if (department !== '全部部门' && item.department !== department) return false;
+    if (taskState !== 'all') {
+      if (taskState === 'overdue' && !item.overdue) return false;
+      if (taskState !== 'overdue' && item.status !== taskState) return false;
+    }
+    if (query && !`${item.title}${item.id}${item.person_name || ''}`.includes(query.trim())) return false;
+    return true;
+  }), [tasks.items, department, taskState, query]);
+
+  const departmentOptions = useMemo(() => {
+    const values = new Set(['全部部门']);
+    (members.meta?.departments || []).forEach((value) => values.add(value));
+    (tasks.meta?.departments || []).forEach((value) => values.add(value));
+    return [...values];
+  }, [members.meta, tasks.meta]);
+
+  const counts = members.meta?.counts || { all: 0, active: 0, pending: 0, disabled: 0, assignable: 0 };
+  const opened = counts.active;
+  const pending = counts.pending;
+  const recent = overview?.recent || [];
+  const attention = overview?.attention || { pending_members: 0, overdue_tasks: 0, dispatch_issues: 0, notification_failures: 0 };
+  const overviewStats = overview?.stats || {};
+
+  if (phase !== 'ready') {
+    return <Gate phase={phase} message={message} onLogin={login} onRetry={loadSession} busy={busy} />;
+  }
+
+  const nav = (
+    <>{PAGES.map(([id, label, Icon]) => (
+      <a key={id} href={'#' + id} aria-current={page === id ? 'page' : undefined} className={page === id ? 'active' : ''}>
+        <Icon size={20} /><span>{label}</span>
+        {id === 'people' && pending > 0 && <b>{pending}</b>}
+        {id === 'runs' && attention.dispatch_issues > 0 && <b>{attention.dispatch_issues}</b>}
+      </a>
+    ))}</>
+  );
+
+  return (
+    <div className="app">
+      <a className="skip" href="#content" onClick={(event) => { event.preventDefault(); document.getElementById('content').focus(); }}>跳到内容</a>
+      <aside className="sidebar" aria-label="管理中心导航">
+        <a href="#overview" className="brand"><b>A1<span>·</span></b><div>管理中心<small>让协作有序发生</small></div></a>
+        <div className="organization">
+          <div className="org-icon"><Building2 size={20} /></div>
+          <div>{session?.organization?.name || '公司管理空间'}<small>公司管理空间</small></div>
+          <ShieldCheck size={16} />
+        </div>
+        <p className="nav-caption">工作空间</p>
+        <nav aria-label="管理中心导航">{nav}</nav>
+        <div className="sidebar-bottom">
+          <div className="preview-note"><span className="demo-dot" />真实业务数据<small>操作会写入当前安装</small></div>
+          <a className="workspace-link" href="/leader/" target="_blank" rel="noreferrer"><ArrowUpRight size={18} />打开工作台</a>
+          <div className="admin-person">
+            <span className="avatar dark">{(session?.user?.name || '管').slice(-1)}</span>
+            <div>{session?.user?.name || '管理员'}<small>管理权限 · 服务端校验</small></div>
+            <ShieldCheck size={18} />
+          </div>
+        </div>
+      </aside>
+
+      <div className="workspace">
+        <header className="topbar">
+          <div className="crumb"><span className="mobile-brand">A1</span><span>公司管理</span><ChevronRight size={14} /><strong>{PAGES.find(([id]) => id === page)?.[1] || '管理概览'}</strong></div>
+          <div className="top-actions">
+            <a className="workbench-return" href="/leader/#page=more" aria-label="返回工作台更多页"><ArrowLeft size={17} /><span>返回工作台</span></a>
+            <span className="preview-chip">内部管理</span>
+            <button className="icon-btn" aria-label={theme === 'light' ? '切换深色' : '切换浅色'} onClick={() => setTheme(theme === 'light' ? 'dark' : 'light')}>{theme === 'light' ? <Moon size={19} /> : <Sun size={19} />}</button>
+            <button className="icon-btn" aria-label="查看管理身份" onClick={() => setModal({ kind: 'identity' })}><ShieldCheck size={20} /></button>
+            <span className="avatar tiny">{(session?.user?.name || '管').slice(-1)}</span>
+          </div>
+        </header>
+
+        <main id="content" tabIndex={-1}>
+          <div className="page-head">
+            <div>
+              <h1>{({
+                overview: '每一份安排，都有迹可循。',
+                people: '人员与权限',
+                data: '任务与数据',
+                runs: '运行状态',
+                settings: '设置与操作记录',
+              })[page]}</h1>
+              <p>{({
+                overview: '从人员开通到任务完成，在这里掌握真实进展。',
+                people: '决定谁能使用、能做什么，以及能看到哪些数据。',
+                data: '查看任务进展，找到需要关注的人和事。',
+                runs: '区分任务处理与消息通知，及时发现异常。',
+                settings: '统一公司使用规则，让每一次调整都有记录。',
+              })[page]}</p>
+            </div>
+            <div className="head-actions">
+              {['overview', 'data', 'runs'].includes(page) && (
+                <select aria-label="统计时间范围" value={days} onChange={(event) => setDays(Number(event.target.value))}>
+                  <option value={7}>近 7 天</option>
+                  <option value={14}>近 14 天</option>
+                </select>
+              )}
+              {page === 'people' && <button className="button" onClick={() => exportCsv('/api/v1/admin/members.csv', 'A1-成员清单.csv', '成员清单')}><Download size={17} />导出</button>}
+              {page === 'data' && <button className="button" onClick={() => exportCsv('/api/v1/admin/tasks.csv?days=' + days, 'A1-任务数据.csv', '任务数据')}><Download size={17} />导出</button>}
+              {page === 'settings' && <button className="button" onClick={() => exportCsv('/api/v1/admin/audit.csv?category=' + auditCategory, 'A1-操作记录.csv', '操作记录')}><Download size={17} />导出记录</button>}
+            </div>
+          </div>
+
+          {page === 'overview' && (overviewLoad.loading || overviewLoad.error || !overview) && <section className="panel" aria-live="polite">
+            <Section title={overviewLoad.error ? '管理数据暂未加载' : '正在读取管理数据'} />
+            {overviewLoad.error ? <><p role="alert">{overviewLoad.error}</p><button className="button" onClick={() => setOverviewRetry(value => value + 1)}><RefreshCw size={17} />重试加载概览</button></> : <p><Loader2 size={18} className="spin" />正在读取所选时段的数据…</p>}
+          </section>}
+          {page === 'overview' && !overviewLoad.loading && !overviewLoad.error && overview && (
+            <>
+              <section className="attention-strip" aria-label="需要处理">
+                <div className="attention-title"><span className="attention-icon"><Inbox size={21} /></span><div><strong>需要你处理</strong><small>先解决眼前的事</small></div></div>
+                <button onClick={() => { setPeopleStatus('pending'); setActiveOnly(false); setDepartment('全部部门'); setQuery(''); go('people'); }}><span>待开通人员</span><b>{pending}</b><ChevronRight size={16} /></button>
+                <button onClick={() => { setTaskState('overdue'); setDepartment('全部部门'); setQuery(''); go('data'); }}><span>逾期任务</span><b>{attention.overdue_tasks}</b><ChevronRight size={16} /></button>
+                <button onClick={() => { go('runs'); }}><span>处理异常</span><b>{attention.dispatch_issues}</b><ChevronRight size={16} /></button>
+              </section>
+              <div className="stat-grid">
+                <Stat label="已启用任务权限" value={opened} unit="人" note={`公司目录共 ${counts.all} 人`} icon={Users} onClick={() => { setPeopleStatus('active'); setActiveOnly(false); setDepartment('全部部门'); setQuery(''); go('people'); }} />
+                <Stat label="活跃人员" value={overviewStats.active_members || 0} unit="人" note="近 7 天有真实记录" icon={UserCheck} onClick={() => { setPeopleStatus('active'); setActiveOnly(true); setDepartment('全部部门'); setQuery(''); go('people'); }} />
+                <Stat label="新增任务" value={overviewStats.tasks_created || 0} unit="项" note={`近 ${days} 天创建`} icon={ClipboardList} onClick={() => { setTaskState('all'); setDepartment('全部部门'); setQuery(''); go('data'); }} />
+                <Stat label="逾期任务" value={overviewStats.tasks_overdue || 0} unit="项" note="当前仍未完成" icon={Clock3} onClick={() => { setTaskState('overdue'); setDepartment('全部部门'); setQuery(''); go('data'); }} />
+              </div>
+              <div className="overview-grid">
+                <section className="panel trend">
+                  <Section title="工作进展" subtitle={`近 ${days} 天创建任务的当前状态`} action="查看明细" onClick={() => { setTaskState('all'); go('data'); }} />
+                  <div className="chart-summary">
+                    <strong>{overviewStats.tasks_created ? Math.round((overviewStats.tasks_completed / overviewStats.tasks_created) * 100) : 0}<small>%</small></strong>
+                    <div>任务完成率<small>完成数量 / 同期创建数量</small></div>
+                    <div className="legend"><span><i className="blue-dot" />已创建</span><span><i className="gray-dot" />已完成</span></div>
+                  </div>
+                  <OverviewChart trend={overview?.trend || []} />
+                </section>
+                <section className="panel department-panel">
+                  <Section title="部门使用情况" subtitle="已启用任务权限 / 部门目录人数" />
+                  <div className="department-list">
+                    {(overview?.departments || []).map((item, index) => (
+                      <button key={item.name} onClick={() => { setDepartment(item.name); setPeopleStatus('all'); setActiveOnly(false); go('people'); }}>
+                        <div><span className="dept-symbol"><Building2 size={17} /></span><strong>{item.name}</strong><b>{item.enabled}<small> / {item.total}</small></b></div>
+                        <div className="meter"><i style={{ width: (item.total ? (item.enabled / item.total) * 100 : 0) + '%', background: index === 3 ? 'var(--amber)' : 'var(--blue)' }} /></div>
+                      </button>
+                    ))}
+                    {!(overview?.departments || []).length && <p className="muted">目录中还没有部门信息。</p>}
+                  </div>
+                  <div className="panel-note"><Info size={15} />开通使用与任务数据权限分别管理</div>
+                </section>
+              </div>
+              <div className="overview-grid lower">
+                <section className="panel">
+                  <Section title="待开通人员" subtitle="来自公司组织目录" action="管理全部" onClick={() => { setPeopleStatus('pending'); go('people'); }} />
+                  {members.items.filter((item) => item.status === 'pending').slice(0, 3).map((item) => (
+                    <div className="compact-person" key={item.id}>
+                      <Avatar person={item} />
+                      <div><strong>{item.name}</strong><small>{item.is_owner ? '管理空间' : (item.department || '未分配部门')}</small></div>
+                      <Badge>待开通</Badge>
+                      <button className="button small" onClick={() => setModal({ kind: 'person', id: item.id })}>开通</button>
+                    </div>
+                  ))}
+                  {!members.items.some((item) => item.status === 'pending') && <Empty title="人员均已处理" text="新发现且需要开通的成员会出现在这里。" />}
+                </section>
+                <section className="panel">
+                  <Section title="最近管理操作" action="全部记录" onClick={() => { setSettingsTab('记录'); go('settings'); }} />
+                  <LogList logs={recent} />
+                </section>
+              </div>
+            </>
+          )}
+
+          {page === 'people' && (
+            <>
+              <div className="people-summary"><ShieldCheck size={18} /><span>公司目录 <b>{counts.all}</b> 人</span><span className="muted">可登录 {counts.login_enabled ?? 0} 人 · 可接收任务 {counts.assignable ?? 0} 人 · 历史记录保留</span></div>
+              <section className="panel people-panel">
+                <div className="tabs" aria-label="人员状态筛选">
+                  {STATUS_TABS.map(([value, label]) => (
+                    <button key={value} className={peopleStatus === value ? 'active' : ''} aria-pressed={peopleStatus === value}
+                      onClick={() => { setPeopleStatus(value); setActiveOnly(false); setSelected([]); }}>
+                      {label}<span>{value === 'all' ? counts.all : counts[value] || 0}</span>
+                    </button>
+                  ))}
+                </div>
+                <div className="toolbar">
+                  <SearchBox value={query} onChange={(value) => { setQuery(value); }} placeholder="搜索姓名、部门或角色" />
+                  <select aria-label="筛选部门" value={department} onChange={(event) => setDepartment(event.target.value)}>
+                    {departmentOptions.map((value) => <option key={value}>{value}</option>)}
+                  </select>
+                </div>
+                {activeOnly && <div className="batchbar"><span>仅显示近 7 天活跃人员</span><button className="text-button" onClick={() => { setActiveOnly(false); setSelected([]); }}>清除此筛选<X size={14} /></button></div>}
+                {selected.length > 0 && (
+                  <div className="batchbar">
+                    <strong>已选 {selected.length} 人</strong>
+                    <button className="button small" onClick={() => setModal({ kind: 'bulk', action: 'enable', ids: selected })}>批量开通</button>
+                    <button className="button small" onClick={() => setModal({ kind: 'bulk', action: 'disable', ids: selected })}>批量停用</button>
+                    <button className="text-button" onClick={() => setSelected([])}>取消选择</button>
+                  </div>
+                )}
+                <div className="people-table">
+                  <div className="table-head">
+                    <label className="check"><input type="checkbox" aria-label="选择当前筛选的全部人员"
+                      ref={(node) => { if (node) node.indeterminate = people.some((item) => !item.is_owner && !item.is_delegate && selected.includes(item.id)) && !people.every((item) => item.is_owner || item.is_delegate || selected.includes(item.id)); }}
+                      checked={!!people.filter((item) => !item.is_owner && !item.is_delegate).length && people.filter((item) => !item.is_owner && !item.is_delegate).every((item) => selected.includes(item.id))}
+                      onChange={(event) => setSelected(event.target.checked ? people.filter((item) => !item.is_owner && !item.is_delegate).map((item) => item.id) : [])} /></label>
+                    <span>成员</span><span>登录 / 任务权限</span><span>角色</span><span>数据范围</span><span>最近活动</span><span>操作</span>
+                  </div>
+                  {people.map((item) => (
+                    <div className="person-row" key={item.id}>
+                      <label className="check"><input type="checkbox" aria-label={'选择' + item.name} disabled={item.is_owner || item.is_delegate} checked={selected.includes(item.id)} onChange={(event) => setSelected(event.target.checked ? [...selected, item.id] : selected.filter((id) => id !== item.id))} /></label>
+                      <button className="person-name" onClick={() => setModal({ kind: 'person', id: item.id })}><Avatar person={item} /><span><strong>{item.name}</strong><small>{item.is_owner ? '管理空间' : (item.department || '未分配部门')}</small></span></button>
+                      <div className="person-status"><Badge>{item.login_enabled ? '可登录' : '未开通登录'}</Badge><small className="muted">{item.assignable ? '可接收任务' : '不可接收任务'}</small></div>
+                      <span className="person-role">{item.roleLabel}</span>
+                      <span className="person-scope">{item.scope}</span>
+                      <span className="person-last muted">{item.last}</span>
+                      <button className="row-action" onClick={() => setModal({ kind: 'person', id: item.id })}>管理<ChevronRight size={15} /></button>
+                    </div>
+                  ))}
+                </div>
+                {!people.length && <Empty action={<button className="button" onClick={() => { setQuery(''); setActiveOnly(false); setDepartment('全部部门'); setPeopleStatus('all'); members.setFilters({ query: '', department: '', status: 'all' }); }}>清除筛选</button>} />}
+                <div className="table-footer">
+                  <span>共 {members.total} 人 · 已加载 {members.items.length} 人</span>
+                  {members.items.length < members.total && <button className="text-button" disabled={members.loading} onClick={members.more}>{members.loading ? '加载中…' : '加载更多'}</button>}
+                </div>
+              </section>
+            </>
+          )}
+
+          {page === 'data' && (
+            <>
+              <div className="stat-grid">
+                <Stat label="当前范围任务" value={tasks.meta?.summary?.created || 0} unit="项" note={`近 ${days} 天创建`} icon={ClipboardList} onClick={() => setTaskState('all')} />
+                <Stat label="进行中" value={tasks.meta?.summary?.in_progress || 0} unit="项" note="正在推进的安排" icon={Activity} onClick={() => setTaskState('in_progress')} />
+                <Stat label="待验收" value={tasks.meta?.summary?.awaiting_acceptance || 0} unit="项" note="等待发起人核对" icon={CheckCheck} onClick={() => setTaskState('awaiting_acceptance')} />
+                <Stat label="已逾期" value={tasks.meta?.summary?.overdue || 0} unit="项" note="需关注截止时间" icon={Clock3} onClick={() => setTaskState('overdue')} />
+              </div>
+              <section className="panel">
+                <Section title="任务明细" subtitle="点击任务查看内容与当前处理情况" />
+                <div className="toolbar">
+                  <SearchBox value={query} onChange={(value) => { setQuery(value); }} placeholder="搜索任务、人员或编号" />
+                  <select aria-label="任务部门" value={department} onChange={(event) => setDepartment(event.target.value)}>{departmentOptions.map((value) => <option key={value}>{value}</option>)}</select>
+                  <select aria-label="任务状态" value={taskState} onChange={(event) => { setTaskState(event.target.value); }}>
+                    {TASK_STATES.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+                  </select>
+                </div>
+                <div className="task-list">
+                  {filteredTasks.map((item) => (
+                    <button className="task-row" key={item.id} onClick={() => openTask(item.id)}>
+                      <span className="task-icon"><ClipboardList size={19} /></span>
+                      <span className="task-name"><strong>{item.title}</strong><small>{item.id.slice(0, 8)} · {item.kind === 'execution' ? '执行任务' : '汇报/确认'} · {item.person_name || '未分配'}</small></span>
+                      <span className="muted task-dept">{item.department || '未分配部门'}</span>
+                      <Badge>{item.state}</Badge>
+                      <ChevronRight size={17} />
+                    </button>
+                  ))}
+                </div>
+                {!filteredTasks.length && <Empty />}
+                <div className="table-footer">
+                  <span>共 {tasks.total} 项 · 已加载 {tasks.items.length} 项</span>
+                  <span>当前范围：{department} · 近 {days} 天</span>
+                  {tasks.items.length < tasks.total && <button className="text-button" disabled={tasks.loading} onClick={tasks.more}>{tasks.loading ? '加载中…' : '加载更多'}</button>}
+                </div>
+              </section>
+            </>
+          )}
+
+          {page === 'runs' && (
+            <Operations
+              quality={quality}
+              storage={storage}
+              Dialog={Dialog}
+              onOpenCase={openCase}
+              onCleanup={cleanup}
+              busy={saveBusy}
+              onExport={(path, name, label) => exportCsv(path, name, label)}
+              days={days}
+              onUnauthorized={authError}
+            />
+          )}
+
+          {page === 'settings' && (
+            <>
+              <div className="tabs settings-tabs">
+                {['规则', '记录'].map((value) => (
+                  <button key={value} className={settingsTab === value ? 'active' : ''} aria-pressed={settingsTab === value} onClick={() => setSettingsTab(value)}>{value === '规则' ? '规则设置' : '操作记录'}</button>
+                ))}
+              </div>
+              {settingsTab === '记录' ? (
+                <section className="panel">
+                  <Section title="操作记录" subtitle="管理员操作与业务事件分开记录" />
+                  <div className="toolbar">
+                    <select aria-label="记录类别" value={auditCategory} onChange={(event) => setAuditCategory(event.target.value)}>
+                      <option value="admin">管理操作</option>
+                      <option value="business">业务事件</option>
+                      <option value="all">全部</option>
+                    </select>
+                    <SearchBox value={auditQuery} onChange={setAuditQuery} placeholder="搜索动作、摘要或人员" />
+                  </div>
+                  <LogList logs={audit.items.map((item) => ({ ...item, summary: item.summary || item.action, action: item.category === 'admin' ? '管理操作' : '业务事件' }))} />
+                  <div className="table-footer">
+                    <span>共 {audit.total} 条 · 已加载 {audit.items.length} 条</span>
+                    {audit.items.length < audit.total && <button className="text-button" disabled={audit.loading} onClick={audit.more}>{audit.loading ? '加载中…' : '加载更多'}</button>}
+                  </div>
+                </section>
+              ) : (
+                <div className="settings-grid">
+                  {!settingsDraft && <section className="panel" aria-live="polite"><p>{settingsError || '正在读取管理设置…'}</p>{settingsError && <button className="button" onClick={() => setSettingsRetry(value => value + 1)}>重试读取设置</button>}</section>}
+                  <div>
+                    <section className="panel">
+                      <Section title="任务权限启用规则" subtitle="通讯录同步不等于开通登录" />
+                      <fieldset disabled={!settingsDraft || saveBusy} style={{border:0,padding:0,margin:0,minWidth:0}}>
+                      <label className="switch-row">
+                        <span><strong>未授权人员需管理员启用任务权限</strong><small>开启后，没有明确任务授权的成员均待审批，包括现有目录人员；不会自动开通登录。</small></span>
+                        <input role="switch" aria-label="未授权人员需管理员启用任务权限" type="checkbox" checked={settingsDraft?.require_approval || false} onChange={(event) => setSettingsDraft({ ...settingsDraft, require_approval: event.target.checked })} />
+                      </label>
+                      <label className="field">新成员默认角色
+                        <select aria-label="新成员默认角色" value={settingsDraft?.new_member_role || 'employee'} onChange={(event) => setSettingsDraft({ ...settingsDraft, new_member_role: event.target.value })}>
+                          <option value="employee">员工</option>
+                          <option value="viewer">只读</option>
+                        </select>
+                      </label>
+                      <label className="field">新成员默认下派范围
+                        <select aria-label="新成员默认下派范围" value={settingsDraft?.new_member_dispatch_scope || 'assigned'} onChange={(event) => setSettingsDraft({ ...settingsDraft, new_member_dispatch_scope: event.target.value })}>
+                          <option value="assigned">仅被下派</option>
+                          <option value="none">不可下派</option>
+                        </select>
+                      </label>
+                      <label className="field">备注
+                        <input aria-label="设置备注" maxLength={500} value={settingsDraft?.note || ''} onChange={(event) => setSettingsDraft({ ...settingsDraft, note: event.target.value })} placeholder="可选" />
+                      </label>
+                      <div className="savebar">
+                        <span>{!settingsDraft ? '设置尚未加载' : settings && !settingsDirty ? '所有设置已保存' : '有尚未保存的修改'}</span>
+                        <button className="button" onClick={() => setSettingsDraft({ version: settings.version, require_approval: settings.require_approval, new_member_role: settings.new_member_role, new_member_dispatch_scope: settings.new_member_dispatch_scope, note: settings.note || '' })}>还原</button>
+                        <button className="primary" disabled={saveBusy || !settingsDirty} onClick={saveSettings}>{saveBusy && <Loader2 size={16} className="spin" />}保存设置</button>
+                      </div>
+                      </fieldset>
+                    </section>
+                    <section className="panel">
+                      <Section title="常用时间词" subtitle="实际生效的代码规则，只读展示" />
+                      <div className="cap-list">
+                        {[
+                          ['上班', settings?.time_defaults?.work_start],
+                          ['中午 / 上午', settings?.time_defaults?.lunch],
+                          ['下午 / 下班', settings?.time_defaults?.afternoon],
+                          ['晚上 / 今晚', settings?.time_defaults?.evening],
+                          ['午饭前', settings?.time_defaults?.lunch_before],
+                          ['午休期间完成', settings?.time_defaults?.lunch_during],
+                          ['午饭后完成', settings?.time_defaults?.lunch_after],
+                          ['今天内完成', settings?.time_defaults?.end_of_day],
+                        ].map(([label, value]) => <div key={label}><span>{label}</span><b>{value}</b></div>)}
+                      </div>
+                      <div className="notice"><Info size={18} />{settings?.time_defaults?.note || '明确钟点优先；过期不自动顺延。'}</div>
+                    </section>
+                  </div>
+                  <aside className="panel scope-guide" aria-label="数据权限说明">
+                    <ShieldCheck size={25} />
+                    <h2>管理权限与业务权限分开</h2>
+                    <p>拥有管理入口，不代表可以修改钉钉目录、扩大委派人数或绕过任务权限。</p>
+                    <ul>
+                      <li>成员启停：本安装的 A1 使用策略</li>
+                      <li>只读角色：禁止接收新任务与提交进展</li>
+                      <li>数据范围：当前只支持本人</li>
+                      <li>下派范围：可阻止新任务与交接目标</li>
+                    </ul>
+                    <hr />
+                    <h3>通知与目录（只读）</h3>
+                    <p>机器人通知：{settings?.notification?.configured ? '已配置' : '未配置'}。目录：{settings?.directory?.state || '未配置'}。</p>
+                    <p className="muted">这些策略由私有配置和钉钉授权决定，不在页面内修改。</p>
+                  </aside>
+                </div>
+              )}
+            </>
+          )}
+
+          <footer className="page-footer"><span>A1 管理中心</span><span>{session?.organization?.name || ''} · 真实业务数据 · 操作均记录</span></footer>
+        </main>
+      </div>
+
+      <nav className="mobile-nav" aria-label="手机管理导航">{nav}</nav>
+
+      {toast && <div className="toast" role="status"><CheckCircle2 size={18} />{toast}<button aria-label="关闭提示" onClick={() => setToast('')}><X size={16} /></button></div>}
+
+      {modal?.kind === 'person' && (
+        <PersonEditor
+          person={people.find((item) => item.id === modal.id) || members.items.find((item) => item.id === modal.id)}
+          members={members.items}
+          busy={saveBusy}
+          onClose={() => setModal(null)}
+          onSave={saveMember}
+        />
+      )}
+      {modal?.kind === 'bulk' && (
+        <BulkDialog
+          modal={modal}
+          people={people}
+          busy={saveBusy}
+          onClose={() => setModal(null)}
+          onConfirm={saveBulk}
+        />
+      )}
+      {taskDetail && <TaskDetail task={taskDetail} onClose={() => setTaskDetail(null)} />}
+      {caseDetail && (
+        <Dialog drawer title="未直接成功案例" subtitle={caseDetail.id.slice(0, 8) + ' · ' + (caseDetail.date || '')} onClose={() => setCaseDetail(null)} footer={<button className="button" onClick={() => setCaseDetail(null)}>关闭详情</button>}>
+          <div className="notice amber">首次未成功：{caseDetail.reason_label}</div>
+          <h3>原始转写</h3>
+          <blockquote className="transcript">{caseDetail.transcript || '没有可用的原始转写。'}</blockquote>
+          <div className="review-box">
+            <p><span>停留环节</span><b>{caseDetail.phase || '—'}</b></p>
+            <p><span>当前结果</span><b>{caseDetail.outcome_label}</b></p>
+            <p><span>失败代码</span><b>{caseDetail.code || '—'}</b></p>
+            <p><span>原始录音</span><b>{caseDetail.audio_available ? '已保留' : '不可用'}</b></p>
+            <p><span>通知状态</span><b>{{ failed: '通知失败', unknown: '通知待核对', accepted: '通知已接受', pending: '通知待发送', none: '无外部通知' }[caseDetail.notification] || '—'}</b></p>
+          </div>
+          <h3>识别与核对信息</h3>
+          <p className="body-copy">{caseDetail.manual ? '本次下派经过人工补充或选择；首次原因不会因补全而被改写。' : '本次自动处理未直接成功，原始录音和处理记录已保留。'}</p>
+          <h3>建议处理方式</h3>
+          <p className="body-copy">{caseDetail.suggestion}</p>
+          <h3>处理记录</h3>
+          <ol className="case-timeline">
+            {(caseDetail.history || []).slice(0, 10).map((item, index) => (
+              <li key={index}><strong>{({ instruction_updated: '发起人更新指令', person_selection: '人员选择', queued_at: '进入处理队列', process_started_at: '开始转写与理解', asr_finished_at: '转写完成' })[item.kind] || item.kind}</strong> · {clockLabel(item.at)}<small>{(item.actor && item.actor.name) || ''}</small></li>
+            ))}
+            {!(caseDetail.history || []).length && <li>没有更多处理记录</li>}
+          </ol>
+          <div className="notice"><Info size={18} />管理页只读查看；如需补充或重试，请在录音发起人的工作台中处理。</div>
+        </Dialog>
+      )}
+      {modal?.kind === 'identity' && (
+        <Dialog title="当前管理身份" onClose={() => setModal(null)}>
+          <div className="identity"><span className="avatar">{(session?.user?.name || '管').slice(-1)}</span><div><h3>{session?.user?.name || '管理员'}</h3><p>{session?.organization?.name || ''} · 管理员</p></div></div>
+          <div className="review-box">
+            <p><span>人员管理</span><b>当前企业</b></p>
+            <p><span>业务数据</span><b>当前企业（所有者范围）</b></p>
+            <p><span>管理授权</span><b>服务端记录</b></p>
+          </div>
+          <p className="body-copy">管理权限由服务端管理员授权记录校验；浏览器不能自行声明角色。委派成员不能进入管理中心。</p>
+        </Dialog>
+      )}
+    </div>
+  );
+}
+
+function BulkDialog({ modal, people, busy, onClose, onConfirm }) {
+  const selected = people.filter((item) => modal.ids.includes(item.id));
+  const open = selected.reduce((sum, item) => sum + item.open_tasks, 0);
+  const [mode, setMode] = useState('keep');
+  const [target, setTarget] = useState('');
+  const candidates = people.filter((item) => item.assignable && !modal.ids.includes(item.id));
+  return (
+    <Dialog
+      title={modal.action === 'enable' ? `开通 ${selected.length} 位成员` : `停用 ${selected.length} 位成员`}
+      subtitle={modal.action === 'enable' ? '默认以员工角色开通，可随后逐人调整' : '停用后无法进入 A1，历史记录保留'}
+      onClose={onClose}
+      footer={<><button className="button" onClick={onClose}>取消</button><button className="primary" disabled={busy || (modal.action === 'disable' && open > 0 && mode === 'reassign' && !target)} onClick={() => onConfirm(mode, target)}>{busy && <Loader2 size={16} className="spin" />}确认{modal.action === 'enable' ? '开通' : '停用'}</button></>}
+    >
+      <div className="selection-names">{selected.map((item) => <span key={item.id}>{item.name}</span>)}</div>
+      <div className="review-box">
+        <p><span>角色</span><b>{modal.action === 'enable' ? '员工' : '保持现有'}</b></p>
+        <p><span>数据范围</span><b>仅本人</b></p>
+        <p><span>下派范围</span><b>保持现有</b></p>
+        <p><span>未完成任务</span><b>{open} 项</b></p>
+      </div>
+      {modal.action === 'disable' && open > 0 && (
+        <div className="notice amber">
+          <TriangleAlert size={20} />
+          <div>
+            <strong>所选成员还有 {open} 项未完成任务</strong>
+            <label className="field">处理方式
+              <select aria-label="批量任务处理方式" value={mode} onChange={(event) => setMode(event.target.value)}>
+                <option value="keep">保留现有任务</option>
+                <option value="reassign">交接给其他成员</option>
+              </select>
+            </label>
+            {mode === 'reassign' && (
+              <label className="field">接手成员
+                <select aria-label="批量接手成员" value={target} onChange={(event) => setTarget(event.target.value)}>
+                  <option value="">选择可下派成员</option>
+                  {candidates.map((item) => <option key={item.id} value={item.id}>{item.name} · {item.department || '未分配部门'}</option>)}
+                </select>
+              </label>
+            )}
+          </div>
+        </div>
+      )}
+      <p className="body-copy">停用或开通会立即写入当前安装，并记录管理员操作。</p>
+    </Dialog>
+  );
+}
+
+createRoot(document.getElementById('root')).render(<App />);

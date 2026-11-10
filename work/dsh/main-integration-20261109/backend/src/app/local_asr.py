@@ -1,0 +1,119 @@
+"""Fixed private Unix-socket ASR transport. No shell or remote URL input."""
+import hashlib,json,math,os,stat
+from pathlib import Path
+import httpx
+MODEL='FunAudioLLM/SenseVoiceSmall'
+REVISION='3847d57b6bdf2dd8875cb1508d2af43d80a16bf7'
+LOCAL_CODES = frozenset({
+    'ASR_NOT_READY', 'ASR_SOCKET_REJECTED', 'AUDIO_PATH_REJECTED',
+    'AUDIO_FILE_UNAVAILABLE', 'AUDIO_BINDING_INVALID', 'AUDIO_MIME_UNSUPPORTED',
+})
+REJECTED_CODES = {
+    411: {'CONTENT_LENGTH_REQUIRED'},
+    413: {'AUDIO_SIZE_REJECTED'},
+    415: {'AUDIO_TYPE_REJECTED'},
+    422: {'AUDIO_SHA256_REQUIRED', 'AUDIO_SHA256_MISMATCH', 'AUDIO_DECODE_TIMEOUT',
+          'AUDIO_DECODE_FAILED', 'AUDIO_DECODE_INVALID', 'AUDIO_DURATION_REJECTED',
+          'ASR_OUTPUT_INVALID'},
+}
+UNKNOWN_CODES = {
+    408: 'AUDIO_READ_INCOMPLETE', 503: 'ASR_INFERENCE_UNKNOWN', 504: 'ASR_DEADLINE_EXCEEDED',
+}
+
+
+class AsrError(ValueError):
+    def __init__(self, code, category='local_validation'):
+        super().__init__(code)
+        self.category = category
+
+
+def response_error(status, raw):
+    try:
+        data = json.loads(raw)
+    except (ValueError, TypeError):
+        data = None
+    if type(data) is dict:
+        code = data.get('code')
+        if isinstance(code, str):
+            if data.get('state') == 'blocked' and code in REJECTED_CODES.get(status, ()):
+                return AsrError(code, 'service_rejection')
+            if data.get('state') == 'unknown' and code == UNKNOWN_CODES.get(status):
+                return AsrError(code, 'service_unknown')
+    return AsrError('ASR_HTTP_RESULT_UNKNOWN', 'service_unknown')
+
+
+def failure_details(error):
+    if isinstance(error, TimeoutError):
+        return 'ASR_REQUEST_TIMEOUT', 'transport_unknown'
+    if isinstance(error, AsrError):
+        code = str(error)
+        if error.category == 'local_validation' and code in LOCAL_CODES:
+            return code, error.category
+        if error.category == 'service_rejection' and any(code in codes for codes in REJECTED_CODES.values()):
+            return code, error.category
+        if error.category == 'service_unknown' and code in {*UNKNOWN_CODES.values(), 'ASR_HTTP_RESULT_UNKNOWN'}:
+            return code, error.category
+        if error.category == 'transport_unknown' and code in ('ASR_REQUEST_TIMEOUT', 'ASR_TRANSPORT_UNKNOWN'):
+            return code, error.category
+        if error.category == 'response_validation' and code in ('ASR_MODEL_UNVERIFIED', 'ASR_RESPONSE_INVALID'):
+            return code, error.category
+    return 'PROVIDER_RESULT_UNKNOWN', 'unknown'
+
+class LocalAsr:
+    evidence_kind='local_asr'
+    def __init__(self,socket_path='/run/asr/service.sock',*,transport=None):
+        path=Path(socket_path)
+        if not path.is_absolute() or any(p.is_symlink() for p in (path,*path.parents)):raise AsrError('ASR_SOCKET_REJECTED')
+        self.path=path;self.transport=transport
+    def client(self,timeout):
+        if self.transport is None:
+            try:s=self.path.stat();parent=self.path.parent.stat()
+            except OSError:raise AsrError('ASR_NOT_READY') from None
+            if not stat.S_ISSOCK(s.st_mode) or s.st_mode&0o077 or parent.st_mode&0o077 or s.st_uid!=os.geteuid():raise AsrError('ASR_SOCKET_REJECTED')
+        return httpx.AsyncClient(transport=self.transport or httpx.AsyncHTTPTransport(uds=str(self.path),retries=0),base_url='http://asr.internal',timeout=timeout,follow_redirects=False,trust_env=False)
+    @staticmethod
+    def provider(value):
+        p=value.get('provider') if type(value) is dict else None
+        if type(p) is not dict or p.get('model_id')!=MODEL or p.get('revision')!=REVISION or p.get('device')!='cpu':raise AsrError('ASR_MODEL_UNVERIFIED','response_validation')
+    async def ready(self):
+        try:
+            async with self.client(3) as c:
+                r=await c.get('/healthz')
+                if r.status_code!=200 or len(r.content)>16384:return False
+                v=r.json();self.provider(v);return v.get('status')=='ready'
+        except (AsrError,httpx.HTTPError,ValueError,TypeError):return False
+    async def __call__(self,request):
+        path=Path(request['audio_path'])
+        if not path.is_absolute() or any(p.is_symlink() for p in (path,*path.parents)):raise AsrError('AUDIO_PATH_REJECTED')
+        try:
+            fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW)
+            with os.fdopen(fd,'rb') as f:
+                s=os.fstat(f.fileno())
+                if not stat.S_ISREG(s.st_mode) or s.st_mode&0o077 or not 0<s.st_size<=20*1024*1024:raise AsrError('AUDIO_PATH_REJECTED')
+                audio=f.read(20*1024*1024+1)
+        except OSError:
+            raise AsrError('AUDIO_FILE_UNAVAILABLE') from None
+        if hashlib.sha256(audio).hexdigest()!=request['audio_sha256'] or len(audio)!=request['byte_size']:raise AsrError('AUDIO_BINDING_INVALID')
+        mime=request['mime_type']
+        if mime not in ('audio/webm','audio/ogg','audio/wav','audio/x-wav','audio/mp4','audio/mpeg'):raise AsrError('AUDIO_MIME_UNSUPPORTED')
+        try:
+            async with self.client(60) as c:
+                async with c.stream('POST','/v1/transcribe',headers={'Content-Type':mime,'X-A1-Audio-SHA256':request['audio_sha256']},content=audio) as r:
+                    status=r.status_code
+                    raw=b''
+                    async for chunk in r.aiter_bytes():
+                        raw+=chunk
+                        if len(raw)>131072:raise AsrError('ASR_RESPONSE_INVALID','response_validation')
+            if status!=200:raise response_error(status,raw)
+            value=json.loads(raw);self.provider(value)
+            if value.get('state')!='succeeded' or value.get('completeness')!='full' or value.get('evidence_kind')!='local_asr' or value.get('audio_sha256')!=request['audio_sha256'] or type(value.get('text')) is not str or not 0<len(value['text'].strip())<=10000:raise AsrError('ASR_RESPONSE_INVALID','response_validation')
+            metrics=value.get('metrics')
+            if type(metrics) is not dict or any(type(metrics.get(k)) not in (float,int) or not math.isfinite(metrics[k]) or metrics[k]<0 for k in ('audio_seconds','decode_seconds','inference_seconds','total_seconds')) or not 0<metrics['audio_seconds']<=300:raise AsrError('ASR_RESPONSE_INVALID','response_validation')
+            return value
+        except AsrError:raise
+        except httpx.TimeoutException:
+            raise AsrError('ASR_REQUEST_TIMEOUT','transport_unknown') from None
+        except httpx.HTTPError:
+            raise AsrError('ASR_TRANSPORT_UNKNOWN','transport_unknown') from None
+        except (ValueError,TypeError,KeyError,OverflowError):
+            raise AsrError('ASR_RESPONSE_INVALID','response_validation') from None

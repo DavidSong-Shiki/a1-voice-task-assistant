@@ -1,0 +1,42 @@
+"""Personal pilot only. Fixed loopback listener; no demo, ASR worker or shell gate."""
+import argparse,json,os,sys
+from pathlib import Path
+ROOT=Path(__file__).resolve().parent
+sys.path[:0]=[str(ROOT),str(ROOT/'src')]
+from tools.state_cli import validate_state,validate_db,safe_path
+from tools.database_gate import database_owner
+from app.personal_policy import active
+
+def main():
+    p=argparse.ArgumentParser();p.add_argument('--state-dir',required=True);p.add_argument('--private-config',required=True);p.add_argument('--port',type=int,default=8331);p.add_argument('--automation-config');a=p.parse_args()
+    owner=None
+    try:
+        if not 1024<=a.port<=65535 or os.geteuid()==0:raise ValueError()
+        state,manifest=validate_state(a.state_dir);config=safe_path(a.private_config)
+        cfg,policy=active(state,config)
+        if config.is_relative_to(state) or safe_path(cfg['app_secret_file']).is_relative_to(state):raise ValueError()
+        if policy['instance_id']!=manifest['instance_id'] or not (state/'config/personal-state.json').is_file():raise ValueError()
+        for name in ('initial-credentials.json','demo-quick-login.json','dws-bridge.json','asr-settings.json','batch-settings.json'):
+            if (state/'config'/name).exists():raise ValueError()
+        if (state/'config/authorization-commit').exists():raise ValueError()
+        candidate=database_owner(state);candidate.__enter__();owner=candidate
+        from app.personal_backup import validate_personal_state
+        validate_personal_state(state,private_config=config)
+        for key in list(os.environ):
+            if key.startswith(('A1_','TRIAL_','DWS_','DEEPSEEK_','PILOT_')) or key.upper() in ('HTTP_PROXY','HTTPS_PROXY','ALL_PROXY','NO_PROXY','PYTHONPATH','PYTHONHOME'):os.environ.pop(key,None)
+        os.environ.update(A1_RUNTIME_MODE='personal_pilot',PILOT_PRIVATE_CONFIG=str(config),TRIAL_STATE_DIR=str(state),TRIAL_DATABASE_PATH=str(state/'data/trial.sqlite3'),TRIAL_INSTANCE_ID=manifest['instance_id'],TRIAL_ALLOWED_ORIGINS=cfg['public_origin'],TRIAL_SECURE_COOKIES='true')
+        from app.demo_mvp import build_app
+        import app,uvicorn
+        if Path(app.__file__).resolve()!=ROOT/'src/app/__init__.py':raise ValueError()
+        transcriber=analyzer=None
+        if a.automation_config:
+            from app.automation_profile import load
+            transcriber,analyzer=load(a.automation_config,state)
+        application=build_app(instance_id=manifest['instance_id'],recording_transcriber=transcriber,recording_analyzer=analyzer)
+        print(json.dumps({'state':'personal_pilot_ready','listener':'127.0.0.1','simulation':True,'asr_configured':transcriber is not None,'model_mode':('live_deepseek_transcript' if getattr(analyzer,'evidence_kind',None)=='live_model_transcript' else 'approved_synthetic_replay') if analyzer is not None else 'disabled','live_model_requests_enabled':analyzer.status()['live_model_requests_enabled'] if getattr(analyzer,'evidence_kind',None)=='live_model_transcript' else False}),flush=True)
+        uvicorn.run(application,host='127.0.0.1',port=a.port,log_level='warning',access_log=False,proxy_headers=False)
+    except Exception:print('{"state":"blocked","code":"PERSONAL_START_REJECTED","secrets_printed":false}',flush=True);return 2
+    finally:
+        if owner is not None:owner.__exit__(None,None,None)
+    return 0
+if __name__=='__main__':raise SystemExit(main())
