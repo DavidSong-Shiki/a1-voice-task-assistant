@@ -307,3 +307,4 @@ def test_missing_or_corrupted_audio_fails_closed_in_private_fixture(users, damag
     assert response.status_code == 409
     assert response.json()['error']['code'] == 'AUDIO_FILE_UNAVAILABLE'
     assert response.headers.get('content-type', '').startswith('application/json')
+

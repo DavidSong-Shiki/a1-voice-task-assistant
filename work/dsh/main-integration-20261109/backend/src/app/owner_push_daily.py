@@ -25,8 +25,8 @@ def all_notices(db):return db.scalars(select(Record).where(Record.organization_i
 def reject(code):raise push().Rejected(code)
 
 def decode_policy(p,raw,cfg,ctl,scope):
- keys={'version','mode','enabled','worker_enabled','authorization_id','owner_scope_sha256','authorization_generation','authorization_configuration_sha256','agent_id','agent_binding_ref','authorization_ref','authorized_after','expires_at','allowed_events','daily_total_limit','daily_role_limits','min_interval_seconds','max_event_age_seconds'}
- if set(p)!=keys or type(p['version']) is not int or p['version']!=3 or p['mode']!='owner_daily':raise ValueError()
+ keys={'version','mode','enabled','worker_enabled','authorization_id','owner_scope_sha256','authorization_generation','authorization_configuration_sha256','agent_id','agent_binding_ref','authorization_ref','authorized_after','expires_at','allowed_events','daily_total_limit','daily_role_limits','min_interval_seconds','max_event_age_seconds','accepted_receiver_delivery'}
+ if not keys-{'accepted_receiver_delivery'}<=set(p) or set(p)-keys or type(p['version']) is not int or p['version']!=3 or p['mode']!='owner_daily':raise ValueError()
  if any(type(p[k]) is not bool for k in ('enabled','worker_enabled')):raise ValueError()
  if type(p['authorization_id']) is not str or str(UUID(p['authorization_id']))!=p['authorization_id']:raise ValueError()
  if p['owner_scope_sha256']!=scope or p['authorization_generation']!=ctl['generation'] or p['authorization_configuration_sha256']!=ctl['configuration_sha256']:raise ValueError()
@@ -42,7 +42,7 @@ def decode_policy(p,raw,cfg,ctl,scope):
  if p['expires_at'] is not None:
   end=datetime.fromisoformat(p['expires_at'])
   if end.tzinfo is None or end<=at() or end<=start:raise ValueError()
- settings={k:v for k,v in p.items() if k not in ('enabled','worker_enabled')}
+ settings={k:v for k,v in p.items() if k not in ('enabled','worker_enabled','accepted_receiver_delivery')}
  return {**p,'grant_id':p['authorization_id'],'per_role_limit':p['daily_role_limits'],'policy_sha256':hashlib.sha256(raw).hexdigest(),'grant_settings_sha256':hashlib.sha256(m.canonical(settings).encode()).hexdigest(),'code':None if p['enabled'] else 'SWITCH_DISABLED'}
 
 def control(db,*,required=False):

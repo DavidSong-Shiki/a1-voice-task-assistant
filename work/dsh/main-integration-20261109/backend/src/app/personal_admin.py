@@ -30,7 +30,9 @@ def _initialize_personal(state,*,private_config):
     from app.models import Base,engine,Session,Record,uid,now
     from sqlalchemy import select,text
     from app import auth
+    from app.task_index import ensure_task_index
     Base.metadata.create_all(engine)
+    ensure_task_index(engine)
     with engine.connect() as conn:conn.exec_driver_sql('PRAGMA user_version=1');conn.commit()
     scope=scope_hash(cfg)
     with Session() as db:

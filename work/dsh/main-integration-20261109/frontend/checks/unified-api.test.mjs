@@ -1,23 +1,128 @@
 import {build} from 'esbuild';
 import assert from 'node:assert/strict';
-const code=await build({entryPoints:['src/unified-api.ts'],bundle:true,write:false,platform:'node',format:'esm'});
-const {allUnifiedTasks,listUnifiedTasks,readUnifiedTask}=await import('data:text/javascript;base64,'+Buffer.from(code.outputFiles[0].text).toString('base64'));
-const sent=Array.from({length:205},(_,i)=>({id:'sent-'+i,version:1,title:'任务 '+i,status:'open',kind:'execution',assignee:{id:'other'},no_due:true}));
-const got={id:'received-1',version:2,title:'收到任务',status:'in_progress',assignee:{id:'self'},progress_percent:12};
+const code=await build({stdin:{contents:"export * from './src/unified-api.ts';\nexport {ApiError} from './src/formal-api.ts';",resolveDir:process.cwd(),sourcefile:'check.ts',loader:'ts'},bundle:true,write:false,platform:'node',format:'esm'});
+const {allUnifiedTasks,filterUnifiedTasks,readUnifiedTask,listUnifiedHistoryPage,mergeUnifiedTasks,listArchivePrompts,archiveEmployeeTask,dismissArchivePrompt,ApiError}=await import('data:text/javascript;base64,'+Buffer.from(code.outputFiles[0].text).toString('base64'));
+
+const sent={id:'sent-1',version:1,title:'发出任务',status:'open',kind:'execution',assignee:{id:'other'},sent_by_me:true,no_due:true};
+const received={id:'received-1',version:2,title:'收到任务',status:'in_progress',assignee:{id:'self'},progress_percent:12};
 const report={id:'report-1',version:1,title:'汇报',due_at:'2020-01-01T00:00:00Z',status:'open',request_kind:'report',assignee:{id:'self'}};
-let pages=[];
-const api={employeeId:'self',leaderId:'leader-self',api:async path=>{
- if(path.endsWith('/revision'))return {revision:'stable'};
- if(path.startsWith('/api/v1/leader/tasks?')){const p=Number(new URL('http://local'+path).searchParams.get('page'));pages.push(p);return {items:sent.slice((p-1)*100,p*100),total:205,page:p,page_size:100};}
- if(path==='/api/v1/employee/tasks')return {items:[got],complete:true,total:1};
- if(path==='/api/v1/employee/requests')return {items:[report],complete:true,total:1};
- throw Error(path);
-}};
-assert.equal((await allUnifiedTasks(api)).length,207);assert.deepEqual(pages,[1,2,3]);
-const received=await listUnifiedTasks(api,new URLSearchParams({relationship:'received',page_size:'20'}));
-assert.equal(received.total,2);assert.deepEqual(received.items.find(v=>v.id==='report-1').attention,['overdue']);assert.equal(received.items.find(v=>v.id==='report-1').status,'pending_reply');
-assert.equal((await listUnifiedTasks(api,new URLSearchParams({relationship:'sent',page:'11',page_size:'20'}))).items.length,5);
-let count=0;const changed={...api,api:async path=>path.endsWith('/revision')?{revision:String(count++)}:api.api(path)};
-await assert.rejects(()=>allUnifiedTasks(changed),/变化/);
-const wrong={...api,employeeId:'other'};await assert.rejects(()=>allUnifiedTasks(wrong),/无法核对/);
-console.log('Complete pagination, relationship filters, request mapping, revision fence and actor binding passed');
+const snapshot={contract_version:'workbench.snapshot.v1',complete:true,revision:'stable',outgoing:[sent],tasks:[received],requests:[report],totals:{outgoing:1,tasks:1,requests:1}};
+
+function mock(paths,handler){
+  const api={employeeId:'self',leaderId:'leader-self',api:async (path)=>{paths.push(path);return handler(path);}};
+  return api;
+}
+{
+  const paths=[];const api=mock(paths,async path=>{if(path==='/api/v1/leader/workbench-snapshot')return snapshot;throw Error(path);});
+  const all=await allUnifiedTasks(api);
+  assert.deepEqual(all.map(t=>t.id).sort(),['received-1','report-1','sent-1']);
+  assert.equal(all.find(t=>t.id==='sent-1').relationship,'sent');
+  assert.equal(all.find(t=>t.id==='report-1').status,'pending_reply');
+  assert.equal(filterUnifiedTasks(all,new URLSearchParams({relationship:'received'})).total,2);
+  assert.equal(filterUnifiedTasks(all,new URLSearchParams({relationship:'sent'})).total,1);
+  for(const bad of [{...snapshot,complete:false},{...snapshot,totals:{...snapshot.totals,tasks:2}},{...snapshot,revision:1}]){
+    await assert.rejects(()=>allUnifiedTasks(mock([],async()=>bad)),/无法核对|不完整/);
+  }
+}
+{
+  const paths=[];const api=mock(paths,async path=>{assert.equal(path,'/api/v1/leader/tasks/sent-1');return sent;});
+  const value=await readUnifiedTask(api,'sent-1',undefined,{relationship:'sent',sent_by_me:true});
+  assert.equal(value.id,'sent-1');assert.equal(paths.length,1);assert.equal(value.relationship,'sent');
+}
+{
+  const paths=[];const api=mock(paths,async path=>{assert.equal(path,'/api/v1/employee/tasks/received-1');return received;});
+  const value=await readUnifiedTask(api,'received-1',undefined,{relationship:'received',kind:'execution'});
+  assert.equal(value.id,'received-1');assert.equal(paths.length,1);assert.equal(value.relationship,'received');
+}
+{
+  const paths=[];const api=mock(paths,async path=>{assert.equal(path,'/api/v1/employee/requests/report-1');return report;});
+  const value=await readUnifiedTask(api,'report-1',undefined,{relationship:'received',kind:'report'});
+  assert.equal(value.id,'report-1');assert.equal(paths.length,1);
+}
+{
+  const paths=[];const api=mock(paths,async path=>{
+    if(path==='/api/v1/leader/tasks/unknown-1')return {...sent,id:'unknown-1'};
+    throw new ApiError(404,'NOT_FOUND','not found');
+  });
+  const value=await readUnifiedTask(api,'unknown-1');
+  assert.equal(value.id,'unknown-1');
+  assert.deepEqual(paths,['/api/v1/employee/tasks/unknown-1','/api/v1/employee/requests/unknown-1','/api/v1/leader/tasks/unknown-1']);
+}
+{
+  const paths=[];const api=mock(paths,async()=>{throw new ApiError(401,'UNAUTHORIZED','unauthorized');});
+  await assert.rejects(()=>readUnifiedTask(api,'received-1',undefined,{relationship:'received',kind:'execution'}),error=>error instanceof ApiError&&error.status===401);
+  assert.deepEqual(paths,['/api/v1/employee/tasks/received-1']);
+}
+{
+  const paths=[];const api=mock(paths,async()=>{throw new ApiError(404,'NOT_FOUND','not found');});
+  await assert.rejects(()=>readUnifiedTask(api,'missing'),/任务记录无法读取/);
+  assert.equal(paths.length,3);
+}
+{
+  const paths=[];
+  const oldSent={...sent,id:'sent-old',status:'completed',completed_at:'2026-10-01T08:00:00Z'};
+  const oldReceived={...received,id:'received-old',status:'completed',completed_at:'2026-10-03T08:00:00Z'};
+  const oldRequest={...report,id:'request-old',status:'completed',completed_at:'2026-10-02T08:00:00Z'};
+  const api=mock(paths,async path=>{
+    if(path.startsWith('/api/v1/leader/tasks?'))return {items:[oldSent],total:25,page:1,page_size:20};
+    if(path.startsWith('/api/v1/employee/tasks?'))return {items:[oldReceived],has_more:true,next_created:'2026-10-03T08:00:00Z',next_id:'received-old'};
+    if(path.startsWith('/api/v1/employee/requests?'))return {items:[oldRequest],has_more:false};
+    throw Error(path);
+  });
+  const first=await listUnifiedHistoryPage(api,{leaderPage:1},undefined,20,{q:'合同',status:'completed'});
+  assert.deepEqual(first.items.map(t=>t.id),['received-old','request-old','sent-old']);
+  assert.equal(first.hasMore,true);
+  assert.deepEqual(first.cursor,{leaderPage:2,tasks:{created:'2026-10-03T08:00:00Z',id:'received-old'},requests:null});
+  assert.ok(paths[0].includes('page=1'));
+  assert.ok(paths[0].includes('&q='+encodeURIComponent('合同'))&&paths[0].includes('&status=completed'));
+  assert.ok(paths[1].includes('limit=20')&&paths[1].includes('&q='+encodeURIComponent('合同'))&&paths[1].includes('&status=completed'));
+  assert.ok(!paths[1].includes('after_created'));
+  const merged=mergeUnifiedTasks([{...oldSent,id:'dup',title:'旧标题'}],[{...oldSent,id:'dup',title:'新标题'}]);
+  assert.equal(merged.length,1);assert.equal(merged[0].title,'新标题');
+  const secondPaths=[];
+  const full={...oldSent,id:'sent-mid',completed_at:'2026-10-04T08:00:00Z'};
+  const secondApi=mock(secondPaths,async path=>{
+    if(path.startsWith('/api/v1/leader/tasks?'))return {items:[full],total:25,page:2,page_size:20};
+    if(path.startsWith('/api/v1/employee/tasks?')){assert.ok(path.includes('after_created=2026-10-03T08%3A00%3A00Z')&&path.includes('after_id=received-old'));return {items:[],has_more:false};}
+    if(path.startsWith('/api/v1/employee/requests?'))return {items:[],has_more:false};
+    throw Error(path);
+  });
+  const next=await listUnifiedHistoryPage(secondApi,{leaderPage:2,tasks:{created:'2026-10-03T08:00:00Z',id:'received-old'},requests:null},undefined,20,{q:'合同',status:'completed'});
+  assert.deepEqual(next.items.map(t=>t.id),['sent-mid']);assert.equal(next.hasMore,false);assert.equal(next.cursor.leaderPage,null);
+  const ignored=[];
+  const ignoredApi=mock(ignored,async path=>{
+    if(path.startsWith('/api/v1/leader/tasks?'))return {items:[],total:0,page:1,page_size:20};
+    if(path.startsWith('/api/v1/employee/'))return {items:[],has_more:false};
+    throw Error(path);
+  });
+  await listUnifiedHistoryPage(ignoredApi,{leaderPage:1},undefined,20,{status:'pending_reply'});
+  assert.ok(!ignored[0].includes('status='));
+}
+{
+  const promptId='b3000001-1111-4111-8111-111111111111';const promptItem={id:promptId,title:'核对东区设备清单',version:3,issuer:'林晨',issuer_id:'leader-1',accepted_at:'2026-11-12T15:00:00+08:00',completed_at:'2026-11-12T15:00:00+08:00',private_field:'must not pass'};
+  const paths=[];const api={employeeId:'self',leaderId:'leader-self',api:async (path)=>{paths.push(path);return {contract_version:'employee.v1',items:[promptItem],total:1,has_more:false};}};
+  const page=await listArchivePrompts(api,undefined,80);
+  assert.deepEqual(paths,['/api/v1/employee/archive-prompts?limit=50']);
+  assert.deepEqual(Object.keys(page.items[0]).sort(),['accepted_at','completed_at','id','issuer','issuer_id','title','version']);
+  assert.equal(page.items[0].id,promptId);assert.equal(page.total,1);assert.equal(page.has_more,false);
+  for(const bad of [{...{contract_version:'employee.v1',items:[promptItem],total:1},contract_version:'leader.v2'},{contract_version:'employee.v1',items:[promptItem,promptItem],total:2},{contract_version:'employee.v1',items:[promptItem],total:0},{contract_version:'employee.v1',items:[{...promptItem,version:0}],total:1}]){
+    await assert.rejects(()=>listArchivePrompts({employeeId:'self',leaderId:'leader-self',api:async()=>bad},undefined,10),/待归档任务无法核对/);
+  }
+}
+{
+  const id='b3000001-1111-4111-8111-111111111111';let seen;
+  const api={employeeId:'self',leaderId:'leader-self',api:async (path,body)=>{seen={path,body};return {contract_version:'employee.v1',archived:true,item:{id,version:4,archived:true}};}};
+  const item=await archiveEmployeeTask(api,id,3,'archive-key');
+  assert.equal(seen.path,'/api/v1/employee/tasks/'+id+'/archive');assert.deepEqual(seen.body,{version:3,idempotency_key:'archive-key'});
+  assert.equal(item.id,id);assert.equal(item.archived,true);
+  await assert.rejects(()=>archiveEmployeeTask({employeeId:'self',leaderId:'leader-self',api:async()=>({contract_version:'employee.v1',archived:false,item:{id,version:4,archived:false}})},id,3,'archive-key'),/归档结果无法核对/);
+  await assert.rejects(()=>archiveEmployeeTask({employeeId:'self',leaderId:'leader-self',api:async()=>({contract_version:'employee.v1',archived:true,item:{id:'other',version:4,archived:true}})},id,3,'archive-key'),/归档结果无法核对/);
+}
+{
+  const id='b3000001-1111-4111-8111-111111111111';let seen;
+  const api={employeeId:'self',leaderId:'leader-self',api:async (path,body)=>{seen={path,body};return {contract_version:'employee.v1',dismissed:true,item:{id,version:4,archived:false}};}};
+  await dismissArchivePrompt(api,id,3,'dismiss-key');
+  assert.equal(seen.path,'/api/v1/employee/tasks/'+id+'/archive-prompt/dismiss');assert.deepEqual(seen.body,{version:3,idempotency_key:'dismiss-key'});
+  await assert.rejects(()=>dismissArchivePrompt({employeeId:'self',leaderId:'leader-self',api:async()=>({contract_version:'employee.v1',dismissed:false,item:{id}})},id,3,'dismiss-key'),/暂不提醒的结果无法核对/);
+}
+console.log('unified snapshot contract, relationship filters, detail hint order, history paging/dedupe/sort, 404 fallback and 401 propagation passed');

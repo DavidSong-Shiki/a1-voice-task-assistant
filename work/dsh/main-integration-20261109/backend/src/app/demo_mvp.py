@@ -304,10 +304,172 @@ def _cas(db,row,version,value):
 def _receipt(db,*,kind,creator,author,content,task_id=None,request_id=None,result=None,event_id=None,reply_metadata=None):
     return _new(db,'mvp_receipt',{'type':kind,'created_by':creator,'actor':author,'content':content,'result':result,'task_id':task_id,'request_id':request_id,**(reply_metadata or {})},event_id)
 
-def _notice(db,receipt,recipient,message,event_id):
-    return _new(db,'mvp_notice',{'receipt_id':receipt.id,'recipient_id':recipient,'state':'simulated_sent','message':message,'delivery_verification':'local_simulation_only'},event_id)
+def _notice(db,receipt,recipient,message,event_id,*,title=None):
+    data={'receipt_id':receipt.id,'recipient_id':recipient,'state':'simulated_sent','message':message,'delivery_verification':'local_simulation_only'}
+    if title is not None:data['title']=title
+    return _new(db,'mvp_notice',data,event_id)
 
 def _audit(db,event,user,resource_id,details=None):_new(db,'audit',{'event':event,'actor':actor(user),'resource_id':resource_id,**({'details':details} if details is not None else {})})
+
+SCOPES=('all','active','history')
+ARCHIVED_STATUSES=('completed','cancelled')
+
+def scope_archived(scope):
+    if scope not in SCOPES:fail('INVALID_TASK_FILTER')
+    return {'all':None,'active':False,'history':True}[scope]
+
+def _archive_marks(value):
+    """Per-user archive marks; None means the legacy shared label is authoritative."""
+    marks=value.get('archived_for')
+    return marks if isinstance(marks,dict) else None
+
+def _legacy_mark(value):
+    at=value.get('archived_at')
+    if not at:return None
+    return {'at':at,'by':value.get('archived_by'),'legacy':True}
+
+def archive_mark(value,user):
+    """The current user's archive mark, or None when this person has not archived.
+
+    A legacy shared archived_at is readable as archived for both parties while no
+    per-user archive_for object exists.  Once archived_for exists (even empty) it
+    is authoritative, so restoring one person never unarchives the other.
+    """
+    uid=(user or {}).get('id')
+    marks=_archive_marks(value)
+    if marks is not None:
+        mark=marks.get(uid)
+        return mark if isinstance(mark,dict) else None
+    return _legacy_mark(value)
+
+def archive_state(value,user):
+    """Response fields for the acting user's archive state."""
+    mark=archive_mark(value,user)
+    return {'archived':mark is not None,
+            'archived_at':mark.get('at') if mark else None,
+            'archived_by':mark.get('by') if mark else None}
+
+def archive_org_mark(value):
+    """Org-level archive state: legacy label or any person's mark."""
+    marks=_archive_marks(value)
+    if marks:
+        latest=max((mark for mark in marks.values() if isinstance(mark,dict)),
+                   key=lambda mark:mark.get('at') or '',default=None)
+        if latest:return latest
+    return _legacy_mark(value)
+
+def archive_parties(value):
+    """Creator and assignee ids, in stable order and without duplicates."""
+    result=[]
+    for actor_value in (value.get('created_by') or {},value.get('assignee') or {}):
+        uid=actor_value.get('id')
+        if uid and uid not in result:result.append(uid)
+    return result
+
+def reject_archived(value,user=None):
+    """Block writes only for a person who archived the task for themselves.
+
+    user=None keeps the legacy shared check for old call sites.  A per-person
+    archive is a personal view filter: the other party may keep working.
+    """
+    blocked=bool(value.get('archived_at') or value.get('archived_for')) if user is None else archive_mark(value,user) is not None
+    if blocked:fail('TASK_ARCHIVED',409)
+
+def terminal_task(value,status,at):
+    """Set a terminal task status and its matching timestamp in one place."""
+    if status not in ('completed','cancelled'):raise ValueError('TERMINAL_STATUS_REQUIRED')
+    value['status']=status;value[status+'_at']=at
+    return value
+
+def any_task_row(db,identifier,user,*,creator_only=False):
+    """Load a task or task_request row through the caller's existing scope check."""
+    row=db.get(Record,identifier)
+    if not row or row.organization_id!=ORG or row.kind not in ('task','task_request'):fail('NOT_FOUND',404)
+    return _get(db,identifier,row.kind,user,creator_only=creator_only)
+
+def archive_mutate(db,row,user,body,archived,*,org=False):
+    """Apply or clear archive marks with CAS; True only when data changed.
+
+    Individual archives write value['archived_for'][user.id] and keep a legacy
+    archived_at/archived_by label on the first archive for old readers.  An
+    explicit archived_for object is authoritative (even when empty), so a
+    restore only affects the acting person and never the other party.  Org
+    operations (admin, auto-archive) mark both parties and keep the shared label.
+    Repeating the requested state is an idempotent no-op: no version bump and no
+    second audit entry.  Archived tasks stay readable and are never deleted.
+    """
+    value=unpack(row)
+    marks=_archive_marks(value)
+    timestamp=now();actor_value=actor(user);uid=user['id']
+    if org:
+        parties=archive_parties(value)
+        if archived:
+            if value.get('status') not in ARCHIVED_STATUSES:fail('TASK_NOT_ARCHIVABLE',409)
+            pending=[party for party in parties if archive_mark(value,{'id':party}) is None]
+            legacy=_legacy_mark(value)
+            if not pending and (marks is not None or legacy is not None):
+                return False
+            if not parties and not legacy:
+                pending=[]
+            if not pending and not legacy:
+                # A task without visible parties still gets one shared label.
+                pass
+            else:
+                new_marks=dict(marks or {})
+                for party in pending:
+                    new_marks[party]={'at':timestamp,'by':actor_value}
+                value['archived_for']=new_marks
+            if not value.get('archived_at'):
+                value['archived_at']=timestamp;value['archived_by']=actor_value
+        else:
+            if marks is None and not value.get('archived_at'):return False
+            value['archived_for']={}
+            value.pop('archived_at',None);value.pop('archived_by',None)
+            value['restored_at']=timestamp;value['restored_by']=actor_value
+        _cas(db,row,body.version,value)
+        return True
+    if archived:
+        if archive_mark(value,user) is not None:return False
+        if value.get('status') not in ARCHIVED_STATUSES:fail('TASK_NOT_ARCHIVABLE',409)
+        new_marks=dict(marks or {})
+        new_marks[uid]={'at':timestamp,'by':actor_value}
+        value['archived_for']=new_marks
+        if not value.get('archived_at'):
+            value['archived_at']=timestamp;value['archived_by']=actor_value
+    else:
+        mark=archive_mark(value,user)
+        if mark is None:return False
+        if marks is None:
+            # Migrate the shared legacy label to the other party so restoring
+            # this person does not silently unarchive the other party.
+            new_marks={}
+            for party in archive_parties(value):
+                if party!=uid:new_marks[party]={'at':mark.get('at'),'by':mark.get('by'),'legacy':True}
+        else:
+            new_marks=dict(marks)
+        new_marks.pop(uid,None)
+        value['archived_for']=new_marks
+        value.pop('archived_at',None);value.pop('archived_by',None)
+        value['restored_at']=timestamp;value['restored_by']=actor_value
+    _cas(db,row,body.version,value)
+    return True
+
+def archive_apply(db,user,identifier,body,*,archived,creator_only=False,route_prefix='employee',require=None,org=False):
+    """Shared permission + idempotency + audit path for archive/restore routes.
+
+    Returns (replay, context).  replay is the stored response for a repeated
+    idempotency key; otherwise context is (key, signature, row).  require is
+    the caller's extra Python scope check (employee owned()); a row outside it
+    is hidden as NOT_FOUND, matching the list endpoints.
+    """
+    row=any_task_row(db,identifier,user,creator_only=creator_only)
+    if require is not None and not require(unpack(row)):fail('NOT_FOUND',404)
+    route=route_prefix+('-archive:' if archived else '-restore:')+identifier
+    key,signature,replay=_request(db,user,route,body)
+    if replay is not None:return replay,None
+    changed=archive_mutate(db,row,user,body,archived,org=org)
+    if changed:_audit(db,'task_archived' if archived else 'task_restored',user,identifier,{'status':unpack(row).get('status')})
+    return None,(key,signature,row)
 
 def confirm_business(identifier,body,user,db,*,confirmation_method='human',batch_id=None,commit=True):
     if settings.mode=='personal_pilot' and any(a.notify for a in body.actions):fail('FEATURE_DISABLED',403)
@@ -480,13 +642,15 @@ async def workflow_lifespan(application):
     from app.attention_notifications import initialize_for_current_owner
     initialize_for_current_owner()
     from app.task_attachments import sweep
+    from app.archive_scheduler import loop as archive_loop
     task=asyncio.create_task(recover(application))
     text=asyncio.create_task(recover_text(application))
     attachments=asyncio.create_task(sweep())
+    archive=asyncio.create_task(archive_loop())
     try:yield
     finally:
-        for worker in (task,text,attachments):worker.cancel()
-        await asyncio.gather(task,text,attachments,return_exceptions=True)
+        for worker in (task,text,attachments,archive):worker.cancel()
+        await asyncio.gather(task,text,attachments,archive,return_exceptions=True)
 
 def build_app(*,instance_id:str,personal_code_resolver=None,recording_transcriber=None,recording_analyzer=None,employee_profile_provider=None):
     if not isinstance(instance_id,str) or not instance_id:raise ValueError('INSTANCE_REQUIRED')
@@ -696,7 +860,7 @@ def build_app(*,instance_id:str,personal_code_resolver=None,recording_transcribe
         row=_get(db,identifier,'task',user);_employee_task(row,user)
         key,signature,replay=_request(db,user,'progress:'+identifier,body)
         if replay is not None:return replay
-        value=unpack(row)
+        value=unpack(row);reject_archived(value,user)
         if db.info.get('employee_ack_required'):
             _validate_employee_progress(body)
             from app.employee_api import receipt
@@ -727,14 +891,31 @@ def build_app(*,instance_id:str,personal_code_resolver=None,recording_transcribe
         _leader(user);row=_get(db,identifier,'task',user,creator_only=True)
         key,signature,replay=_request(db,user,'review:'+identifier,body)
         if replay is not None:return replay
-        value=unpack(row);nonblank(body.reason)
+        value=unpack(row);reject_archived(value,user);nonblank(body.reason)
         if value['status']!='awaiting_acceptance':fail('TASK_NOT_AWAITING_ACCEPTANCE',409)
-        entry={**body.model_dump(exclude={'version','idempotency_key','attachment_ids'}),'author':actor(user),'updated_at':now()}
+        timestamp=now()
+        entry={**body.model_dump(exclude={'version','idempotency_key','attachment_ids'}),'author':actor(user),'updated_at':timestamp}
         if body.attachment_ids:entry['attachment_ids']=body.attachment_ids
-        value['reviews'].append(entry);value['status']='completed' if body.decision=='accept' else 'returned'
+        value['reviews'].append(entry)
+        if body.decision=='accept':terminal_task(value,'completed',timestamp)
+        else:value['status']='returned';value['returned_at']=timestamp
         _cas(db,row,body.version,value)
         rec=_receipt(db,kind='review',creator=actor(user),author=actor(user),content=body.reason,task_id=identifier,result={'decision':body.decision},event_id=uid())
-        _notice(db,rec,value['assignee']['id'],'领导验收：'+value['title'],rec.id)
+        leader=str((entry.get('author') or {}).get('name') or '领导')
+        if body.decision=='accept':
+            notice_title='任务已验收完成'
+            notice_message=leader+'已确认「'+value['title']+'」完成，任务已正式结束。可在 A1 中归档。'
+        else:
+            notice_title='任务已退回补充'
+            notice_message=leader+'已退回「'+value['title']+'」，请补充后重新提交。退回说明：'+body.reason
+        # Owner and approved delegate pairs already receive the transactional
+        # task_events inbox notice; keep exactly one in-app notice per receiver.
+        duplicate_inbox=False
+        if settings.mode=='personal_pilot':
+            from app.task_events import context,route
+            task_cfg,_,_,task_owner=context()
+            duplicate_inbox=route(db,task_cfg,task_owner,value,'employee')[0] is not None
+        if not duplicate_inbox:_notice(db,rec,value['assignee']['id'],notice_message,rec.id,title=notice_title)
         from app.task_events import queue
         queue(db,row,'accepted' if body.decision=='accept' else 'returned',user,attachment_ids=body.attachment_ids)
         _audit(db,'task_review',user,identifier)
@@ -744,7 +925,7 @@ def build_app(*,instance_id:str,personal_code_resolver=None,recording_transcribe
         row=_get(db,identifier,'task_request',user);_employee_task(row,user)
         key,signature,replay=_request(db,user,'reply:'+identifier,body)
         if replay is not None:return replay
-        value=unpack(row);nonblank(body.content)
+        value=unpack(row);reject_archived(value,user);nonblank(body.content)
         schema=value.get('result_schema','legacy.free_text')
         if value.get('request_kind')=='confirmation' and schema=='confirmation.v1':
             if body.confirmation_outcome is None:fail('CONFIRMATION_OUTCOME_REQUIRED')
@@ -754,8 +935,9 @@ def build_app(*,instance_id:str,personal_code_resolver=None,recording_transcribe
             if body.confirmation_outcome is not None:fail('CONFIRMATION_OUTCOME_NOT_ALLOWED')
             nonblank(body.result);result=body.result;outcome=None
         if value['status']!='open':fail('REQUEST_COMPLETED',409)
-        entry={**body.model_dump(exclude={'version','idempotency_key'}),'result':result,'result_schema':schema,'confirmation_outcome':outcome,'outcome_recorded':outcome is not None,'author':actor(user),'submitted_at':now()}
-        value.update(status='completed',reply=entry)
+        submitted_at=now()
+        entry={**body.model_dump(exclude={'version','idempotency_key'}),'result':result,'result_schema':schema,'confirmation_outcome':outcome,'outcome_recorded':outcome is not None,'author':actor(user),'submitted_at':submitted_at}
+        value['reply']=entry;terminal_task(value,'completed',submitted_at)
         _cas(db,row,body.version,value)
         if value['linked_task_id']:
             target=db.get(Record,value['linked_task_id'])

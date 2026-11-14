@@ -85,7 +85,7 @@ def register(app,employee_auth):
   employee_guard=db.info['employee_commit_guard']
   before=[visible_revision(db,user,'leader'),visible_revision(db,employee,'employee')]
   outgoing=scoped_items(db,user)
-  incoming=[view(row) for row in tasks(db,employee)]
+  incoming=[view(row,employee) for row in tasks(db,employee)]
   requests=[m._view(row) for row in db.scalars(select(Record).where(Record.organization_id==m.ORG,Record.kind=='task_request').order_by(Record.created_at.desc())) if owned(unpack(row),employee)]
   if len(requests)>LIMIT:m.fail('EMPLOYEE_TASK_SET_TOO_LARGE',503)
   after=[visible_revision(db,user,'leader'),visible_revision(db,employee,'employee')]

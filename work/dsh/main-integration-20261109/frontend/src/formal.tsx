@@ -1,14 +1,15 @@
 import {EmployeeOverview} from './EmployeeOverview';
-import {filterUnifiedTasks,allUnifiedTasks} from './unified-api';
-import {useCallback,useEffect,useLayoutEffect,useMemo,useRef,useState,type FormEvent,type MouseEvent,type ReactNode} from 'react';
+import {filterUnifiedTasks,allUnifiedTasks,listArchivePrompts,listUnifiedScope,listUnifiedHistoryPage,mergeUnifiedTasks,type ArchivePrompt,type HistoryCursor} from './unified-api';
+import {ArchivePromptSheet} from './archive-prompt';
+import {Suspense,lazy,useCallback,useEffect,useLayoutEffect,useMemo,useRef,useState,type FormEvent,type MouseEvent,type ReactNode} from 'react';
+import {Button} from 'antd-mobile';
 import {createRoot} from 'react-dom/client';
-import {Activity,Archive,ArrowLeft,ArrowRight,ArrowUpRight,AudioLines,Bell,ChevronDown,ChevronLeft,ChevronRight,FileText,History,Info,ListTodo,LogOut,Menu,MessageSquare,Moon,Plus,RefreshCw,Search,Settings2,ShieldCheck,SlidersHorizontal,Sun,TriangleAlert,Users,X} from 'lucide-react';
+import {Activity,Archive,ArrowLeft,ArrowRight,ArrowUpRight,AudioLines,Bell,ChevronDown,ChevronLeft,ChevronRight,Download,FileText,History,Info,ListTodo,LogOut,Menu,MessageSquare,Moon,Plus,RefreshCw,Search,Settings2,ShieldCheck,SlidersHorizontal,Sun,TriangleAlert,Users,X} from 'lucide-react';
 import {createPersonalLoginFlow,loginAvailability,loadSDK,preloadLoginSDK,readBootstrap} from './baseline/personal-auth.js';
 import {parseTaskLink} from './baseline/task-link.js';
-import {scopedDirectory,FormalApi,leader,idPath,type Config,type Session} from './formal-api';
+import {ApiError,scopedDirectory,FormalApi,leader,idPath,type Config,type Session} from './formal-api';
 import {Empty,Pager,Read,TaskRows,attentionLabels,errorMessage,fmt,kinds,useLoad,useMutation,useRevision,type Event,type List,type Page,type Target,type Task} from './formal-data';
-import {TaskDetail,PersonSelection,Messages,Directory,Notifications,RecordingList,RecordingDetail,InputDetail,DraftList,saveAudio,type AudioDraft} from './formal-features';
-import {TextDispatchCompose} from './text-dispatch/TextDispatchCompose';
+import type {AudioDraft} from './formal-features';
 import {TextDispatchClient} from './text-dispatch/client';
 import {HoldRecorder} from './Recorder';
 import {AudioDraftDelete} from './AudioDraftDelete';
@@ -30,6 +31,20 @@ import './motion.css';
 import './formal.css';
 import './unified-completion.css';
 import {UnifiedProfile} from './unified-profile';
+
+const TaskDetail=lazy(()=>import('./formal-features').then(m=>({default:m.TaskDetail})));
+const PersonSelection=lazy(()=>import('./formal-features').then(m=>({default:m.PersonSelection})));
+const Messages=lazy(()=>import('./formal-features').then(m=>({default:m.Messages})));
+const Directory=lazy(()=>import('./formal-features').then(m=>({default:m.Directory})));
+const Notifications=lazy(()=>import('./formal-features').then(m=>({default:m.Notifications})));
+const RecordingList=lazy(()=>import('./formal-features').then(m=>({default:m.RecordingList})));
+const RecordingDetail=lazy(()=>import('./formal-features').then(m=>({default:m.RecordingDetail})));
+const InputDetail=lazy(()=>import('./formal-features').then(m=>({default:m.InputDetail})));
+const DraftList=lazy(()=>import('./formal-features').then(m=>({default:m.DraftList})));
+const TextDispatchCompose=lazy(()=>import('./text-dispatch/TextDispatchCompose').then(m=>({default:m.TextDispatchCompose})));
+
+// A task deep link needs the detail chunk immediately; start it alongside the first auth RTT.
+if(typeof location!=='undefined'&&new URLSearchParams(location.search).get('task_id'))void import('./formal-features');
 
 const boardStatuses:Record<string,string>={open:'待处理',in_progress:'进行中',awaiting_acceptance:'待验收',completed:'已完成',returned:'已退回',deferred:'已延期'};
 const tabs = {
@@ -170,7 +185,7 @@ function Workspace({api,session,config,theme,preference,chooseTheme,logout,logou
   const [compose,setCompose] = useState(false);
   const [query,setQuery] = useState('');
   const [taskStatus,setTaskStatus]=useState('all');
-  const [taskView,setTaskView]=useState({page:1,relationship:'all'});
+  const [taskView,setTaskView]=useState({page:1,relationship:'all',scope:'active' as 'active'|'history'});
   const taskReturn=useRef<{search:string;scroll:number}>();
   const [expanded,setExpanded]=useState(false);
   const [filtersOpen,setFiltersOpen]=useState(false);
@@ -291,6 +306,7 @@ function Workspace({api,session,config,theme,preference,chooseTheme,logout,logou
       draft.blob=new Blob([bytes],{type:draft.blob.type});
       const persist=async()=>{await audioDraft(binding,'write',draft);};
       await persist();
+      const {saveAudio}=await import('./formal-features');
       const id=await saveAudio(api,config,draft,persist);
       if (!api.current) return;
       await audioDraft(binding,'delete');
@@ -335,6 +351,21 @@ function Workspace({api,session,config,theme,preference,chooseTheme,logout,logou
   const employeeId=tab==='people'&&target?.kind==='employee'?target.id:undefined;
   const inlineTarget=target&&!sheetTarget&&!employeeId&&target.kind!=='push'?(['review','supplement'].includes(target.kind)?{kind:'task' as const,id:target.id}:target):null;
   const title=employeeId?'员工任务':inlineTarget?.kind==='task'?'任务详情':inlineTarget?.kind==='input'?'精确下派':tabs[tab][0];
+  const prompts=useLoad('archive-prompts:'+tick,signal=>listArchivePrompts(api,signal,50));
+  const [promptOpen,setPromptOpen]=useState(false);
+  const [promptDismissedKey,setPromptDismissedKey]=useState('');
+  const [promptList,setPromptList]=useState<ArchivePrompt[]>([]);
+  const [promptSingle,setPromptSingle]=useState(false);
+  const promptItems=prompts.value?.items??[];
+  const promptKey=promptItems.map(item=>item.id).join('|');
+  const promptBlocked=Boolean(target||compose||recordHelp||accessHelp||appearanceOpen||audioHelp||retainedOpen||filtersOpen||sheetTarget||employeeId||audio||movingAudio||upload.busy);
+  useEffect(()=>{
+    if(!promptKey||promptBlocked||promptOpen||promptDismissedKey===promptKey)return;
+    if(document.documentElement.classList.contains('formal-recording-lock'))return;
+    setPromptList(promptItems);
+    setPromptSingle(promptItems.length===1);
+    setPromptOpen(true);
+  },[promptKey,promptBlocked,promptOpen,promptDismissedKey,prompts.value]);
   const date=new Date();
   function applyTaskFilters(next:TaskFilters,status:string){
     setFilters(next);setTaskStatus(status);
@@ -381,6 +412,7 @@ function Workspace({api,session,config,theme,preference,chooseTheme,logout,logou
         {!upload.busy&&<button className="audio-action audio-banner-action" onClick={()=>setAudioHelp(true)}>查看待处理录音<ChevronRight size={16} aria-hidden="true"/></button>}</div>}
       {inlineTarget && <Details key={inlineTarget.kind+inlineTarget.id+detailRefresh} target={inlineTarget} {...{api,config,session,tick,refresh,open}} reviewOpen={target?.kind==='review'} supplementOpen={target?.kind==='supplement'} onClose={back} onSettled={doBack}/>}
       <div hidden={!!inlineTarget}>
+        <Suspense fallback={<p className="state-box" role="status">正在加载页面…</p>}>
         {tab==='overview' && <Overview {...{board,refresh,go,chooseStatus,employeesExpanded,setEmployeesExpanded}} onEmployee={(id,status)=>open({kind:'employee',id,employeeStatus:status??'all'})}/>}
         {tab==='tasks' && <Tasks {...{api,tick,refresh,search,open,filters,taskView,setTaskView}} snapshot={board} status={taskStatus} setStatus={chooseStatus} onFilter={editFilters}/>}
         {tab==='attention' && <Attention {...{api,tick,refresh,open,board}}/>}
@@ -397,6 +429,7 @@ function Workspace({api,session,config,theme,preference,chooseTheme,logout,logou
           <button onClick={()=>setRecordHelp(true)}><span className="more-icon"><Info size={20}/></span><span className="more-copy"><strong>录音使用说明</strong><small>录音、取消与保存的操作方式</small></span><ChevronRight size={17}/></button><button onClick={()=>setAppearanceOpen(true)}><span className="more-icon">{theme==='dark'?<Moon size={20}/>:<Sun size={20}/>}</span><span className="more-copy"><strong>外观</strong><small>{themeLabels[preference]}</small></span><ChevronRight size={17}/></button>
           </div>
           <button className="more-logout" onClick={logout}>退出登录</button></div>}
+        </Suspense>
       </div>
     </main></div>
     {canRecord&&inlineTarget?.kind!=='input'&&<HoldRecorder onAudio={handleAudio} onText={()=>{if (canText) setCompose(true);}} textAvailable={canText} recovery={audio?{label:upload.busy?'录音上传中 · 查看进度':'有录音待核对 · 点击处理',onOpen:()=>setAudioHelp(true)}:audioStoreError?{label:'草稿读取失败 · 点击重试',onOpen:()=>setAudioReadAttempt(n=>n+1)}:!audioReady?{label:'正在读取录音草稿…',onOpen:()=>{}}:undefined} paused={Boolean(!audioReady || movingAudio || retainedOpen || compose || sheetTarget || employeeId || recordHelp || accessHelp || appearanceOpen || filtersOpen || audio)} formal/>}
@@ -460,9 +493,10 @@ function Workspace({api,session,config,theme,preference,chooseTheme,logout,logou
     <Popup visible={compose} position="right" bodyClassName="compose-popup" onMaskClick={()=>guardLeave(()=>setCompose(false))} destroyOnClose>
       <div className="modal-shell"><header className="modal-head"><div><small>指令工作流</small><h2>新建指令</h2></div><button className="icon-button" aria-label="关闭文字指令" onClick={()=>guardLeave(()=>setCompose(false))}><X size={21}/></button></header>
         <div className="modal-content">
-        {compose&&<TextDispatchCompose client={textDispatchClient} capability={config.text_dispatch??null} binding={session.actor_binding_sha256??''} onOpen={(kind,id)=>{setCompose(false);open({kind,id});refresh();}} onClose={()=>guardLeave(()=>setCompose(false))}/>}
+        {compose&&<Suspense fallback={<p className="state-box" role="status">正在加载页面…</p>}><TextDispatchCompose client={textDispatchClient} capability={config.text_dispatch??null} binding={session.actor_binding_sha256??''} onOpen={(kind,id)=>{setCompose(false);open({kind,id});refresh();}} onClose={()=>guardLeave(()=>setCompose(false))}/></Suspense>}
         </div></div>
     </Popup>
+    {promptOpen&&promptList.length>0&&<ArchivePromptSheet api={api} items={promptList} single={promptSingle} onArchived={()=>undefined} onClose={()=>{setPromptOpen(false);setPromptDismissedKey(promptKey);setPromptList([]);refresh();}}/>}
   </div></EditorGuard.Provider>;
 }
 type DataProps = {api:FormalApi;tick:number;refresh:()=>void};
@@ -497,37 +531,174 @@ function Overview({board,refresh,go,chooseStatus,onEmployee,employeesExpanded,se
         <div className="panel quick-links"><button onClick={()=>go('drafts')}><FileText size={18}/><span>待核对草稿</span><ChevronRight size={15}/></button><button onClick={()=>go('people')}><Users size={18}/><span>从成员发起安排</span><ChevronRight size={15}/></button><button onClick={()=>go('records')}><History size={18}/><span>录音与原始指令</span><ChevronRight size={15}/></button></div>
   </>;
 }
-function Tasks({api,tick,refresh,search,open,filters,status,setStatus,snapshot,onFilter,taskView,setTaskView}:OpenProps & {taskView:{page:number;relationship:string};setTaskView:(update:(v:{page:number;relationship:string})=>{page:number;relationship:string})=>void;search:string;filters:TaskFilters;status:string;setStatus:(value:string)=>void;snapshot:{key:string;value?:Awaited<ReturnType<typeof loadTrend>>;error?:string};onFilter:()=>void}) {
-  const {page,relationship}=taskView;
+const taskExportErrors:Record<string,string>={
+  EXPORT_RANGE_REQUIRED:'请选择导出起止日期。',
+  INVALID_DATE_FILTER:'日期范围无效，请检查起止日期。',
+  EXPORT_RANGE_TOO_LARGE:'导出范围最长 365 天，请缩短日期范围。',
+  INVALID_TASK_FILTER:'任务范围无效，请刷新后重试。',
+};
+const shanghaiDay=(offset=0)=>new Date(Date.now()+offset*86400000).toLocaleDateString('en-CA',{timeZone:'Asia/Shanghai'});
+function taskDaySpan(from:string,to:string) {
+  if(!from||!to)return null;
+  const start=Date.parse(from+'T00:00:00Z'),end=Date.parse(to+'T00:00:00Z');
+  if(!Number.isFinite(start)||!Number.isFinite(end))return null;
+  return Math.round((end-start)/86400000)+1;
+}
+function exportFilename(header:string,role:'leader'|'employee',from:string,to:string) {
+  const encoded=/filename\*=UTF-8''([^;]+)/i.exec(header)?.[1];
+  if(encoded){try{return decodeURIComponent(encoded.replace(/^"|"$/g,''));}catch{}}
+  const plain=/filename="?([^";]+)"?/i.exec(header)?.[1];
+  return plain||`A1-${role==='leader'?'领导':'员工'}任务-${from}-${to}.csv`;
+}
+function TaskExportSheet({api,defaultRole,onClose}:{api:FormalApi;defaultRole:'leader'|'employee';onClose:()=>void}) {
+  const [role,setRole]=useState<'leader'|'employee'>(defaultRole);
+  const [from,setFrom]=useState(()=>shanghaiDay(-29));
+  const [to,setTo]=useState(()=>shanghaiDay());
+  const [busy,setBusy]=useState(false);
+  const [error,setError]=useState('');
+  const [status,setStatus]=useState('');
+  const span=taskDaySpan(from,to);
+  const rangeError=!from||!to?'请选择起止日期。':span===null?'日期范围无效，请检查起止日期。':span<1?'起始日期不能晚于结束日期。':span>365?'导出范围最长 365 天，请缩短日期范围。':'';
+  async function submit(event:FormEvent) {
+    event.preventDefault();
+    if(busy||rangeError)return;
+    setBusy(true);setError('');setStatus('');
+    try {
+      const response=await api.request(`/api/v1/${role}/tasks.csv?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`,{headers:{Accept:'text/csv'}});
+      if(!response.ok){
+        const body=await response.json().catch(()=>null) as {error?:{code?:string};detail?:{code?:string}|string}|null;
+        const detail=body?.detail;
+        const code=body?.error?.code??(detail&&typeof detail==='object'?detail.code:detail);
+        setError(typeof code==='string'&&taskExportErrors[code]||'导出失败，请稍后重试。');
+        return;
+      }
+      const blob=await response.blob();
+      if(!blob.size){setError('导出文件为空，请调整日期范围后重试。');return;}
+      const filename=exportFilename(response.headers.get('Content-Disposition')||'',role,from,to);
+      const url=URL.createObjectURL(blob);
+      const anchor=document.createElement('a');
+      anchor.href=url;anchor.download=filename;
+      document.body.appendChild(anchor);anchor.click();anchor.remove();
+      window.setTimeout(()=>URL.revokeObjectURL(url),1000);
+      setStatus(`已开始下载：${filename}`);
+    } catch {
+      setError('导出失败，请稍后重试。');
+    } finally {setBusy(false);}
+  }
+  return <Popup visible position="bottom" bodyClassName="sheet-popup" destroyOnClose onMaskClick={busy?undefined:onClose}>
+    <form className="modal-shell" onSubmit={submit}>
+      <div className="modal-head"><div><small>任务历史</small><h2>导出任务 CSV</h2></div><button type="button" className="icon-button" aria-label="关闭导出" onClick={onClose} disabled={busy}><X size={21}/></button></div>
+      <div className="modal-content">
+        <label className="field">导出内容
+          <select aria-label="导出内容" value={role} onChange={event=>{setRole(event.target.value as 'leader'|'employee');setError('');setStatus('');}} disabled={busy}>
+            <option value="leader">我发出的任务（领导端）</option>
+            <option value="employee">我收到的任务（员工端）</option>
+          </select>
+        </label>
+        <label className="field">起始日期
+          <input type="date" aria-label="导出起始日期" value={from} max={to} onChange={event=>{setFrom(event.target.value);setError('');setStatus('');}} disabled={busy} required />
+        </label>
+        <label className="field">结束日期
+          <input type="date" aria-label="导出结束日期" value={to} min={from} onChange={event=>{setTo(event.target.value);setError('');setStatus('');}} disabled={busy} required />
+        </label>
+        <p className="subnote">默认导出近 30 天，最长 365 天（含起止日）。仅导出当前账号可见范围，导出操作会记录。</p>
+        {rangeError&&<p className="field-error" role="alert">{rangeError}</p>}
+        {error&&<p className="field-error" role="alert">{error}</p>}
+        <p role="status" aria-live="polite">{status}</p>
+      </div>
+      <div className="modal-footer">
+        <Button onClick={onClose} disabled={busy}>取消</Button>
+        <Button color="primary" type="submit" loading={busy} disabled={busy||!!rangeError}>导出 CSV</Button>
+      </div>
+    </form>
+  </Popup>;
+}
+type HistoryLoad={key:string;items:Task[];cursor:HistoryCursor;hasMore:boolean;loading:boolean;error?:string};
+function Tasks({api,tick,refresh,search,open,filters,status,setStatus,snapshot,onFilter,taskView,setTaskView}:OpenProps & {taskView:{page:number;relationship:string;scope:'active'|'history'};setTaskView:(update:(v:{page:number;relationship:string;scope:'active'|'history'})=>{page:number;relationship:string;scope:'active'|'history'})=>void;search:string;filters:TaskFilters;status:string;setStatus:(value:string)=>void;snapshot:{key:string;value?:Awaited<ReturnType<typeof loadTrend>>;error?:string};onFilter:()=>void}) {
+  const {page,relationship,scope}=taskView;
+  const [historyStarted,setHistoryStarted]=useState(scope==='history');
+  const [exportOpen,setExportOpen]=useState(false);
+  const [historyAttempt,setHistoryAttempt]=useState(0);
+  const [history,setHistory]=useState<HistoryLoad>({key:'',items:[],cursor:{leaderPage:1},hasMore:false,loading:false});
+  const moreAbort=useRef<AbortController|null>(null);
   const setPage=(page:number)=>setTaskView(v=>({...v,page}));
   const setRelationship=(relationship:string)=>setTaskView(v=>({...v,relationship}));
-  const filterKey=JSON.stringify([search,status,filters]);
+  const chooseScope=(next:'active'|'history')=>{if(next==='history')setHistoryStarted(true);setExportOpen(false);setTaskView(v=>({...v,scope:next,page:1}));};
+  const filterKey=JSON.stringify([search,status,filters,scope]);
   const previousFilter=useRef(filterKey);
   useEffect(()=>{if(previousFilter.current!==filterKey){setPage(1);previousFilter.current=filterKey;}},[filterKey]);
-  const scopeCounts=snapshot.value?.tasks.filter(t=>relationship==='all'||t.relationship===relationship||relationship==='sent'&&t.sent_by_me).reduce<Record<string,number>>((out,t)=>{out[t.status]=(out[t.status]??0)+1;return out;},{});
-  const params=new URLSearchParams({q:search,page:String(page),page_size:'20',kind:filters.kind,status,attention:filters.attention});
+  const scopeState=useLoad(scope==='active'?'task-active:'+tick:'task-active:idle',signal=>scope==='active'?listUnifiedScope(api,'active',signal):Promise.resolve<Task[]>([]));
+  const historyKey='task-history:'+tick+':'+JSON.stringify([search,status,filters]);
+  const historyEnabled=scope==='history'&&historyStarted;
+  useEffect(()=>()=>{moreAbort.current?.abort();},[]);
+  useEffect(()=>{
+    if(!historyEnabled)return;
+    moreAbort.current?.abort();moreAbort.current=null;
+    const controller=new AbortController();
+    setHistory({key:historyKey,items:[],cursor:{leaderPage:1},hasMore:false,loading:true});
+    listUnifiedHistoryPage(api,{leaderPage:1},controller.signal,20,{q:search,status}).then(page=>{
+      if(!controller.signal.aborted)setHistory({key:historyKey,items:page.items,cursor:page.cursor,hasMore:page.hasMore,loading:false});
+    }).catch(error=>{
+      if(!controller.signal.aborted)setHistory({key:historyKey,items:[],cursor:{leaderPage:1},hasMore:false,loading:false,error:errorMessage(error)});
+    });
+    return ()=>controller.abort();
+  },[historyEnabled,historyKey,historyAttempt]);
+  const loadMoreHistory=()=>{
+    if(!history.cursor||history.loading||moreAbort.current)return;
+    const controller=new AbortController();
+    moreAbort.current=controller;
+    setHistory(value=>({...value,loading:true,error:undefined}));
+    listUnifiedHistoryPage(api,history.cursor,controller.signal,20,{q:search,status}).then(page=>{
+      moreAbort.current=null;
+      if(controller.signal.aborted)return;
+      setHistory(value=>({...value,items:mergeUnifiedTasks(value.items,page.items),cursor:page.cursor,hasMore:page.hasMore,loading:false}));
+    }).catch(error=>{
+      moreAbort.current=null;
+      if(!controller.signal.aborted)setHistory(value=>({...value,loading:false,error:errorMessage(error)}));
+    });
+  };
+  const activeFallback=snapshot.value?.tasks.filter(task=>!(task.archived||task.archived_at));
+  const historyReady=history.key===historyKey&&!history.loading;
+  const historySource={key:historyKey,value:historyReady?history.items:undefined,error:historyReady?history.error:undefined};
+  const source=scope==='history'?historySource:scopeState.value!==undefined?scopeState:snapshot.value?{key:snapshot.key+':active-fallback',value:activeFallback,error:undefined}:scopeState;
+  const countSource=source.value;
+  const scopeCounts=countSource?.filter(t=>relationship==='all'||t.relationship===relationship||relationship==='sent'&&t.sent_by_me).reduce<Record<string,number>>((out,t)=>{out[t.status]=(out[t.status]??0)+1;return out;},{});
+  const params=new URLSearchParams({q:search,page:String(scope==='history'?1:page),page_size:String(scope==='history'&&source.value?Math.max(1,source.value.length):20),kind:filters.kind,status,attention:filters.attention});
   params.set('relationship',relationship);
   if(filters.department)params.set('department',filters.department);
   if(filters.from)params.set('due_from',filters.from);
   if(filters.to)params.set('due_to',filters.to);
   if(filters.deadline==='none')params.set('no_due','true');
-  const state={key:snapshot.key,error:snapshot.error,value:snapshot.value?filterUnifiedTasks(snapshot.value.tasks,params):undefined};
+  const state={key:source.key,error:source.error,value:source.value?filterUnifiedTasks(source.value,params):undefined};
   return <>
+    <div className="record-tabs task-scope-tabs" aria-label="任务时间范围">{[['active','进行中'],['history','历史']].map(([id,label])=><button key={id} className={scope===id?'active':''} aria-pressed={scope===id} onClick={()=>chooseScope(id as 'active'|'history')}>{label}</button>)}{scope==='history'&&<button type="button" className="task-export-button" onClick={()=>setExportOpen(true)}><Download size={16}/>导出 CSV</button>}</div>
     <div className="record-tabs unified-scope" aria-label="任务范围">{[['all','与我有关'],['received','我收到的'],['sent','我发出的']].map(([id,label])=><button key={id} className={relationship===id?'active':''} aria-pressed={relationship===id} onClick={()=>{setRelationship(id);setPage(1);}}>{label}</button>)}</div>
     <div className="status-cards">{Object.entries(boardStatuses).slice(0,4).map(([key,label])=><button key={key} aria-pressed={status===key} className={status===key?'active':''} onClick={()=>setStatus(status===key?'all':key)}><span>{label}</span><strong>{scopeCounts?scopeCounts[key]??0:'—'}</strong></button>)}</div>
-    <div className="list-tools unified-task-tools"><span>{state.value?state.value.total+' 项符合条件':'正在读取授权事项'}</span>
+    <div className="list-tools unified-task-tools"><span>{state.value?(scope==='history'?(history.hasMore?'已加载 '+state.value.total+' 项':'共 '+state.value.total+' 项历史记录'):state.value.total+' 项符合条件'):scope==='history'?'正在读取历史任务':'正在读取授权事项'}</span>
       <select aria-label="其他任务状态" value={status} onChange={event=>setStatus(event.target.value)}><option value="all">所有状态</option><option value="pending_reply">待回复</option>{Object.entries(boardStatuses).map(([key,label])=><option key={key} value={key}>{label}</option>)}</select>
       <button className="icon-button" aria-label="刷新任务列表" onClick={refresh}><RefreshCw size={16}/></button>
       <button className="icon-button" aria-label="打开任务筛选" onClick={onFilter}><SlidersHorizontal size={16}/></button>
     </div>{search&&<p className="subnote">搜索结果「{search}」</p>}
-    <Read state={state} retry={refresh}>{data=><><TaskRows items={data.items} open={open}/><Pager data={data} onPage={setPage}/></>}</Read>
+    <Read state={state} retry={scope==='history'?()=>setHistoryAttempt(value=>value+1):refresh}>{data=><><TaskRows items={data.items} open={open}/>
+      {scope==='history'?<>
+        {history.error&&<div className="state-box" role="alert"><p>{history.error}</p><button onClick={loadMoreHistory}>重新加载</button></div>}
+        {history.hasMore?<Button block fill="none" loading={history.loading} disabled={history.loading} onClick={loadMoreHistory}>加载更多历史任务</Button>:history.items.length>0?<p className="end-note">已加载全部 {history.items.length} 条历史记录</p>:null}
+      </>:<Pager data={data} onPage={setPage}/>}
+    </>}</Read>
+    {exportOpen&&<TaskExportSheet api={api} defaultRole={relationship==='received'?'employee':'leader'} onClose={()=>setExportOpen(false)}/>}
   </>;
 }
 const attentionCards=[['blocked','受阻'],['overdue','逾期'],['due_soon','临期'],['review','待验收']] as const;
 function Attention({api,tick,refresh,open,board}:OpenProps & {board:{value?:Awaited<ReturnType<typeof loadTrend>>;error?:string}}) {
   const [selected,setSelected]=useState('all');
-  const state=useLoad('attention'+tick,async signal=>{const [all,attention]=await Promise.all([allUnifiedTasks(api,signal),api.api<List<Task>>(leader+'/attention',undefined,{signal})]);return {items:[...all.filter(t=>t.attention?.length||t.status==='awaiting_acceptance'&&(t.relationship!=='received'||t.sent_by_me)),...attention.items.filter(t=>t.kind==='draft')]};});
+  const ready=Boolean(board.value||board.error);
+  const state=useLoad('attention'+(board.value?'-board':board.error?'-fallback':'-wait')+tick,async signal=>{
+    if(!board.value&&!board.error)return {items:[]};
+    if(board.value){const drafts=await api.api<List<Task>>(leader+'/attention?drafts_only=true',undefined,{signal});return {items:[...board.value.tasks.filter(t=>t.attention?.length||t.status==='awaiting_acceptance'&&(t.relationship!=='received'||t.sent_by_me)),...drafts.items.filter(t=>t.kind==='draft')]};}
+    const [all,attention]=await Promise.all([allUnifiedTasks(api,signal),api.api<List<Task>>(leader+'/attention',undefined,{signal})]);return {items:[...all.filter(t=>t.attention?.length||t.status==='awaiting_acceptance'&&(t.relationship!=='received'||t.sent_by_me)),...attention.items.filter(t=>t.kind==='draft')]};
+  });
   const matches=(task:Task,filter:string)=>filter==='review'?task.status==='awaiting_acceptance':task.attention?.includes(filter);
+  if(!ready)return <><div className="attention-cards">{attentionCards.map(([key,label])=><button key={key} className={selected===key?'active':''} aria-pressed={selected===key} onClick={()=>setSelected(selected===key?'all':key)}><span>{label}</span><strong>—</strong></button>)}</div><p className="state-box" role="status">正在读取授权事项…</p></>;
   return <>
     <div className="attention-cards">{attentionCards.map(([key,label])=><button key={key} className={selected===key?'active':''} aria-pressed={selected===key} onClick={()=>setSelected(selected===key?'all':key)}><span>{label}</span><strong>{board.value?board.value.priority.filter(task=>matches(task,key)).length:'—'}</strong></button>)}</div>
     {board.error&&<p role="status" className="subnote">完整任务统计待核对。</p>}
@@ -548,9 +719,7 @@ function HistoryList({api,tick,refresh,open}:OpenProps) {
   })}</div>}<Pager data={data} onPage={setPage}/></>}</Read>;
 }
 function Details({target,api,config,session,tick,refresh,open,reviewOpen=false,supplementOpen=false,onClose,onSettled}:OpenProps & {target:Target;config:Config;session:Session;reviewOpen?:boolean;supplementOpen?:boolean;onClose?:()=>void;onSettled?:()=>void}) {
-  if (target.kind==='task') return <TaskDetail id={target.id} {...{api,session,refresh,open,reviewOpen,supplementOpen,onClose,onSettled}}/>;
-  if (target.kind==='recording') return <RecordingDetail id={target.id} {...{api,config,session,tick,refresh,open,onClose}}/>;
-  if (target.kind==='input') return <InputDetail id={target.id} {...{api,session,config,refresh,open}}/>;
-  return <PersonSelection id={target.id} {...{api,refresh,open}}/>;
+  const content=target.kind==='task'?<TaskDetail id={target.id} hint={target.taskHint} {...{api,session,refresh,open,reviewOpen,supplementOpen,onClose,onSettled}}/>:target.kind==='recording'?<RecordingDetail id={target.id} {...{api,config,session,tick,refresh,open,onClose}}/>:target.kind==='input'?<InputDetail id={target.id} {...{api,session,config,refresh,open}}/>:<PersonSelection id={target.id} {...{api,refresh,open}}/>;
+  return <Suspense fallback={<p className="state-box" role="status">正在加载页面…</p>}>{content}</Suspense>;
 }
 createRoot(document.getElementById('root')!).render(<UIErrorBoundary><App/></UIErrorBoundary>);

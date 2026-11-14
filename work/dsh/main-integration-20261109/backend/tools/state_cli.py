@@ -19,7 +19,7 @@ try:
 except ModuleNotFoundError:
  from database_gate import database_owner
 
-BUSINESS = frozenset({'input','task','task_request','mvp_source','mvp_idempotency','audit','mvp_receipt','mvp_notice','mvp_minutes_import','mvp_batch','mvp_source_policy','mvp_policy_event','leader_recording','asr_job','personal_owner_scope'})
+BUSINESS = frozenset({'input','task','task_request','mvp_source','mvp_idempotency','audit','mvp_receipt','mvp_notice','mvp_minutes_import','mvp_batch','mvp_source_policy','mvp_policy_event','leader_recording','asr_job','archive_job_run','personal_owner_scope'})
 PERSONAL_IDENTITIES=frozenset({'personal_session','personal_login_challenge','personal_auth_code','personal_rate','personal_auth_audit','capture_pairing','capture_lease','capture_idempotency'})
 ATTENTION_BUSINESS=frozenset({'leader_attention_state','leader_attention_event'})
 PERSONAL_LEADER_GRANT='personal_leader_grant'
@@ -154,7 +154,7 @@ def validate_db(path,*,instance_id=None,legacy=False,sessionless=False):
    version=db.execute('PRAGMA user_version').fetchone()[0]
    if version!=1 and not (legacy and version==0):raise StateError('UNSUPPORTED_SCHEMA_VERSION')
    tables={x[0] for x in db.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")}
-   if tables!={'records','executions'}:raise StateError('UNSUPPORTED_DATABASE_TABLES')
+   if not {'records','executions'}<=tables or tables-{'records','executions','task_index','task_index_meta','task_archive_marks'}:raise StateError('UNSUPPORTED_DATABASE_TABLES')
    required={'id','organization_id','kind','dedup','data','version','created_at'}
    if {x[1] for x in db.execute('PRAGMA table_info(records)')}!=required:raise StateError('UNSUPPORTED_RECORD_SCHEMA')
    if {x[1] for x in db.execute('PRAGMA table_info(executions)')}!={'id','organization_id','input_id','state','payload','lease_owner','lease_expires','send_started','attempts','result'}:raise StateError('UNSUPPORTED_EXECUTION_SCHEMA')
@@ -172,7 +172,13 @@ def validate_db(path,*,instance_id=None,legacy=False,sessionless=False):
      continue
     if kind not in BUSINESS and not (personal is not None and kind in PERSONAL_BUSINESS|DIRECTORY_BUSINESS):raise StateError('UNKNOWN_RECORD_KIND')
     data=json.loads(raw)
-    if kind in DIRECTORY_BUSINESS:
+    if kind=='archive_job_run':
+     if (not isinstance(data,dict) or set(data)!={'day','archived','skipped','days','finished_at'}
+         or type(data.get('day')) is not str or type(data.get('archived')) is not int or data.get('archived')<0
+         or type(data.get('skipped')) is not int or data.get('skipped')<0 or type(data.get('days')) is not int
+         or not 1<=data.get('days')<=365 or type(data.get('finished_at')) is not str):
+      raise StateError('ARCHIVE_JOB_RUN_INVALID')
+    elif kind in DIRECTORY_BUSINESS:
      if not isinstance(data,dict) or data.get('source_kind')!='dingtalk_directory' or type(data.get('synthetic')) is not bool:raise StateError('UNSUPPORTED_RECORD_PROVENANCE')
     elif kind in ADMIN_BUSINESS:
      if (not isinstance(data,dict) or data.get('organization_id')!=personal['organization_id']

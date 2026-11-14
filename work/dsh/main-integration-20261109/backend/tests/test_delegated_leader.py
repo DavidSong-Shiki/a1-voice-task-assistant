@@ -214,7 +214,7 @@ def test_two_way_owner_scope_peer_employee_and_role_routed_notices(employee):
     assert peer.get(E+'/tasks/'+prior['id']).status_code==404
     assert peer.get(E+'/tasks/'+private_owner_task['id']).status_code==404
     assert owner.get(L+'/tasks/'+prior['id']).status_code==200
-    notice_policy(employee,allowed_events=['assignment','acknowledged','submitted','accepted'])
+    notice_policy(employee,allowed_events=['assignment','acknowledged','submitted','accepted'],accepted_receiver_delivery=True)
 
     draft=ok(lab.draft(owner,text='请其他合成员工完成双向合成检查。')[0])
     action={'action_id':draft['actions'][0]['action_id'],'category':'execution','title':'双向合成检查',
@@ -255,7 +255,11 @@ def test_two_way_owner_scope_peer_employee_and_role_routed_notices(employee):
             assert payload['userid_list']==expected[event['type']] and payload['to_all_user'] is False
             card=payload['msg']['action_card']
             assert card['title']=='A1：'+owner_push.BRIEF[event['type']]
-            assert card['markdown'].endswith('任务：双向合成检查')
+            if event['type']=='accepted':
+                assert card['markdown'].startswith('## 任务已验收完成\n\n')
+                assert card['markdown'].endswith('已确认「双向合成检查」完成，任务已正式结束。可在 A1 中归档。')
+            else:
+                assert card['markdown'].endswith('任务：双向合成检查')
             assert '合成成果' not in card['markdown']
         assignment=next(row for row in boxes if unpack(row)['event_type']=='assignment')
         assignment_id,assignment_version=assignment.id,assignment.version

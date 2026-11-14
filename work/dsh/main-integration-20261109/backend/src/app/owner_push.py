@@ -11,7 +11,7 @@ from app.personal_policy import private_bytes,decode,authorization_commit
 
 OTHER_EMPLOYEE_DELIVERY_ENABLED=False
 EVENT_ROLES={'assignment':'employee','instruction':'employee','returned':'employee','accepted':'employee','acknowledged':'leader','progress':'leader','submitted':'leader'}
-BRIEF={'assignment':'新任务待接收','instruction':'任务指令有更新','returned':'任务已退回补充','accepted':'任务已验收','acknowledged':'任务已接收','progress':'任务进度有更新','submitted':'成果待验收'}
+BRIEF={'assignment':'新任务待接收','instruction':'任务指令有更新','returned':'任务已退回补充','accepted':'任务已验收完成','acknowledged':'任务已接收','progress':'任务进度有更新','submitted':'成果待验收'}
 TASK_MESSAGE_EVENTS={'reminder','supplemental_instruction'}
 EVENT_ROLES.update(dict.fromkeys(TASK_MESSAGE_EVENTS,'employee'))
 BRIEF.update({'reminder':'领导催办','supplemental_instruction':'领导补充指令'})
@@ -31,8 +31,8 @@ def policy():
   if p.get('version')==3:
    from app.owner_push_daily import decode_policy
    return cfg,ctl,decode_policy(p,raw,cfg,ctl,scope)
-  keys={'version','enabled','worker_enabled','grant_id','owner_scope_sha256','authorization_generation','authorization_configuration_sha256','agent_id','agent_binding_ref','authorization_ref','authorized_after','expires_at','allowed_events','max_attempts','per_role_limit','min_interval_seconds','max_event_age_seconds'}
-  if set(p)!=keys or type(p['version']) is not int or p['version']!=2 or any(type(p[k]) is not bool for k in ('enabled','worker_enabled')) or type(p['agent_id']) is not int or not 0<p['agent_id']<2**63:raise ValueError()
+  keys={'version','enabled','worker_enabled','grant_id','owner_scope_sha256','authorization_generation','authorization_configuration_sha256','agent_id','agent_binding_ref','authorization_ref','authorized_after','expires_at','allowed_events','max_attempts','per_role_limit','min_interval_seconds','max_event_age_seconds','accepted_receiver_delivery'}
+  if not keys-{'accepted_receiver_delivery'}<=set(p) or set(p)-keys or type(p['version']) is not int or p['version']!=2 or any(type(p[k]) is not bool for k in ('enabled','worker_enabled')) or type(p['agent_id']) is not int or not 0<p['agent_id']<2**63:raise ValueError()
   if type(p['grant_id']) is not str or str(UUID(p['grant_id']))!=p['grant_id']:raise ValueError()
   if p['owner_scope_sha256']!=scope or p['authorization_generation']!=ctl['generation'] or p['authorization_configuration_sha256']!=ctl['configuration_sha256']:raise ValueError()
   for k in ('agent_binding_ref','authorization_ref'):
@@ -44,9 +44,40 @@ def policy():
    if type(p[k]) is not int or not lo<=p[k]<=hi:raise ValueError()
   start=datetime.fromisoformat(p['authorized_after']);end=datetime.fromisoformat(p['expires_at']);at=datetime.now(timezone.utc)
   if not timedelta(0)<end-start<=timedelta(hours=4) or not start<=at<end:raise ValueError()
-  settings={k:v for k,v in p.items() if k not in ('enabled','worker_enabled')}
+  settings={k:v for k,v in p.items() if k not in ('enabled','worker_enabled','accepted_receiver_delivery')}
   return cfg,ctl,{**p,'policy_sha256':hashlib.sha256(raw).hexdigest(),'grant_settings_sha256':hashlib.sha256(m.canonical(settings).encode()).hexdigest(),'code':None if p['enabled'] else 'SWITCH_DISABLED'}
  except (ValueError,KeyError,TypeError,OSError):return cfg,ctl,{'enabled':False,'mode':'owner_daily' if isinstance(locals().get('p'),dict) and p.get('mode')=='owner_daily' else 'short_window','code':'POLICY_INVALID_OR_EXPIRED'}
+
+def accepted_receiver_enabled(p):
+ return p.get('accepted_receiver_delivery') is True
+
+def accepted_receiver_identity(cfg,task):
+ """Return the assignee stable id only when its own identity evidence is verified."""
+ assignee=task.get('assignee') or {};identifier=assignee.get('id')
+ if task.get('two_person_actor') or task.get('trial_pair'):return None
+ if assignee.get('identity_evidence')!='dingtalk_readonly' or assignee.get('identity_organization_id')!=cfg['organization_id']:return None
+ return identifier if isinstance(identifier,str) and identifier else None
+
+def accepted_receiver_target(db,cfg,task):
+ """Enqueue-time check: verified identity plus a current, non-synthetic directory person."""
+ identifier=accepted_receiver_identity(cfg,task)
+ if not identifier:return None
+ from app.enterprise_directory import current,stable_id
+ try:
+  _,_,_,snapshot=current(db);person=snapshot['payload']['employees'][identifier];native=person['source_user_id']
+  if snapshot['synthetic'] or person['availability']!='present' or stable_id('user',cfg['organization_id'],native)!=identifier:return None
+ except (ValueError,KeyError,TypeError):return None
+ return identifier
+
+def reject_receiver_outbox(db,row,code='RECEIVER_DELIVERY_DISABLED'):
+ """Definitive no-send settlement for a queued receiver item after the switch is off."""
+ v=unpack(row)
+ if v.get('state')!='pending' or v.get('recipient_stable_id')==context()[3]:return False
+ v.update(state='failed',blocked_code=code,settled_at=now())
+ m._cas(db,row,row.version,v)
+ m._audit(db,'owner_push_receiver_rejected',{'id':'pilot-owner','role':'leader','name':'本人通知'},row.id,{'claim':v.get('claim'),'channel':v.get('notice_channel'),'code':code})
+ db.commit()
+ return True
 
 def role_enabled(p,role):
  return p['enabled'] and p['per_role_limit'][role]>0 and any(EVENT_ROLES[k]==role for k in p['allowed_events'])
@@ -96,7 +127,7 @@ def status(db,role,*,recipient=None,actor_binding=None):
   state,_=projection(db,r,role);counts[state]=counts.get(state,0)+1
  from app.owner_push_worker import status as worker_status
  from app.owner_push_daily import summary
- return {'mode':p.get('mode','short_window'),'daily':None if recipient else summary(db,p),'worker':None if recipient else worker_status(db),'contract_version':'owner-push.v2','scope':'self','role':role,'owner_only':True,'actor_binding_sha256':actor_binding or binding(),**({'audience':'verified_pair_self'} if recipient else {}),'leader_push_enabled':effective_role_enabled(p,'leader',db),'owner_employee_push_enabled':effective_role_enabled(p,'employee',db),'other_employee_delivery_enabled':False,'transport_status':'configured_not_verified' if p['enabled'] else 'not_configured','blocked_code':p.get('code'),'delivery_semantics':'platform_accepted_not_delivery','counts':counts}
+ return {'mode':p.get('mode','short_window'),'daily':None if recipient else summary(db,p),'worker':None if recipient else worker_status(db),'contract_version':'owner-push.v2','scope':'self','role':role,'owner_only':True,'actor_binding_sha256':actor_binding or binding(),**({'audience':'verified_pair_self'} if recipient else {}),'leader_push_enabled':effective_role_enabled(p,'leader',db),'owner_employee_push_enabled':effective_role_enabled(p,'employee',db),'other_employee_delivery_enabled':False,'accepted_receiver_delivery_enabled':accepted_receiver_enabled(p),'transport_status':'configured_not_verified' if p['enabled'] else 'not_configured','blocked_code':p.get('code'),'delivery_semantics':'platform_accepted_not_delivery','counts':counts}
 
 def receipts(db,role,*,recipient=None):
  items=[]
@@ -113,21 +144,33 @@ def eligible(db,row,*,for_send=True):
  if v['authorization_generation']!=ctl['generation'] or v['authorization_configuration_sha256']!=ctl['configuration_sha256']:raise Rejected('AUTHORIZATION_CHANGED')
  event=db.get(Record,v['event_id']);ev=unpack(event) if event else {};task=db.get(Record,v['task_id']);tv=unpack(task) if task else {}
  role=EVENT_ROLES.get(ev.get('type'))
- if not event or event.organization_id!=m.ORG or not ev.get('task_event_record') or ev.get('task_id')!=v['task_id'] or ev.get('owner_scope_sha256')!=scope or v.get('roles')!=[role] or ev.get('recipient_role')!=role or ev.get('owner_recipient_eligible') is not True:raise Rejected('EVENT_SCOPE_MISMATCH')
+ if not event or event.organization_id!=m.ORG or not ev.get('task_event_record') or ev.get('task_id')!=v['task_id'] or ev.get('owner_scope_sha256')!=scope or v.get('roles')!=[role] or ev.get('recipient_role')!=role:raise Rejected('EVENT_SCOPE_MISMATCH')
  if ev.get('authorization_generation')!=ctl['generation'] or ev.get('authorization_configuration_sha256')!=ctl['configuration_sha256']:raise Rejected('EVENT_AUTHORIZATION_CHANGED')
  if not task or task.organization_id!=m.ORG or task.kind!=ev.get('resource_kind','task') or task.kind not in ('task','task_request') or tv.get('source_kind')!=m.SOURCE or tv.get('acceptance_run_id'):raise Rejected('TASK_SCOPE_MISMATCH')
  from app.task_events import route
  inbox,target,revisions=route(db,cfg,owner,tv,role)
- if not target or v.get('recipient_stable_id')!=target or ev.get('recipient_id')!=inbox:
+ delivery=target
+ if target:
+  if ev.get('owner_recipient_eligible') is not True or v.get('recipient_stable_id')!=target or ev.get('recipient_id')!=inbox:
+   raise Rejected('TASK_SCOPE_MISMATCH')
+  if tv.get('two_person_actor') or tv.get('trial_pair'):
+   expected=ev.get('trial_grant_versions')
+   if expected is None and tv.get('two_person_actor') and type(ev.get('delegate_grant_version')) is int:
+    expected={tv['two_person_actor']:ev['delegate_grant_version']}
+   if not expected or (for_send and revisions!=expected):
+    raise Rejected('DELEGATE_GRANT_REVOKED')
+   actor=tv['created_by']['id'] if role=='employee' else tv['assignee']['id']
+   if ev.get('actor',{}).get('id')!=actor:raise Rejected('EVENT_SCOPE_MISMATCH')
+ elif ev.get('type')=='accepted' and role=='employee':
+  # Explicit, default-off operator switch: the accepted completion event alone may
+  # address the task assignee, and only with re-verified identity and directory.
+  if not accepted_receiver_enabled(p):raise Rejected('RECEIVER_DELIVERY_DISABLED')
+  receiver=accepted_receiver_identity(cfg,tv)
+  if not receiver or v.get('recipient_stable_id')!=receiver or ev.get('recipient_id') is not None or ev.get('owner_recipient_eligible') is not False:
+   raise Rejected('TASK_SCOPE_MISMATCH')
+  delivery=receiver
+ else:
   raise Rejected('TASK_SCOPE_MISMATCH')
- if tv.get('two_person_actor') or tv.get('trial_pair'):
-  expected=ev.get('trial_grant_versions')
-  if expected is None and tv.get('two_person_actor') and type(ev.get('delegate_grant_version')) is int:
-   expected={tv['two_person_actor']:ev['delegate_grant_version']}
-  if not expected or (for_send and revisions!=expected):
-   raise Rejected('DELEGATE_GRANT_REVOKED')
-  actor=tv['created_by']['id'] if role=='employee' else tv['assignee']['id']
-  if ev.get('actor',{}).get('id')!=actor:raise Rejected('EVENT_SCOPE_MISMATCH')
  if ev['type'] in TASK_MESSAGE_EVENTS:
   from app.leader_task_messages import ACTIVE
   if p.get('mode')!='owner_daily':raise Rejected('EVENT_NOT_APPROVED')
@@ -136,9 +179,9 @@ def eligible(db,row,*,for_send=True):
  from app.enterprise_directory import current, stable_id
  try:
   _,_,_,snapshot=current(db)
-  person=snapshot['payload']['employees'][target]
+  person=snapshot['payload']['employees'][delivery]
   native=person['source_user_id']
-  if snapshot['synthetic'] or person['availability']!='present' or stable_id('user',cfg['organization_id'],native)!=target:
+  if snapshot['synthetic'] or person['availability']!='present' or stable_id('user',cfg['organization_id'],native)!=delivery:
    raise ValueError()
  except (ValueError,KeyError,TypeError):raise Rejected('OWNER_DIRECTORY_NOT_CURRENT') from None
  if target==owner and native!=cfg['owner_user_id']:raise Rejected('OWNER_DIRECTORY_NOT_VERIFIED')
@@ -269,7 +312,14 @@ def wire_payload(cfg,p,event):
  recipient=p.get('recipient_user_id',cfg['owner_user_id'])
  if not recipient or any(c in recipient for c in ',; \t\r\n'):raise Rejected('OWNER_USER_ID_NOT_SINGLE')
  heading=event['title'] if event.get('resource_kind')=='task_request' else BRIEF[event['type']]
- markdown='## '+heading+'\n\n任务：'+card_task_name(event.get('task_title'))
+ if event['type']=='accepted':
+  # Build the completion message from safe fields only: never echo an arbitrary
+  # event message (it may contain transcript text) into the bot card.
+  leader=card_task_name((event.get('actor') or {}).get('name') or '领导')
+  markdown=('## '+heading+'\n\n'+leader+'已确认「'+card_task_name(event.get('task_title'))+
+            '」完成，任务已正式结束。可在 A1 中归档。')
+ else:
+  markdown='## '+heading+'\n\n任务：'+card_task_name(event.get('task_title'))
  return {'agent_id':p['agent_id'],'userid_list':recipient,'to_all_user':False,'enable_id_trans':False,'msg':{'msgtype':'action_card','action_card':{'title':'A1：'+heading,'markdown':markdown,'single_title':'查看任务','single_url':cfg['public_origin']+'/'+role+'/?task_id='+identifier}}}
 
 class DingTalkNotice:
@@ -326,7 +376,11 @@ async def dispatch_one(identifier,version,*,sender=None,_lease=None,can_send=lam
  with Session() as db:
   db.execute(text('BEGIN IMMEDIATE'));row=db.get(Record,identifier)
   if not row or row.version!=version:raise Rejected('VERSION_CONFLICT')
-  cfg,ctl,p,event=eligible(db,row);v=unpack(row)
+  try:cfg,ctl,p,event=eligible(db,row)
+  except Rejected as error:
+   if str(error)=='RECEIVER_DELIVERY_DISABLED':reject_receiver_outbox(db,row,str(error))
+   raise
+  v=unpack(row)
   if v['state']!='pending':raise Rejected('ONLY_PENDING_CAN_SEND')
   channel=p['notice_channel']
   if sender is None:
@@ -361,6 +415,7 @@ def retry_failed(identifier,version):
   db.execute(text('BEGIN IMMEDIATE'));row=db.get(Record,identifier)
   if not row or row.version!=version:raise Rejected('VERSION_CONFLICT')
   eligible(db,row);v=unpack(row)
+  if v.get('blocked_code')=='RECEIVER_DELIVERY_DISABLED':raise Rejected('RECEIVER_DELIVERY_DISABLED')
   if v.get('provider_channel')=='robot_dm':raise Rejected('ROBOT_ATTEMPT_NO_RETRY')
   if v['state']!='failed' or v['provider_task_id']:raise Rejected('UNKNOWN_OR_ACCEPTED_MUST_NOT_RETRY')
   v.update(state='pending',blocked_code=None);m._cas(db,row,row.version,v)

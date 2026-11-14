@@ -217,7 +217,21 @@ function useList(loader, initial, onAuthError, enabled = true) {
   return { filters, setFilters, items, total, page, meta, loading, error, more: () => fetchPage(false), reload: () => fetchPage(true) };
 }
 
-function PersonEditor({ person, members, onClose, onSave, busy }) {
+function newRevokeKey() {
+  const random = typeof crypto !== 'undefined' && crypto.randomUUID
+    ? crypto.randomUUID()
+    : Date.now().toString(36) + Math.random().toString(36).slice(2);
+  return 'admin-center-revoke-' + random;
+}
+
+function newGrantKey() {
+  const random = typeof crypto !== 'undefined' && crypto.randomUUID
+    ? crypto.randomUUID()
+    : Date.now().toString(36) + Math.random().toString(36).slice(2);
+  return 'admin-center-grant-' + random;
+}
+
+function PersonEditor({ person, members, onClose, onSave, onRevoke, onGrant, busy, grantBusy }) {
   const [draft, setDraft] = useState({
     enabled: person.status === 'active',
     role: person.role === 'viewer' ? 'viewer' : 'employee',
@@ -226,21 +240,128 @@ function PersonEditor({ person, members, onClose, onSave, busy }) {
   });
   const [handover, setHandover] = useState('keep');
   const [target, setTarget] = useState('');
+  const [step, setStep] = useState('');
+  const [revoking, setRevoking] = useState(false);
+  const [revokeError, setRevokeError] = useState('');
+  const [granting, setGranting] = useState(false);
+  const [grantError, setGrantError] = useState('');
+  const [idempotencyKey] = useState(newRevokeKey);
+  const [grantKey] = useState(newGrantKey);
+  const backRef = useRef(null);
+  const triggerRef = useRef(null);
+  const restoreFocus = useRef(false);
   const reducing = !draft.enabled || draft.role === 'viewer';
   const needsHandover = reducing && person.open_tasks > 0;
   const candidates = members.filter((item) => item.id !== person.id && item.assignable);
-  const disabled = person.is_owner || person.role === 'admin' || person.role === 'delegate';
+  const isDelegate = person.role === 'delegate';
+  const readOnly = person.is_owner || person.role === 'admin';
+  const grantBlocker = person.delegate_grant_blocker === 'slots_full'
+    ? '负责人席位已满（2/2）且已绑定原成员；当前版本不支持改授其他成员。'
+    : person.delegate_grant_blocker === 'real_directory'
+      ? '仅支持企业钉钉通讯录中在职的真实成员；模拟账号或名册外成员不能授予。'
+      : person.delegate_grant_blocker === 'task_permission'
+        ? '请先启用任务权限（员工角色、仅被下派）并保存后再授予。'
+        : '';
   const dirty = draft.enabled !== (person.status === 'active')
     || draft.role !== (person.role === 'viewer' ? 'viewer' : 'employee')
     || draft.dispatch_scope !== person.dispatch_scope
     || (draft.note || '') !== (person.note || '');
+  const grantDisabled = !person.delegate_grantable || dirty || busy || granting;
+
+  useEffect(() => {
+    if (step) {
+      restoreFocus.current = true;
+      backRef.current?.focus();
+    } else if (restoreFocus.current) {
+      restoreFocus.current = false;
+      triggerRef.current?.focus();
+    }
+  }, [step]);
+
+  const stepBack = () => {
+    setStep('');
+    setRevokeError('');
+    setGrantError('');
+  };
+
+  const close = () => {
+    if (step) stepBack();
+    else onClose();
+  };
+
+  const revoke = async () => {
+    setRevoking(true);
+    setRevokeError('');
+    try {
+      await onRevoke({
+        version: person.delegate_version,
+        idempotency_key: idempotencyKey,
+        ...(person.open_tasks > 0 ? { handover_mode: handover, ...(handover === 'reassign' ? { handover_to: target } : {}) } : {}),
+      });
+    } catch (problem) {
+      setRevokeError(problem?.message || '撤销失败，请重试。');
+    } finally {
+      setRevoking(false);
+    }
+  };
+
+  const retryVisibility = async () => {
+    setRevoking(true);
+    setRevokeError('');
+    try {
+      await onRevoke({
+        version: person.delegate_slot_version,
+        idempotency_key: idempotencyKey,
+      });
+    } catch (problem) {
+      setRevokeError(problem?.message || '可见范围同步失败，请重试。');
+    } finally {
+      setRevoking(false);
+    }
+  };
+
+  const grant = async () => {
+    setGranting(true);
+    setGrantError('');
+    try {
+      await onGrant({ version: person.delegate_slot_version ?? 0, idempotency_key: grantKey });
+    } catch (problem) {
+      setGrantError(problem?.message || '授予失败，请重试。');
+    } finally {
+      setGranting(false);
+    }
+  };
+
+  const confirmHandover = person.open_tasks > 0 && handover === 'reassign' && !target;
+
   return (
     <Dialog
       drawer
-      title={disabled ? '成员信息' : '成员管理'}
+      title={step === 'revoke' ? '撤销负责人权限' : step === 'grant' ? '授予负责人权限' : (readOnly ? '成员信息' : '成员管理')}
       subtitle={`${person.name} · ${person.is_owner ? '管理空间' : (person.department || '未分配部门')}`}
-      onClose={onClose}
-      footer={disabled ? <button className="button" onClick={onClose}>关闭</button> : (
+      onClose={close}
+      footer={step === 'revoke' ? (
+        <>
+          <button ref={backRef} className="button" onClick={stepBack} disabled={revoking}>返回</button>
+          <button className="danger-button" disabled={revoking || confirmHandover} onClick={revoke}>
+            {revoking && <Loader2 size={16} className="spin" />}确认撤销负责人权限
+          </button>
+        </>
+      ) : step === 'grant' ? (
+        <>
+          <button ref={backRef} className="button" onClick={stepBack} disabled={granting || grantBusy}>返回</button>
+          <button className="primary" disabled={granting || grantBusy} onClick={grant}>
+            {granting && <Loader2 size={16} className="spin" />}<UserCheck size={16} />确认授予负责人权限
+          </button>
+        </>
+      ) : readOnly ? <button className="button" onClick={onClose}>关闭</button> : isDelegate ? (
+        <>
+          <button className="button" onClick={onClose}>关闭</button>
+          <button ref={triggerRef} className="danger-button" onClick={() => { setStep('revoke'); setHandover('keep'); setTarget(''); setRevokeError(''); }}>
+            <UserX size={16} />撤销负责人权限
+          </button>
+        </>
+      ) : (
         <>
           <button className="button" onClick={onClose}>取消</button>
           <button
@@ -265,70 +386,157 @@ function PersonEditor({ person, members, onClose, onSave, busy }) {
         <div><h3>{person.name}</h3><p>{person.is_owner ? '管理空间' : (person.department || '未分配部门')} · {labels.status(person.status)}</p></div>
         <Badge>{labels.status(person.status)}</Badge>
       </div>
-      <div className="review-box">
-        <p><span>角色</span><b>{labels.role(person.role)}</b></p>
-        <p><span>数据范围</span><b>仅本人</b></p>
-        <p><span>登录资格</span><b>{person.login_enabled ? '已开通登录' : '未开通登录'}</b></p><p><span>接收任务</span><b>{person.assignable ? '允许' : '不允许'}</b></p>
-        <p><span>未完成任务</span><b>{person.open_tasks} 项</b></p>
-      </div>
-      {person.role === 'delegate' && <div className="notice"><Info size={18} />该成员是已授权的负责人。委派范围由私有授权决定，管理中心不能扩容。</div>}
-      {disabled ? (
-        <div className="notice"><ShieldCheck size={18} />所有者账号不能在这里停用或降级。</div>
-      ) : (
+      {step === 'revoke' ? (
         <>
-          <label className="field">任务权限状态
-            <select aria-label="任务权限状态" value={draft.enabled ? 'active' : 'disabled'} onChange={(event) => setDraft({ ...draft, enabled: event.target.value === 'active' })}>
-              <option value="active">已启用任务权限</option>
-              <option value="disabled">已停用</option>
-            </select>
-            <small>此设置仅控制任务权限，不会开通登录账号。登录资格由已授权账号名单决定；历史记录保留。</small>
-          </label>
-          <label className="field">角色
-            <select aria-label="角色" value={draft.role} onChange={(event) => setDraft({ ...draft, role: event.target.value })}>
-              <option value="employee">员工</option>
-              <option value="viewer">只读</option>
-            </select>
-            <small>只读成员可以查看自己的任务，但不能接收新任务或提交进展。管理员与负责人角色不在此扩容。</small>
-          </label>
-          <label className="field">数据范围
-            <select aria-label="数据范围" value="self" disabled>
-              <option value="self">仅本人（当前可强制执行的范围）</option>
-            </select>
-            <small>员工端只返回本人任务；更宽范围需要新的授权与发布。</small>
-          </label>
-          <label className="field">下派范围
-            <select aria-label="下派范围" value={draft.dispatch_scope} onChange={(event) => setDraft({ ...draft, dispatch_scope: event.target.value })}>
-              <option value="assigned">仅被下派</option>
-              <option value="none">不可下派</option>
-            </select>
-            <small>不可下派会阻止新任务和交接目标选择；已有任务保留。</small>
-          </label>
-          <label className="field">备注
-            <input aria-label="备注" maxLength={500} value={draft.note} onChange={(event) => setDraft({ ...draft, note: event.target.value })} placeholder="可选，仅管理员可见" />
-          </label>
-          {needsHandover && (
-            <div className="notice amber">
-              <TriangleAlert size={20} />
-              <div>
-                <strong>还有 {person.open_tasks} 项未完成任务</strong>
-                <p>停用或改为只读前，请选择保留现有任务，或交接给其他可下派成员。</p>
-                <label className="field">处理方式
-                  <select aria-label="任务处理方式" value={handover} onChange={(event) => setHandover(event.target.value)}>
-                    <option value="keep">保留现有任务（成员停用）</option>
-                    <option value="reassign">交接给其他成员</option>
+          <div className="notice amber" role="alert">
+            <TriangleAlert size={20} />
+            <div>
+              <strong>{person.open_tasks > 0 ? `该成员还有 ${person.open_tasks} 项未完成任务` : '该成员当前没有未完成任务'}</strong>
+              <p>撤销后，此人将无法在钉钉工作台看到 A1；并立即失去负责人权限，已有登录会话在下次请求时失效，且不能再次登录工作台。需要时可由所有者在本页重新授予。</p>
+            </div>
+          </div>
+          {person.open_tasks > 0 && (
+            <>
+              <label className="field">任务处理方式
+                <select aria-label="撤销后的任务处理方式" value={handover} onChange={(event) => setHandover(event.target.value)}>
+                  <option value="keep">保留现有任务（仍归属该成员）</option>
+                  <option value="reassign">交接给其他成员</option>
+                </select>
+                <small>{handover === 'keep' ? '对方失去登录资格后，保留的任务仍需由管理员跟进。' : '交接会按现有任务引擎更新任务，并向接手成员发送通知。'}</small>
+              </label>
+              {handover === 'reassign' && (
+                <label className="field">接手成员
+                  <select aria-label="接手成员" value={target} onChange={(event) => setTarget(event.target.value)}>
+                    <option value="">选择可下派成员</option>
+                    {candidates.map((item) => <option key={item.id} value={item.id}>{item.name} · {item.department || '未分配部门'}</option>)}
                   </select>
                 </label>
-                {handover === 'reassign' && (
-                  <label className="field">接手成员
-                    <select aria-label="接手成员" value={target} onChange={(event) => setTarget(event.target.value)}>
-                      <option value="">选择可下派成员</option>
-                      {candidates.map((item) => <option key={item.id} value={item.id}>{item.name} · {item.department || '未分配部门'}</option>)}
-                    </select>
-                    <small>交接会按现有任务引擎更新任务并产生员工通知。</small>
-                  </label>
-                )}
+              )}
+            </>
+          )}
+          {revokeError && <div className="notice error" role="alert"><TriangleAlert size={18} />{revokeError}</div>}
+        </>
+      ) : step === 'grant' ? (
+        <>
+          <div className="notice amber" role="alert">
+            <ShieldCheck size={20} />
+            <div>
+              <strong>授予后，{person.name}将获得负责人工作台登录权限</strong>
+              <p>授予后，此人可在钉钉工作台看到 A1。</p>
+              <p>负责人可以创建和分配任务，并查看授权范围内的任务数据。授权只适用于企业钉钉通讯录中在职的真实成员，且该成员需保持任务权限启用。</p>
+            </div>
+          </div>
+          <div className="review-box">
+            <p><span>工作台登录</span><b>可登录（负责人）</b></p>
+            <p><span>任务权限</span><b>需保持启用</b></p>
+            <p><span>负责人席位</span><b>{person.delegate_slots_used} / 2 已使用</b></p>
+            <p><span>身份要求</span><b>企业钉钉在职成员</b></p>
+          </div>
+          {person.delegate_slot && <p className="body-copy">该成员已有负责人席位，本次授予会恢复原席位，不会新增占用；撤销前的旧登录会话不会恢复。</p>}
+          {grantError && <div className="notice error" role="alert"><TriangleAlert size={18} />{grantError}</div>}
+        </>
+      ) : (
+        <>
+          <div className="review-box">
+            <p><span>角色</span><b>{labels.role(person.role)}</b></p>
+            <p><span>数据范围</span><b>仅本人</b></p>
+            <p><span>工作台登录</span><b>{person.is_owner ? '所有者' : (person.login_enabled ? '可登录（负责人）' : '不可登录')}</b></p>
+            <p><span>接收任务</span><b>{person.assignable ? '允许' : '不允许'}</b></p>
+            <p><span>负责人席位</span><b>{person.delegate_slots_used} / 2 已使用</b></p>
+            <p><span>未完成任务</span><b>{person.open_tasks} 项</b></p>
+          </div>
+          {person.delegate_visibility_pending && (
+            <div className="notice amber" role="alert">
+              <TriangleAlert size={20} />
+              <div>
+                <strong>钉钉工作台可见范围待同步</strong>
+                <p>该成员已撤销负责人权限，但钉钉侧移除尚未确认。重试只会移除可见范围，不会恢复其工作台登录资格。</p>
+                <button className="button" disabled={revoking} onClick={retryVisibility}>
+                  {revoking && <Loader2 size={16} className="spin" />}重试同步
+                </button>
+                {revokeError && <p className="muted">{revokeError}</p>}
               </div>
             </div>
+          )}
+          {isDelegate ? (
+            <>
+              <div className="notice"><Info size={18} />该成员是已授权的负责人。负责人权限由所有者在此撤销；撤销后可在成员详情中重新授予。</div>
+              <div className="stop-zone">
+                <h3>负责人权限</h3>
+                <p>撤销只收回负责人授权，不删除历史任务。撤销后该成员会立即失去工作台登录资格。</p>
+              </div>
+            </>
+          ) : readOnly ? (
+            <div className="notice"><ShieldCheck size={18} />{person.is_owner ? '所有者账号不能在这里停用或降级。' : '管理员角色由运维配置，不能在这里停用或降级。'}</div>
+          ) : (
+            <>
+              <label className="field">任务权限状态
+                <select aria-label="任务权限状态" value={draft.enabled ? 'active' : 'disabled'} onChange={(event) => setDraft({ ...draft, enabled: event.target.value === 'active' })}>
+                  <option value="active">已启用任务权限</option>
+                  <option value="disabled">已停用</option>
+                </select>
+                <small>此设置仅控制任务权限（能否被指派任务），不会开通工作台登录；工作台登录仅限所有者与负责人。历史记录保留。</small>
+              </label>
+              <label className="field">角色
+                <select aria-label="角色" value={draft.role} onChange={(event) => setDraft({ ...draft, role: event.target.value })}>
+                  <option value="employee">员工</option>
+                  <option value="viewer">只读</option>
+                </select>
+                <small>只读成员可以查看自己的任务，但不能接收新任务或提交进展。管理员与负责人角色不在此扩容。</small>
+              </label>
+              <label className="field">数据范围
+                <select aria-label="数据范围" value="self" disabled>
+                  <option value="self">仅本人（当前可强制执行的范围）</option>
+                </select>
+                <small>员工端只返回本人任务；更宽范围需要新的授权与发布。</small>
+              </label>
+              <label className="field">下派范围
+                <select aria-label="下派范围" value={draft.dispatch_scope} onChange={(event) => setDraft({ ...draft, dispatch_scope: event.target.value })}>
+                  <option value="assigned">仅被下派</option>
+                  <option value="none">不可下派</option>
+                </select>
+                <small>不可下派会阻止新任务和交接目标选择；已有任务保留。</small>
+              </label>
+              <label className="field">备注
+                <input aria-label="备注" maxLength={500} value={draft.note} onChange={(event) => setDraft({ ...draft, note: event.target.value })} placeholder="可选，仅管理员可见" />
+              </label>
+              {needsHandover && (
+                <div className="notice amber">
+                  <TriangleAlert size={20} />
+                  <div>
+                    <strong>还有 {person.open_tasks} 项未完成任务</strong>
+                    <p>停用或改为只读前，请选择保留现有任务，或交接给其他可下派成员。</p>
+                    <label className="field">处理方式
+                      <select aria-label="任务处理方式" value={handover} onChange={(event) => setHandover(event.target.value)}>
+                        <option value="keep">保留现有任务（成员停用）</option>
+                        <option value="reassign">交接给其他成员</option>
+                      </select>
+                    </label>
+                    {handover === 'reassign' && (
+                      <label className="field">接手成员
+                        <select aria-label="接手成员" value={target} onChange={(event) => setTarget(event.target.value)}>
+                          <option value="">选择可下派成员</option>
+                          {candidates.map((item) => <option key={item.id} value={item.id}>{item.name} · {item.department || '未分配部门'}</option>)}
+                        </select>
+                        <small>交接会按现有任务引擎更新任务并产生员工通知。</small>
+                      </label>
+                    )}
+                  </div>
+                </div>
+              )}
+              <div className="stop-zone">
+                <h3>负责人权限</h3>
+                <p>负责人可以登录负责人工作台、创建和分配任务。此操作不改变任务权限设置，也不等于自动启用任务权限。</p>
+                <p className="muted">{person.delegate_slot
+                  ? `该成员已有负责人席位（当前 ${person.delegate_slots_used} / 2 占用）；重新授予会恢复原席位，不会新增占用。`
+                  : `当前负责人席位 ${person.delegate_slots_used} / 2 已使用。`}</p>
+                <button ref={triggerRef} className="button" disabled={grantDisabled} onClick={() => { setStep('grant'); setGrantError(''); }}>
+                  <UserCheck size={16} />授予负责人权限
+                </button>
+                {!person.delegate_grantable && grantBlocker && <p className="muted">{grantBlocker}</p>}
+                {person.delegate_grantable && dirty && <p className="muted">请先保存当前修改；负责人授权不会自动保存任务权限或备注。</p>}
+              </div>
+            </>
           )}
         </>
       )}
@@ -391,6 +599,7 @@ export default function App() {
   const [query, setQuery] = useState('');
   const [department, setDepartment] = useState('全部部门');
   const [taskState, setTaskState] = useState('all');
+  const [taskScope, setTaskScope] = useState('all');
   const [peopleStatus, setPeopleStatus] = useState('all');
   const [activeOnly, setActiveOnly] = useState(false);
   const [selected, setSelected] = useState([]);
@@ -403,18 +612,27 @@ export default function App() {
   const [caseDetail, setCaseDetail] = useState(null);
   const [settingsDraft, setSettingsDraft] = useState(null);
   const [saveBusy, setSaveBusy] = useState(false);
+  const [grantBusy, setGrantBusy] = useState(false);
   const settingsSaving = useRef(false);
+  const [archive, setArchive] = useState(null);
+  const [archiveDraft, setArchiveDraft] = useState(null);
+  const [archiveBusy, setArchiveBusy] = useState(false);
+  const [archiveError, setArchiveError] = useState('');
+  const [archiveRetry, setArchiveRetry] = useState(0);
+  const archiveSaving = useRef(false);
   const [overviewLoad, setOverviewLoad] = useState({ loading: true, error: '' });
   const [overviewRetry, setOverviewRetry] = useState(0);
   const [settingsError, setSettingsError] = useState('');
   const [settingsRetry, setSettingsRetry] = useState(0);
   const settingsDirty = !!settingsDraft && !!settings && ['require_approval','new_member_role','new_member_dispatch_scope','note'].some(key => (settingsDraft[key] ?? '') !== (settings[key] ?? ''));
+  const archiveDirty = !!archiveDraft && !!archive && ((archiveDraft.enabled !== (archive.auto_archive_days !== null)) || (archiveDraft.enabled && Number(archiveDraft.days) !== archive.auto_archive_days));
+  const archiveValid = !archiveDraft?.enabled || (Number.isInteger(Number(archiveDraft.days)) && Number(archiveDraft.days) >= 30 && Number(archiveDraft.days) <= 365);
   useEffect(() => {
-    if (!settingsDirty) return;
+    if (!settingsDirty && !archiveDirty) return;
     const protect = event => { event.preventDefault(); event.returnValue = ''; };
     window.addEventListener('beforeunload', protect);
     return () => window.removeEventListener('beforeunload', protect);
-  }, [settingsDirty]);
+  }, [settingsDirty, archiveDirty]);
   const toastTimer = useRef();
 
   const tell = useCallback((text) => {
@@ -434,7 +652,7 @@ export default function App() {
   }, []);
 
   const members = useList(memberLoader, { query: '', department: '', status: 'all' }, authError, phase === 'ready');
-  const tasks = useList(taskLoader, { days, department: '', status: 'all', query: '' }, authError, phase === 'ready');
+  const tasks = useList(taskLoader, { days, department: '', status: 'all', query: '', scope: 'all' }, authError, phase === 'ready');
   const quality = useList(qualityLoader, { days, reason: 'all', outcome: 'all' }, authError, phase === 'ready');
   const storage = useList(storageLoader, { days, category: 'all', eligible: false }, authError, phase === 'ready');
   const audit = useList(auditLoader, { category: 'admin', query: '' }, authError, phase === 'ready');
@@ -460,17 +678,26 @@ export default function App() {
     localStorage.setItem('a1-admin-theme', theme);
   }, [theme]);
 
-  useEffect(() => {
-    const onHash = () => {
-      const next = PAGES.some(([id]) => id === location.hash.slice(1)) ? location.hash.slice(1) : 'overview';
-      setPage(next);
-      setSelected([]);
-      window.scrollTo(0, 0);
-      if (next === 'overview') setDepartment('全部部门');
-    };
-    window.addEventListener('hashchange', onHash);
-    return () => window.removeEventListener('hashchange', onHash);
+  const showPage = useCallback((next) => {
+    setPage(next);
+    setSelected([]);
+    window.scrollTo(0, 0);
+    if (next === 'overview') setDepartment('全部部门');
   }, []);
+
+  useEffect(() => {
+    // 钉钉 PC 容器会把真实的 <a href> 跳转（包括仅改 hash）当成新标签页打开，
+    // 因此页内切换统一走 history.pushState；这里只负责浏览器后退/前进与手动改 hash。
+    const onLocation = () => {
+      showPage(PAGES.some(([id]) => id === location.hash.slice(1)) ? location.hash.slice(1) : 'overview');
+    };
+    window.addEventListener('popstate', onLocation);
+    window.addEventListener('hashchange', onLocation);
+    return () => {
+      window.removeEventListener('popstate', onLocation);
+      window.removeEventListener('hashchange', onLocation);
+    };
+  }, [showPage]);
 
   useEffect(() => {
     if (phase !== 'ready') return;
@@ -500,6 +727,20 @@ export default function App() {
   }, [phase, settingsRetry, authError]);
 
   useEffect(() => {
+    if (phase !== 'ready' || page !== 'settings') return;
+    let cancelled = false;
+    setArchiveError('');
+    api.archiveSettings().then(value => {
+      if (cancelled) return;
+      setArchive(value);
+      setArchiveDraft(previous => previous ?? { version: value.version, enabled: value.auto_archive_days !== null, days: value.auto_archive_days ?? value.default_days ?? 90 });
+    }).catch(problem => {
+      if (!cancelled) { authError(problem); setArchiveError('暂时无法读取归档设置，请重试。'); }
+    });
+    return () => { cancelled = true; };
+  }, [phase, page, archiveRetry, authError]);
+
+  useEffect(() => {
     if (phase !== 'ready') return;
     const departmentValue = department === '全部部门' ? '' : department;
     members.setFilters((previous) => (previous.department === departmentValue && previous.query === query && previous.status === peopleStatus
@@ -510,10 +751,10 @@ export default function App() {
   useEffect(() => {
     if (phase !== 'ready') return;
     const departmentValue = department === '全部部门' ? '' : department;
-    tasks.setFilters((previous) => (previous.days === days && previous.department === departmentValue && previous.query === query && previous.status === taskState
-      ? previous : { ...previous, days, department: departmentValue, query, status: taskState }));
+    tasks.setFilters((previous) => (previous.days === days && previous.department === departmentValue && previous.query === query && previous.status === taskState && previous.scope === taskScope
+      ? previous : { ...previous, days, department: departmentValue, query, status: taskState, scope: taskScope }));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [days, department, query, taskState]);
+  }, [days, department, query, taskState, taskScope]);
 
   useEffect(() => {
     if (phase !== 'ready') return;
@@ -567,6 +808,44 @@ export default function App() {
       tell(problem.message || '保存失败');
     } finally {
       setSaveBusy(false);
+    }
+  };
+
+  const revokeDelegate = async (body) => {
+    setSaveBusy(true);
+    try {
+      const value = await api.revokeDelegate(modal.id, body);
+      if (value.visibility?.state === 'pending') {
+        tell('负责人权限已撤销，钉钉工作台可见范围待同步，可在成员详情重试');
+      } else {
+        tell(value.handover_count ? `已撤销负责人权限，交接 ${value.handover_count} 项任务` : '负责人权限已撤销');
+      }
+      setModal(null);
+      setSelected([]);
+      await refresh();
+    } catch (problem) {
+      authError(problem);
+      throw problem;
+    } finally {
+      setSaveBusy(false);
+    }
+  };
+
+  const grantDelegate = async (body) => {
+    setGrantBusy(true);
+    try {
+      const value = await api.grantDelegate(modal.id, body);
+      tell(value.visibility?.state === 'pending'
+        ? '负责人权限已授予，钉钉工作台可见范围待同步'
+        : '负责人权限已授予');
+      setModal(null);
+      setSelected([]);
+      await refresh();
+    } catch (problem) {
+      authError(problem);
+      throw problem;
+    } finally {
+      setGrantBusy(false);
     }
   };
 
@@ -645,6 +924,39 @@ export default function App() {
     }
   };
 
+  const saveArchive = async () => {
+    if (!archiveDraft || !archiveDirty || !archiveValid || archiveSaving.current) return;
+    archiveSaving.current = true;
+    setArchiveBusy(true);
+    try {
+      const value = await api.saveArchiveSettings({ version: archiveDraft.version, auto_archive_days: archiveDraft.enabled ? Number(archiveDraft.days) : null });
+      setArchive(value);
+      setArchiveDraft({ version: value.version, enabled: value.auto_archive_days !== null, days: value.auto_archive_days ?? value.default_days ?? 90 });
+      tell('归档设置已保存');
+      audit.reload();
+    } catch (problem) {
+      authError(problem);
+      if (problem.code === 'ADMIN_VERSION_CONFLICT') {
+        try {
+          const value = await api.archiveSettings();
+          setArchive(value);
+          setArchiveDraft({ version: value.version, enabled: value.auto_archive_days !== null, days: value.auto_archive_days ?? value.default_days ?? 90 });
+          tell('设置已被其他管理员更新，已重新读取');
+        } catch {
+          setArchiveError('设置已被其他管理员更新，请刷新后重试。');
+          tell('设置已被其他管理员更新，请刷新后重试');
+        }
+      } else if (problem.code === 'ADMIN_INVALID_FILTER') {
+        tell('自动归档天数需为 30–365 的整数');
+      } else {
+        tell(problem.message || '归档设置保存失败');
+      }
+    } finally {
+      archiveSaving.current = false;
+      setArchiveBusy(false);
+    }
+  };
+
   const exportCsv = async (path, filename, label) => {
     try {
       await download(path, filename);
@@ -657,8 +969,15 @@ export default function App() {
 
   const go = (target) => {
     setSelected([]);
-    if (target === page) window.scrollTo({ top: 0 });
-    else location.hash = target;
+    if (target === page) { window.scrollTo({ top: 0 }); return; }
+    history.pushState(history.state, '', '#' + target);
+    showPage(target);
+  };
+
+  const navLink = (target) => (event) => {
+    if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    go(target);
   };
 
   const people = useMemo(() => members.items.map((item) => ({
@@ -709,7 +1028,7 @@ export default function App() {
 
   const nav = (
     <>{PAGES.map(([id, label, Icon]) => (
-      <a key={id} href={'#' + id} aria-current={page === id ? 'page' : undefined} className={page === id ? 'active' : ''}>
+      <a key={id} href={'#' + id} onClick={navLink(id)} aria-current={page === id ? 'page' : undefined} className={page === id ? 'active' : ''}>
         <Icon size={20} /><span>{label}</span>
         {id === 'people' && pending > 0 && <b>{pending}</b>}
         {id === 'runs' && attention.dispatch_issues > 0 && <b>{attention.dispatch_issues}</b>}
@@ -721,7 +1040,7 @@ export default function App() {
     <div className="app">
       <a className="skip" href="#content" onClick={(event) => { event.preventDefault(); document.getElementById('content').focus(); }}>跳到内容</a>
       <aside className="sidebar" aria-label="管理中心导航">
-        <a href="#overview" className="brand"><b>A1<span>·</span></b><div>管理中心<small>让协作有序发生</small></div></a>
+        <a href="#overview" onClick={navLink('overview')} className="brand"><b>A1<span>·</span></b><div>管理中心<small>让协作有序发生</small></div></a>
         <div className="organization">
           <div className="org-icon"><Building2 size={20} /></div>
           <div>{session?.organization?.name || '公司管理空间'}<small>公司管理空间</small></div>
@@ -763,7 +1082,7 @@ export default function App() {
                 settings: '设置与操作记录',
               })[page]}</h1>
               <p>{({
-                overview: '从人员开通到任务完成，在这里掌握真实进展。',
+                overview: '从人员授权到任务完成，在这里掌握真实进展。',
                 people: '决定谁能使用、能做什么，以及能看到哪些数据。',
                 data: '查看任务进展，找到需要关注的人和事。',
                 runs: '区分任务处理与消息通知，及时发现异常。',
@@ -778,7 +1097,7 @@ export default function App() {
                 </select>
               )}
               {page === 'people' && <button className="button" onClick={() => exportCsv('/api/v1/admin/members.csv', 'A1-成员清单.csv', '成员清单')}><Download size={17} />导出</button>}
-              {page === 'data' && <button className="button" onClick={() => exportCsv('/api/v1/admin/tasks.csv?days=' + days, 'A1-任务数据.csv', '任务数据')}><Download size={17} />导出</button>}
+              {page === 'data' && <button className="button" onClick={() => exportCsv('/api/v1/admin/export/tasks.csv?scope=' + taskScope, 'A1-管理任务.csv', '任务')}><Download size={17} />导出任务 CSV</button>}
               {page === 'settings' && <button className="button" onClick={() => exportCsv('/api/v1/admin/audit.csv?category=' + auditCategory, 'A1-操作记录.csv', '操作记录')}><Download size={17} />导出记录</button>}
             </div>
           </div>
@@ -791,7 +1110,7 @@ export default function App() {
             <>
               <section className="attention-strip" aria-label="需要处理">
                 <div className="attention-title"><span className="attention-icon"><Inbox size={21} /></span><div><strong>需要你处理</strong><small>先解决眼前的事</small></div></div>
-                <button onClick={() => { setPeopleStatus('pending'); setActiveOnly(false); setDepartment('全部部门'); setQuery(''); go('people'); }}><span>待开通人员</span><b>{pending}</b><ChevronRight size={16} /></button>
+                <button onClick={() => { setPeopleStatus('pending'); setActiveOnly(false); setDepartment('全部部门'); setQuery(''); go('people'); }}><span>待启用任务权限</span><b>{pending}</b><ChevronRight size={16} /></button>
                 <button onClick={() => { setTaskState('overdue'); setDepartment('全部部门'); setQuery(''); go('data'); }}><span>逾期任务</span><b>{attention.overdue_tasks}</b><ChevronRight size={16} /></button>
                 <button onClick={() => { go('runs'); }}><span>处理异常</span><b>{attention.dispatch_issues}</b><ChevronRight size={16} /></button>
               </section>
@@ -803,10 +1122,12 @@ export default function App() {
               </div>
               <div className="overview-grid">
                 <section className="panel trend">
-                  <Section title="工作进展" subtitle={`近 ${days} 天创建任务的当前状态`} action="查看明细" onClick={() => { setTaskState('all'); go('data'); }} />
+                  <Section title="工作进展" subtitle={`近 ${days} 天每日创建与完成`} action="查看明细" onClick={() => { setTaskState('all'); go('data'); }} />
                   <div className="chart-summary">
-                    <strong>{overviewStats.tasks_created ? Math.round((overviewStats.tasks_completed / overviewStats.tasks_created) * 100) : 0}<small>%</small></strong>
-                    <div>任务完成率<small>完成数量 / 同期创建数量</small></div>
+                    <strong>{overviewStats.completion_rate == null ? '—' : overviewStats.completion_rate}{overviewStats.completion_rate == null ? null : <small>%</small>}</strong>
+                    <div>任务完成率<small>近 {days} 天创建的任务中已完成的比例</small>
+                      {overviewStats.tasks_completed_unknown > 0 && <small className="muted">另有 {overviewStats.tasks_completed_unknown} 项完成时间未知</small>}
+                    </div>
                     <div className="legend"><span><i className="blue-dot" />已创建</span><span><i className="gray-dot" />已完成</span></div>
                   </div>
                   <OverviewChart trend={overview?.trend || []} />
@@ -822,21 +1143,21 @@ export default function App() {
                     ))}
                     {!(overview?.departments || []).length && <p className="muted">目录中还没有部门信息。</p>}
                   </div>
-                  <div className="panel-note"><Info size={15} />开通使用与任务数据权限分别管理</div>
+                  <div className="panel-note"><Info size={15} />工作台登录仅限所有者与负责人；任务权限只决定能否被指派任务。</div>
                 </section>
               </div>
               <div className="overview-grid lower">
                 <section className="panel">
-                  <Section title="待开通人员" subtitle="来自公司组织目录" action="管理全部" onClick={() => { setPeopleStatus('pending'); go('people'); }} />
+                  <Section title="待启用任务权限" subtitle="来自公司组织目录 · 启用后可被指派任务，不等于开通工作台登录" action="管理全部" onClick={() => { setPeopleStatus('pending'); go('people'); }} />
                   {members.items.filter((item) => item.status === 'pending').slice(0, 3).map((item) => (
                     <div className="compact-person" key={item.id}>
                       <Avatar person={item} />
                       <div><strong>{item.name}</strong><small>{item.is_owner ? '管理空间' : (item.department || '未分配部门')}</small></div>
-                      <Badge>待开通</Badge>
-                      <button className="button small" onClick={() => setModal({ kind: 'person', id: item.id })}>开通</button>
+                      <Badge>待启用</Badge>
+                      <button className="button small" onClick={() => setModal({ kind: 'person', id: item.id })}>启用任务权限</button>
                     </div>
                   ))}
-                  {!members.items.some((item) => item.status === 'pending') && <Empty title="人员均已处理" text="新发现且需要开通的成员会出现在这里。" />}
+                  {!members.items.some((item) => item.status === 'pending') && <Empty title="人员均已处理" text="新发现且需要启用任务权限的成员会出现在这里。" />}
                 </section>
                 <section className="panel">
                   <Section title="最近管理操作" action="全部记录" onClick={() => { setSettingsTab('记录'); go('settings'); }} />
@@ -848,7 +1169,7 @@ export default function App() {
 
           {page === 'people' && (
             <>
-              <div className="people-summary"><ShieldCheck size={18} /><span>公司目录 <b>{counts.all}</b> 人</span><span className="muted">可登录 {counts.login_enabled ?? 0} 人 · 可接收任务 {counts.assignable ?? 0} 人 · 历史记录保留</span></div>
+              <div className="people-summary"><ShieldCheck size={18} /><span>公司目录 <b>{counts.all}</b> 人</span><span className="muted">可登录 {counts.login_enabled ?? 0} 人（仅所有者与负责人） · 可接收任务 {counts.assignable ?? 0} 人 · 历史记录保留</span></div>
               <section className="panel people-panel">
                 <div className="tabs" aria-label="人员状态筛选">
                   {STATUS_TABS.map(([value, label]) => (
@@ -868,8 +1189,8 @@ export default function App() {
                 {selected.length > 0 && (
                   <div className="batchbar">
                     <strong>已选 {selected.length} 人</strong>
-                    <button className="button small" onClick={() => setModal({ kind: 'bulk', action: 'enable', ids: selected })}>批量开通</button>
-                    <button className="button small" onClick={() => setModal({ kind: 'bulk', action: 'disable', ids: selected })}>批量停用</button>
+                    <button className="button small" onClick={() => setModal({ kind: 'bulk', action: 'enable', ids: selected })}>启用任务权限</button>
+                    <button className="button small" onClick={() => setModal({ kind: 'bulk', action: 'disable', ids: selected })}>停用任务权限</button>
                     <button className="text-button" onClick={() => setSelected([])}>取消选择</button>
                   </div>
                 )}
@@ -879,13 +1200,13 @@ export default function App() {
                       ref={(node) => { if (node) node.indeterminate = people.some((item) => !item.is_owner && !item.is_delegate && selected.includes(item.id)) && !people.every((item) => item.is_owner || item.is_delegate || selected.includes(item.id)); }}
                       checked={!!people.filter((item) => !item.is_owner && !item.is_delegate).length && people.filter((item) => !item.is_owner && !item.is_delegate).every((item) => selected.includes(item.id))}
                       onChange={(event) => setSelected(event.target.checked ? people.filter((item) => !item.is_owner && !item.is_delegate).map((item) => item.id) : [])} /></label>
-                    <span>成员</span><span>登录 / 任务权限</span><span>角色</span><span>数据范围</span><span>最近活动</span><span>操作</span>
+                    <span>成员</span><span>工作台登录 / 任务权限</span><span>角色</span><span>数据范围</span><span>最近活动</span><span>操作</span>
                   </div>
                   {people.map((item) => (
                     <div className="person-row" key={item.id}>
                       <label className="check"><input type="checkbox" aria-label={'选择' + item.name} disabled={item.is_owner || item.is_delegate} checked={selected.includes(item.id)} onChange={(event) => setSelected(event.target.checked ? [...selected, item.id] : selected.filter((id) => id !== item.id))} /></label>
                       <button className="person-name" onClick={() => setModal({ kind: 'person', id: item.id })}><Avatar person={item} /><span><strong>{item.name}</strong><small>{item.is_owner ? '管理空间' : (item.department || '未分配部门')}</small></span></button>
-                      <div className="person-status"><Badge>{item.login_enabled ? '可登录' : '未开通登录'}</Badge><small className="muted">{item.assignable ? '可接收任务' : '不可接收任务'}</small></div>
+                      <div className="person-status"><Badge>{item.login_enabled ? '可登录' : '不可登录'}</Badge><small className="muted">{item.assignable ? '可接收任务' : '不可接收任务'}</small></div>
                       <span className="person-role">{item.roleLabel}</span>
                       <span className="person-scope">{item.scope}</span>
                       <span className="person-last muted">{item.last}</span>
@@ -905,7 +1226,7 @@ export default function App() {
           {page === 'data' && (
             <>
               <div className="stat-grid">
-                <Stat label="当前范围任务" value={tasks.meta?.summary?.created || 0} unit="项" note={`近 ${days} 天创建`} icon={ClipboardList} onClick={() => setTaskState('all')} />
+                <Stat label="当前范围任务" value={tasks.meta?.summary?.created || 0} unit="项" note={taskScope === 'history' ? '全部已归档任务' : `近 ${days} 天创建`} icon={ClipboardList} onClick={() => setTaskState('all')} />
                 <Stat label="进行中" value={tasks.meta?.summary?.in_progress || 0} unit="项" note="正在推进的安排" icon={Activity} onClick={() => setTaskState('in_progress')} />
                 <Stat label="待验收" value={tasks.meta?.summary?.awaiting_acceptance || 0} unit="项" note="等待发起人核对" icon={CheckCheck} onClick={() => setTaskState('awaiting_acceptance')} />
                 <Stat label="已逾期" value={tasks.meta?.summary?.overdue || 0} unit="项" note="需关注截止时间" icon={Clock3} onClick={() => setTaskState('overdue')} />
@@ -914,6 +1235,11 @@ export default function App() {
                 <Section title="任务明细" subtitle="点击任务查看内容与当前处理情况" />
                 <div className="toolbar">
                   <SearchBox value={query} onChange={(value) => { setQuery(value); }} placeholder="搜索任务、人员或编号" />
+                  <select aria-label="任务范围" value={taskScope} onChange={(event) => setTaskScope(event.target.value)}>
+                    <option value="all">全部任务</option>
+                    <option value="active">进行中任务</option>
+                    <option value="history">历史归档</option>
+                  </select>
                   <select aria-label="任务部门" value={department} onChange={(event) => setDepartment(event.target.value)}>{departmentOptions.map((value) => <option key={value}>{value}</option>)}</select>
                   <select aria-label="任务状态" value={taskState} onChange={(event) => { setTaskState(event.target.value); }}>
                     {TASK_STATES.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
@@ -923,7 +1249,7 @@ export default function App() {
                   {filteredTasks.map((item) => (
                     <button className="task-row" key={item.id} onClick={() => openTask(item.id)}>
                       <span className="task-icon"><ClipboardList size={19} /></span>
-                      <span className="task-name"><strong>{item.title}</strong><small>{item.id.slice(0, 8)} · {item.kind === 'execution' ? '执行任务' : '汇报/确认'} · {item.person_name || '未分配'}</small></span>
+                      <span className="task-name"><strong>{item.title}</strong><small>{item.id.slice(0, 8)} · {item.kind === 'execution' ? '执行任务' : '汇报/确认'} · {item.person_name || '未分配'}{item.archived ? ' · 已归档' : ''}</small></span>
                       <span className="muted task-dept">{item.department || '未分配部门'}</span>
                       <Badge>{item.state}</Badge>
                       <ChevronRight size={17} />
@@ -933,7 +1259,7 @@ export default function App() {
                 {!filteredTasks.length && <Empty />}
                 <div className="table-footer">
                   <span>共 {tasks.total} 项 · 已加载 {tasks.items.length} 项</span>
-                  <span>当前范围：{department} · 近 {days} 天</span>
+                  <span>当前范围：{taskScope === 'active' ? '进行中' : taskScope === 'history' ? '历史归档' : '全部任务'} · {department} · {taskScope === 'history' ? '不限制创建时间' : `近 ${days} 天创建`}</span>
                   {tasks.items.length < tasks.total && <button className="text-button" disabled={tasks.loading} onClick={tasks.more}>{tasks.loading ? '加载中…' : '加载更多'}</button>}
                 </div>
               </section>
@@ -1012,6 +1338,30 @@ export default function App() {
                       </fieldset>
                     </section>
                     <section className="panel">
+                      <Section title="任务归档" subtitle="自动归档只影响生效后的记录" />
+                      {!archiveDraft ? <div aria-live="polite">
+                        <p className="muted">{archiveError || '正在读取归档设置…'}</p>
+                        {archiveError && <button className="button" onClick={() => setArchiveRetry(value => value + 1)}><RefreshCw size={16} />重试读取归档设置</button>}
+                      </div> : (
+                        <fieldset disabled={archiveBusy} style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}>
+                          <label className="switch-row">
+                            <span><strong>自动归档已完成或已取消的任务</strong><small>关闭后仅可手动归档；开启后到期自动进入历史。不删除数据，也不追溯已有记录。</small></span>
+                            <input role="switch" aria-label="自动归档已完成或已取消的任务" type="checkbox" checked={archiveDraft.enabled} onChange={(event) => setArchiveDraft({ ...archiveDraft, enabled: event.target.checked, days: archiveDraft.days || 90 })} />
+                          </label>
+                          <label className="field">自动归档天数
+                            <input aria-label="自动归档天数" type="number" inputMode="numeric" min="30" max="365" step="1" value={archiveDraft.days} disabled={!archiveDraft.enabled} onChange={(event) => setArchiveDraft({ ...archiveDraft, days: event.target.value })} />
+                            <small className="muted">范围 30–365 天，默认 90 天。当前为{archive?.auto_archive_days ? archive.auto_archive_days + ' 天' : '关闭'}；仅影响之后完成或取消的任务。</small>
+                          </label>
+                          {!archiveValid && <p className="notice amber" role="alert">自动归档天数需为 30–365 的整数。</p>}
+                          <div className="savebar">
+                            <span>{archiveDirty ? '有尚未保存的修改' : '归档设置已保存'}</span>
+                            <button className="button" disabled={archiveBusy || !archiveDirty} onClick={() => archive && setArchiveDraft({ version: archive.version, enabled: archive.auto_archive_days !== null, days: archive.auto_archive_days ?? archive.default_days ?? 90 })}>还原</button>
+                            <button className="primary" disabled={archiveBusy || !archiveDirty || !archiveValid} onClick={saveArchive}>{archiveBusy && <Loader2 size={16} className="spin" />}保存归档设置</button>
+                          </div>
+                        </fieldset>
+                      )}
+                    </section>
+                    <section className="panel">
                       <Section title="常用时间词" subtitle="实际生效的代码规则，只读展示" />
                       <div className="cap-list">
                         {[
@@ -1061,8 +1411,11 @@ export default function App() {
           person={people.find((item) => item.id === modal.id) || members.items.find((item) => item.id === modal.id)}
           members={members.items}
           busy={saveBusy}
+          grantBusy={grantBusy}
           onClose={() => setModal(null)}
           onSave={saveMember}
+          onRevoke={revokeDelegate}
+          onGrant={grantDelegate}
         />
       )}
       {modal?.kind === 'bulk' && (
@@ -1124,14 +1477,15 @@ function BulkDialog({ modal, people, busy, onClose, onConfirm }) {
   const candidates = people.filter((item) => item.assignable && !modal.ids.includes(item.id));
   return (
     <Dialog
-      title={modal.action === 'enable' ? `开通 ${selected.length} 位成员` : `停用 ${selected.length} 位成员`}
-      subtitle={modal.action === 'enable' ? '默认以员工角色开通，可随后逐人调整' : '停用后无法进入 A1，历史记录保留'}
+      title={modal.action === 'enable' ? `启用 ${selected.length} 位成员的任务权限` : `停用 ${selected.length} 位成员的任务权限`}
+      subtitle={modal.action === 'enable' ? '仅允许被指派任务，不会开通工作台登录' : '停用后不能被指派新任务，历史记录保留，不会改变工作台登录'}
       onClose={onClose}
-      footer={<><button className="button" onClick={onClose}>取消</button><button className="primary" disabled={busy || (modal.action === 'disable' && open > 0 && mode === 'reassign' && !target)} onClick={() => onConfirm(mode, target)}>{busy && <Loader2 size={16} className="spin" />}确认{modal.action === 'enable' ? '开通' : '停用'}</button></>}
+      footer={<><button className="button" onClick={onClose}>取消</button><button className="primary" disabled={busy || (modal.action === 'disable' && open > 0 && mode === 'reassign' && !target)} onClick={() => onConfirm(mode, target)}>{busy && <Loader2 size={16} className="spin" />}确认{modal.action === 'enable' ? '启用' : '停用'}</button></>}
     >
       <div className="selection-names">{selected.map((item) => <span key={item.id}>{item.name}</span>)}</div>
       <div className="review-box">
-        <p><span>角色</span><b>{modal.action === 'enable' ? '员工' : '保持现有'}</b></p>
+        <p><span>角色</span><b>保持现有</b></p>
+        <p><span>工作台登录</span><b>不受影响</b></p>
         <p><span>数据范围</span><b>仅本人</b></p>
         <p><span>下派范围</span><b>保持现有</b></p>
         <p><span>未完成任务</span><b>{open} 项</b></p>
@@ -1158,7 +1512,7 @@ function BulkDialog({ modal, people, busy, onClose, onConfirm }) {
           </div>
         </div>
       )}
-      <p className="body-copy">停用或开通会立即写入当前安装，并记录管理员操作。</p>
+      <p className="body-copy">启用或停用会立即写入当前安装，并记录管理员操作。</p>
     </Dialog>
   );
 }

@@ -8,6 +8,7 @@ the transaction that commits them.
 import csv
 import hashlib
 import io
+import json
 import re
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -20,7 +21,9 @@ from fastapi.responses import JSONResponse, Response
 from pydantic import Field
 from sqlalchemy import select, text
 
+from app import app_visibility
 from app import demo_mvp as m
+from app import task_index, task_trend
 from app.models import Record, Session, now
 from app.service import unpack
 
@@ -47,7 +50,14 @@ MESSAGES = {
     'ADMIN_NOT_ENABLED': '管理中心尚未启用。',
     'ADMIN_FORBIDDEN': '当前账号没有管理中心权限。',
     'ADMIN_OWNER_READ_ONLY': '所有者账号不能在此停用或降级。',
-    'ADMIN_DELEGATE_READ_ONLY': '负责人授权由现有委派命令管理，管理中心只读展示。',
+    'ADMIN_DELEGATE_READ_ONLY': '负责人权限由“撤销负责人权限”管理，不能在此修改成员设置。',
+    'ADMIN_DELEGATE_NOT_FOUND': '该成员当前不是已授权的负责人。',
+    'ADMIN_DELEGATE_SCOPE_CHANGED': '授权范围已变化，请刷新后重试。',
+    'ADMIN_DELEGATE_SLOTS_FULL': '负责人席位已满（2/2），且与原成员绑定；当前版本不支持改授其他成员。',
+    'ADMIN_DELEGATE_REAL_DIRECTORY_REQUIRED': '负责人授权仅支持企业钉钉通讯录中在职的真实成员，模拟账号不能授权。',
+    'ADMIN_DELEGATE_DIRECTORY_UNAVAILABLE': '企业通讯录暂时不可用，请稍后重试。',
+    'ADMIN_DELEGATE_IDENTITY_DUPLICATE': '该成员已占用另一个负责人席位，请先修复授权数据。',
+    'AUTHORIZATION_COMMIT_BUSY': '授权操作正在进行，请稍后重试。',
     'ADMIN_MEMBER_UNKNOWN': '成员不在当前企业目录中。',
     'ADMIN_MEMBER_HAS_OPEN_TASKS': '该成员还有未完成任务，请先选择保留或交接。',
     'ADMIN_MEMBER_NOT_ASSIGNABLE': '该成员已停用、只读或不可下派。',
@@ -58,6 +68,11 @@ MESSAGES = {
     'ADMIN_EXPORT_TOO_LARGE': '导出范围过大，请缩小筛选条件。',
     'ADMIN_INVALID_FILTER': '筛选条件不正确。',
     'ADMIN_SCOPE_MISMATCH': '企业范围不一致，已拒绝访问。',
+    'DINGTALK_VISIBILITY_NOT_CONFIGURED': '钉钉微应用可见范围尚未配置，无法同步。',
+    'DINGTALK_VISIBILITY_SYNC_FAILED': '钉钉工作台可见范围同步失败，请稍后重试。',
+    'DINGTALK_VISIBILITY_BUSY': '可见范围同步正在进行，请稍后重试。',
+    'DINGTALK_VISIBILITY_UNSAFE': '可见范围数据不安全，已停止同步。',
+    'DINGTALK_VISIBILITY_SYNC_PENDING': '钉钉工作台可见范围待同步，请点击“重试同步”。',
 }
 
 
@@ -163,6 +178,23 @@ def _day(value):
 
 def _now_day():
     return datetime.now(timezone.utc).astimezone(TZ).date()
+
+
+def _completion_at(kind, value):
+    """Completion time: the recorded field, else the same source the backfill verifies.
+
+    Execution tasks complete at their last accepted review; task_request records
+    complete at reply.submitted_at. Never inferred from created_at or unrelated fields.
+    """
+    stored = _parse(value.get('completed_at'))
+    if stored is not None:
+        return stored
+    if kind == 'task':
+        accepted = [item for item in value.get('reviews') or []
+                    if isinstance(item, dict) and item.get('decision') == 'accept']
+        return _parse(accepted[-1].get('updated_at')) if accepted else None
+    reply = value.get('reply') or {}
+    return _parse(reply.get('submitted_at')) if isinstance(reply, dict) else None
 
 
 def _owner_id(cfg):
@@ -355,17 +387,78 @@ def _candidates(db, cfg):
     return items
 
 
-def _delegate_ids(db, cfg):
+def _delegate_index(db, cfg):
     try:
         from app.delegate_grant import employee_for_actor, grants
-        result = set()
+        result = {}
         for row in grants(db, cfg):
             value = unpack(row)
             if value.get('enabled') is True:
-                result.add(employee_for_actor(value['actor_id']))
+                result[employee_for_actor(value['actor_id'])] = row
         return result
     except Exception:
-        return set()
+        return {}
+
+
+def _delegate_ids(db, cfg):
+    return set(_delegate_index(db, cfg))
+
+
+def _delegate_row(db, cfg, identifier):
+    """Return the newest grant row for a member, including a revoked row."""
+    try:
+        from app.delegate_grant import employee_for_actor, grants
+        rows = []
+        for row in grants(db, cfg):
+            value = unpack(row)
+            actor = value.get('actor_id')
+            if isinstance(actor, str) and actor.startswith('pilot-delegate-') \
+                    and employee_for_actor(actor) == identifier:
+                rows.append((row, value))
+        rows.sort(key=lambda pair: (pair[1].get('enabled') is True, pair[0].version), reverse=True)
+        return rows[0] if rows else (None, None)
+    except Exception:
+        return None, None
+
+
+def _grant_slots(db, cfg):
+    """Return the occupied grant slots as (slot, row, value), including revoked rows."""
+    from app.delegate_grant import lookup
+    result = []
+    for slot in (1, 2):
+        row = lookup(db, cfg, slot)
+        if row is not None:
+            result.append((slot, row, unpack(row)))
+    return result
+
+
+def _grant_slot_index(slots):
+    """Map member identifiers to their grant slot, including revoked rows."""
+    from app.delegate_grant import employee_for_actor
+    result = {}
+    for slot, row, value in slots:
+        actor = value.get('actor_id')
+        if isinstance(actor, str) and actor.startswith('pilot-delegate-'):
+            result[employee_for_actor(actor)] = (slot, row, value)
+    return result
+
+
+def _real_directory_member(item):
+    return (item.get('source') == 'directory' and item.get('synthetic') is False
+            and item.get('identity_source') == 'dingtalk'
+            and item.get('availability') == 'present')
+
+
+def _revoke_replay(db, grant_id, idempotency_key):
+    for row in db.scalars(select(Record).where(
+            Record.organization_id == ORG, Record.kind == 'audit').order_by(Record.created_at.desc())):
+        value = unpack(row)
+        details = value.get('details') if isinstance(value.get('details'), dict) else {}
+        if (value.get('event') == 'personal_leader_revoke'
+                and value.get('resource_id') == grant_id
+                and details.get('idempotency_key') == idempotency_key):
+            return value
+    return None
 
 
 def _settings_row(db):
@@ -379,7 +472,8 @@ def _settings(db):
     defaults = {
         'require_approval': True, 'new_member_role': 'employee',
         'new_member_view_scope': 'self', 'new_member_dispatch_scope': 'assigned',
-        'approval_baseline_at': None, 'note': None,
+        'approval_baseline_at': None, 'note': None, 'auto_archive_days': 90,
+        'auto_archive_effective_at': None,
     }
     if value.get('require_approval') is False:
         defaults['require_approval'] = False
@@ -393,8 +487,60 @@ def _settings(db):
         defaults['approval_baseline_at'] = value['approval_baseline_at']
     if isinstance(value.get('note'), str):
         defaults['note'] = value['note']
+    if isinstance(value.get('auto_archive_effective_at'), str):
+        defaults['auto_archive_effective_at'] = value['auto_archive_effective_at']
+    if 'auto_archive_days' in value:
+        stored = value['auto_archive_days']
+        if stored is None:
+            defaults['auto_archive_days'] = None
+        elif isinstance(stored, int) and not isinstance(stored, bool) and 30 <= stored <= 365:
+            defaults['auto_archive_days'] = stored
     defaults['version'] = row.version if row else 0
     return defaults
+
+
+def establish_auto_archive_effective(db, at=None):
+    """Persist the non-retroactive start of an enabled auto-archive window.
+
+    A fresh install has the documented default of 90 days but no stored
+    settings row, so the first scheduled check records "now" as the effective
+    start.  Existing rows that were saved before this field existed get the
+    same one-time anchor.  Returns the effective timestamp, or None when the
+    setting is off.
+    """
+    stamp = at.isoformat() if hasattr(at, 'isoformat') else (at or now())
+    db.execute(text('BEGIN IMMEDIATE'))
+    try:
+        row = _settings_row(db)
+        current = _settings(db)
+        if current['auto_archive_days'] is None:
+            db.rollback()
+            return None
+        if current['auto_archive_effective_at']:
+            db.rollback()
+            return current['auto_archive_effective_at']
+        cfg, _, scope = _cfg_scope()
+        value = {
+            'require_approval': current['require_approval'],
+            'new_member_role': current['new_member_role'],
+            'new_member_view_scope': current['new_member_view_scope'],
+            'new_member_dispatch_scope': current['new_member_dispatch_scope'],
+            'note': current['note'],
+            'approval_baseline_at': current['approval_baseline_at'],
+            'auto_archive_days': current['auto_archive_days'],
+            'auto_archive_effective_at': stamp,
+            'updated_at': now(), 'updated_by': 'system:auto_archive',
+            'organization_id': cfg['organization_id'], 'owner_scope_sha256': scope,
+        }
+        if row is None:
+            _record(db, SETTINGS, value, 'settings')
+        else:
+            m._cas(db, row, row.version, value)
+        db.commit()
+        return stamp
+    except Exception:
+        db.rollback()
+        raise
 
 
 def _sync_new_members(db, cfg, scope, user, candidates):
@@ -456,7 +602,11 @@ def _open_tasks(db, member_id):
 def _member_views(db, cfg, candidates):
     activity = _activity_index(db)
     open_index = _open_task_index(db)
-    delegates = _delegate_ids(db, cfg)
+    delegate_index = _delegate_index(db, cfg)
+    delegates = set(delegate_index)
+    grant_slots = _grant_slots(db, cfg)
+    grant_index = _grant_slot_index(grant_slots)
+    slots_used = len(grant_slots)
     owner = _owner_id(cfg)
     views = []
     for item in candidates:
@@ -476,13 +626,27 @@ def _member_views(db, cfg, candidates):
         if item['id'] in delegates and not is_owner:
             role = 'delegate'
         open_rows = open_index.get(item['id'], [])
+        can_assign = item['availability'] == 'present' and assignable(db, item['id'])
+        grant_slot = grant_index.get(item['id'])
+        pending = bool(grant_slot and grant_slot[2].get('enabled') is not True
+                       and grant_slot[2].get('visibility_pending') is True)
+        grantable, grant_blocker = False, None
+        if not is_owner and item['id'] not in delegates:
+            if grant_slot is None and slots_used >= 2:
+                grant_blocker = 'slots_full'
+            elif not _real_directory_member(item):
+                grant_blocker = 'real_directory'
+            elif not can_assign:
+                grant_blocker = 'task_permission'
+            else:
+                grantable = True
         views.append({
             'id': item['id'], 'name': item['name'],
             'department': item['department'], 'departments': item['departments'],
             'status': status, 'role': role,
             'role_label': {'admin': '管理员', 'delegate': '负责人', 'viewer': '只读', 'employee': '员工'}[role],
             'view_scope': policy['view_scope'], 'dispatch_scope': policy['dispatch_scope'],
-            'assignable': item['availability'] == 'present' and assignable(db, item['id']),
+            'assignable': can_assign,
             'login_enabled': is_owner or item['id'] in delegates,
             'availability': item['availability'],
             'account_activated': item.get('account_activated'),
@@ -494,8 +658,214 @@ def _member_views(db, cfg, candidates):
             'open_task_ids': [row.id for row in open_rows],
             'policy_version': policy['version'], 'policy_source': policy['source'],
             'policy_invalid': policy['invalid'], 'note': policy['note'],
+            'delegate_version': delegate_index[item['id']].version if item['id'] in delegate_index else None,
+            'delegate_slot': grant_slot[0] if grant_slot else None,
+            'delegate_slot_version': grant_slot[1].version if grant_slot else None,
+            'delegate_slots_used': slots_used,
+            'delegate_grantable': grantable,
+            'delegate_grant_blocker': grant_blocker,
+            'delegate_visibility_pending': pending,
+            'delegate_visibility_pending_code': (
+                grant_slot[2].get('visibility_pending_code') if pending else None),
+            'delegate_visibility_pending_at': (
+                grant_slot[2].get('visibility_pending_at') if pending else None),
         })
     return views
+
+
+def _grant_plan(db, cfg, identifier, body):
+    """Validate a grant without writing; safe to run in a preflight transaction."""
+    candidates = _candidates(db, cfg)
+    item = next((candidate for candidate in candidates if candidate['id'] == identifier), None)
+    if item is None:
+        _problem('ADMIN_MEMBER_UNKNOWN', 404)
+    if identifier == _owner_id(cfg):
+        _problem('ADMIN_OWNER_READ_ONLY', 403)
+    slots = _grant_slots(db, cfg)
+    slot_index = _grant_slot_index(slots)
+    own = slot_index.get(identifier)
+    if own is not None and own[2].get('enabled') is True:
+        return {'item': item, 'slot': own[0], 'own': own, 'row': own[1],
+                'value': own[2], 'version': own[1].version, 'already': True,
+                'review_ref': own[2].get('review_ref'), 'person': None,
+                'actor': own[2].get('actor_id'), 'native': None}
+    if own is None and len(slots) >= 2:
+        _problem('ADMIN_DELEGATE_SLOTS_FULL', 409, {
+            'slots': 2, 'used': len(slots),
+            'members': [{'slot': slot, 'name': value.get('name'),
+                         'enabled': value.get('enabled') is True}
+                        for slot, _row, value in slots],
+            'hint': '负责人席位固定为 2 个并已绑定原成员；如需恢复原负责人，请在该成员详情中重新授予。',
+        })
+    if not _real_directory_member(item):
+        _problem('ADMIN_DELEGATE_REAL_DIRECTORY_REQUIRED', 422, {
+            'member_id': identifier,
+            'hint': '仅企业钉钉通讯录中在职的真实成员可以成为负责人。',
+        })
+    from app.directory_provider import DirectoryError
+    from app.enterprise_directory import assignment_member
+    try:
+        person = assignment_member(db, identifier)
+    except DirectoryError as error:
+        code = str(error.args[0]) if error.args else 'DIRECTORY_UNAVAILABLE'
+        if code == 'ADMIN_MEMBER_NOT_ASSIGNABLE':
+            _problem('ADMIN_MEMBER_NOT_ASSIGNABLE', 422, {
+                'member_id': identifier,
+                'hint': '请先启用任务权限（员工角色、仅被下派）后再授予负责人。',
+            })
+        if code == 'DIRECTORY_EMPLOYEE_UNAVAILABLE':
+            _problem('ADMIN_DELEGATE_REAL_DIRECTORY_REQUIRED', 422, {
+                'member_id': identifier,
+                'hint': '成员不在最新的企业通讯录中或已离职。',
+            })
+        _problem('ADMIN_DELEGATE_DIRECTORY_UNAVAILABLE', 409, {'directory_code': code})
+    if person.get('identity_evidence') != 'dingtalk_readonly':
+        _problem('ADMIN_DELEGATE_REAL_DIRECTORY_REQUIRED', 422, {
+            'member_id': identifier,
+            'hint': '模拟账号不能授予负责人权限。',
+        })
+    from app.delegate_grant import actor_for_employee
+    actor = actor_for_employee(identifier)
+    other = next(((slot, row, value) for slot, row, value in slots
+                  if slot != (own[0] if own is not None else None)), None)
+    if other is not None and other[2].get('actor_id') == actor:
+        _problem('ADMIN_DELEGATE_IDENTITY_DUPLICATE', 409)
+    if own is not None:
+        if body.version != own[1].version:
+            _problem('ADMIN_VERSION_CONFLICT', 409)
+        slot = own[0]
+    else:
+        if body.version != 0:
+            _problem('ADMIN_VERSION_CONFLICT', 409)
+        slot = 1 if all(existing[0] != 1 for existing in slots) else 2
+    native = app_visibility.native_identifier(db, identifier, cfg)
+    return {'item': item, 'slot': slot, 'own': own,
+            'row': own[1] if own is not None else None,
+            'value': own[2] if own is not None else None,
+            'version': own[1].version if own is not None else 0,
+            'already': False, 'review_ref': None, 'person': person,
+            'actor': actor, 'native': native}
+
+
+def _visibility_target_added(visibility, error=None):
+    """Whether this grant attempt may have added the target to the provider."""
+    if isinstance(visibility, dict) and visibility.get('target_added') is True:
+        return True
+    details = getattr(error, 'details', None)
+    return isinstance(details, dict) and details.get('target_added') is True
+
+
+def _compensate_visibility(cfg, user, actor):
+    """Best-effort removal after a grant failed before its DB commit."""
+    if not isinstance(actor, str) or not actor:
+        return
+    try:
+        from app.delegate_grant import active
+        with app_visibility.lock(m.settings.state_dir):
+            # Re-check under the same lock a successful grant takes before its
+            # DB commit, so compensation cannot remove a re-granted delegate.
+            with Session() as check:
+                if active(check, cfg, actor):
+                    return
+            app_visibility.align(cfg, m.settings.state_dir, remove_actors=(actor,),
+                                 _locked=True)
+        with Session() as audit_db:
+            audit_db.execute(text('BEGIN IMMEDIATE'))
+            _audit(audit_db, user, 'delegate_visibility_compensated',
+                   '负责人授权失败，已回退钉钉工作台可见范围', None,
+                   {'via': 'admin_center'})
+            audit_db.commit()
+    except Exception:
+        try:
+            with Session() as audit_db:
+                audit_db.execute(text('BEGIN IMMEDIATE'))
+                _audit(audit_db, user, 'delegate_visibility_compensation_pending',
+                       '负责人授权失败，钉钉工作台可见范围回退待处理', None,
+                       {'via': 'admin_center'})
+                audit_db.commit()
+        except Exception:
+            pass
+
+
+def _revoke_visibility(cfg, user, grant_id, actor):
+    """Remove one revoked delegate from the micro-app; never fail the revoke."""
+    if not isinstance(actor, str) or not actor.startswith('pilot-delegate-'):
+        return {'state': 'pending', 'code': 'DINGTALK_VISIBILITY_SYNC_PENDING',
+                'message': MESSAGES['DINGTALK_VISIBILITY_SYNC_PENDING']}
+    try:
+        with app_visibility.lock(m.settings.state_dir):
+            # A grant that is re-enabled while the revoke was in flight keeps its
+            # visibility; only a still-revoked row may be removed.
+            with Session() as check:
+                row = check.get(Record, grant_id)
+                if row is None or row.organization_id != ORG:
+                    return {'state': 'pending', 'code': 'DINGTALK_VISIBILITY_SYNC_PENDING',
+                            'message': MESSAGES['DINGTALK_VISIBILITY_SYNC_PENDING']}
+                current = unpack(row)
+                if current.get('enabled') is True:
+                    if current.get('visibility_pending') is True:
+                        with Session() as db:
+                            db.execute(text('BEGIN IMMEDIATE'))
+                            row = db.get(Record, grant_id)
+                            if row is not None:
+                                value = unpack(row)
+                                if value.get('enabled') is True and value.get('visibility_pending') is True:
+                                    for key in ('visibility_pending', 'visibility_pending_at',
+                                                'visibility_pending_code'):
+                                        value.pop(key, None)
+                                    value['visibility_superseded_at'] = now()
+                                    m._cas(db, row, row.version, value)
+                                    _audit(db, user, 'delegate_visibility_superseded',
+                                           '负责人已重新授予，保留钉钉工作台可见范围', grant_id,
+                                           {'via': 'admin_center'})
+                                    db.commit()
+                    return {'state': 'skipped'}
+                if current.get('visibility_pending') is not True:
+                    return {'state': 'synced'}
+            result = app_visibility.align(cfg, m.settings.state_dir,
+                                           remove_actors=(actor,), _locked=True)
+            with Session() as db:
+                db.execute(text('BEGIN IMMEDIATE'))
+                row = db.get(Record, grant_id)
+                if row is None:
+                    db.rollback()
+                    return {'state': 'pending', 'code': 'DINGTALK_VISIBILITY_SYNC_PENDING',
+                            'message': MESSAGES['DINGTALK_VISIBILITY_SYNC_PENDING']}
+                value = unpack(row)
+                if value.get('enabled') is True:
+                    db.rollback()
+                    return {'state': 'skipped'}
+                if value.get('visibility_pending') is True:
+                    for key in ('visibility_pending', 'visibility_pending_at',
+                                'visibility_pending_code'):
+                        value.pop(key, None)
+                    value['visibility_synced_at'] = now()
+                    value['visibility_result'] = {'changed': result['changed'],
+                                                  'added': result['added'],
+                                                  'removed': result['removed']}
+                    m._cas(db, row, row.version, value)
+                    _audit(db, user, 'delegate_visibility_synced',
+                           '钉钉工作台可见范围已同步', grant_id,
+                           {'added': result['added'], 'removed': result['removed'],
+                            'via': 'admin_center'})
+                    db.commit()
+                else:
+                    db.rollback()
+            return {'state': 'synced'}
+    except app_visibility.VisibilityError as error:
+        try:
+            with Session() as db:
+                db.execute(text('BEGIN IMMEDIATE'))
+                _audit(db, user, 'delegate_visibility_pending',
+                       '钉钉工作台可见范围待同步', grant_id,
+                       {'code': error.code, 'via': 'admin_center'})
+                db.commit()
+        except Exception:
+            pass
+        return {'state': 'pending', 'code': error.code, 'message': error.message}
+    except Exception:
+        return {'state': 'pending', 'code': 'DINGTALK_VISIBILITY_SYNC_PENDING',
+                'message': MESSAGES['DINGTALK_VISIBILITY_SYNC_PENDING']}
 
 
 def _member_filter(views, query, department, status):
@@ -549,12 +919,39 @@ def _attention(value):
     return flags
 
 
-def _task_records(db):
-    for row in db.scalars(select(Record).where(
-            Record.organization_id == ORG, Record.kind.in_(('task', 'task_request')))
-            .order_by(Record.created_at.desc(), Record.id)):
+def _task_rows(db, *, archived=None):
+    """Task-like rows of this organization, narrowed by task_index when possible.
+
+    task_index only supplies candidates; _task_records keeps its Python
+    source_kind/acceptance/archive filter so the returned set never widens.
+    archived=False/True keeps active/history only; None keeps every row.
+    """
+    if task_index.available(db, ORG):
+        return task_index.load_records(db, task_index.select_ids(
+            db, organization_id=ORG, kinds=('task', 'task_request'),
+            source_kind=m.SOURCE, exclude_acceptance=True, archived=archived,
+            archive_org=True))
+    return db.scalars(select(Record).where(
+        Record.organization_id == ORG, Record.kind.in_(('task', 'task_request')))
+        .order_by(Record.created_at.desc(), Record.id))
+
+
+def _admin_task_row(db, identifier):
+    row = db.get(Record, identifier)
+    if row is None or row.organization_id != ORG or row.kind not in ('task', 'task_request'):
+        _problem('NOT_FOUND', 404)
+    value = unpack(row)
+    if value.get('source_kind') != m.SOURCE or value.get('acceptance_run_id'):
+        _problem('NOT_FOUND', 404)
+    return row
+
+
+def _task_records(db, *, archived=None):
+    for row in _task_rows(db, archived=archived):
         value = unpack(row)
         if value.get('source_kind') != m.SOURCE or value.get('acceptance_run_id'):
+            continue
+        if archived is not None and (m.archive_org_mark(value) is not None) != archived:
             continue
         yield row, value
 
@@ -599,6 +996,9 @@ def _task_view(row, value, recordings, attachments):
         'input_id': value.get('input_id'),
         'recording_id': recordings.get(value.get('input_id')),
         'attachments': attachments.get(row.id, 0),
+        'archived_at': (m.archive_org_mark(value) or {}).get('at'),
+        'archived_by': (m.archive_org_mark(value) or {}).get('by'),
+        'archived': m.archive_org_mark(value) is not None,
         'version': row.version,
     }
 
@@ -1051,6 +1451,18 @@ class MemberPatch(m.Strict):
     handover_to: str | None = Field(default=None, max_length=128)
 
 
+class DelegateRevoke(m.Strict):
+    version: int = Field(ge=0)
+    idempotency_key: str = Field(min_length=8, max_length=100)
+    handover_mode: Literal['keep', 'reassign'] | None = None
+    handover_to: str | None = Field(default=None, max_length=128)
+
+
+class DelegateGrant(m.Strict):
+    version: int = Field(ge=0)
+    idempotency_key: str = Field(min_length=8, max_length=100)
+
+
 class MembersBulk(m.Strict):
     ids: list[str] = Field(min_length=1, max_length=200)
     action: Literal['enable', 'disable']
@@ -1071,6 +1483,11 @@ class SettingsBody(m.Strict):
     new_member_view_scope: Literal['self'] = 'self'
     new_member_dispatch_scope: Literal['assigned', 'none'] = 'assigned'
     note: str | None = Field(default=None, max_length=500)
+
+
+class ArchiveSettingsBody(m.Strict):
+    version: int = Field(ge=0)
+    auto_archive_days: int | None
 
 
 def _csv(filename, header, rows):
@@ -1138,18 +1555,52 @@ def register(app, *, auth):
         views = _member_views(db, cfg, candidates)
         counts = _member_counts(views)
         now_at = datetime.now(timezone.utc)
+        window_start = now_at - timedelta(days=days)
+        today = now_at.astimezone(TZ).date()
         recordings = _recording_index(db)
         attachments = _attachment_counts(db)
-        tasks = [_task_view(row, value, recordings, attachments) for row, value in _task_records(db)]
-        in_window = [view for view in tasks if (_parse(view['created_at']) or now_at) >= now_at - timedelta(days=days)]
-        completed = sum(view['status'] == 'completed' for view in in_window)
+        tasks = []
+        # The fixed-range chart comes from task_index; the loop below only
+        # buckets in Python when the index is unavailable.
+        trend_data = task_trend.admin_sql(db, days, now_at)
+        created_by_day = {}
+        completed_by_day = {}
+        tasks_completed = 0
+        completed_unknown = 0
+        for row, value in _task_records(db):
+            view = _task_view(row, value, recordings, attachments)
+            tasks.append(view)
+            if trend_data is not None:
+                continue
+            created = _parse(view['created_at'])
+            created_day = _day(view['created_at'])
+            if created_day is not None:
+                created_by_day[created_day] = created_by_day.get(created_day, 0) + 1
+            if view['status'] != 'completed':
+                continue
+            completed_at = _completion_at(row.kind, value)
+            if completed_at is None or created is None or completed_at < created or completed_at > now_at:
+                completed_unknown += 1
+                continue
+            day = completed_at.astimezone(TZ).date().isoformat()
+            completed_by_day[day] = completed_by_day.get(day, 0) + 1
+            if completed_at >= window_start:
+                tasks_completed += 1
+        in_window = [view for view in tasks if (_parse(view['created_at']) or now_at) >= window_start]
+        completed_in_window = sum(view['status'] == 'completed' for view in in_window)
+        completion_rate = (round(completed_in_window * 100 / len(in_window), 1)
+                           if in_window else None)
         overdue = sum(view['overdue'] for view in tasks)
-        trend = []
-        for index in range(days - 1, -1, -1):
-            day = (_now_day() - timedelta(days=index)).isoformat()
-            created_that_day = [view for view in tasks if _day(view['created_at']) == day]
-            done_that_day = [view for view in created_that_day if view['status'] == 'completed']
-            trend.append({'date': day, 'created': len(created_that_day), 'completed': len(done_that_day)})
+        if trend_data is None:
+            trend = []
+            for index in range(days - 1, -1, -1):
+                day = (today - timedelta(days=index)).isoformat()
+                trend.append({'date': day, 'created': created_by_day.get(day, 0),
+                              'completed': completed_by_day.get(day, 0)})
+        else:
+            trend = trend_data['trend']
+            tasks_completed = trend_data['tasks_completed']
+            completed_unknown = trend_data['completed_unknown']
         departments = {}
         for view in views:
             name = '管理空间' if view['is_owner'] else (view['department'] or '未分配部门')
@@ -1180,7 +1631,12 @@ def register(app, *, auth):
                 'members_total': counts['all'], 'opened_members': counts['active'],
                 'assignable_members': counts['assignable'],
                 'active_members': sum(1 for view in views if view['last_active'] and (_parse(view['last_active']) or now_at) >= now_at - timedelta(days=7)),
-                'tasks_created': len(in_window), 'tasks_completed': completed,
+                'tasks_created': len(in_window), 'tasks_completed': tasks_completed,
+                'tasks_completed_created_in_window': completed_in_window,
+                'completion_rate': completion_rate,
+                'completion_rate_basis': 'created_in_window_status_completed',
+                'tasks_completed_unknown': completed_unknown,
+                'completion_basis': 'completed_at',
                 'tasks_overdue': overdue,
             },
             'trend': trend, 'departments': list(departments.values()),
@@ -1274,6 +1730,233 @@ def register(app, *, auth):
         updated = next((view for view in updated_views if view['id'] == identifier), None)
         return {'item': updated, 'handover_count': handed}
 
+    @app.post(prefix + '/members/{identifier}/delegate/revoke')
+    def revoke_delegate(identifier: str, body: DelegateRevoke, user=Depends(admin_user), db=Depends(m.dbdep)):
+        cfg, ctl, scope, grant = _admin(db, user)
+        db.execute(text('BEGIN IMMEDIATE'))
+        candidates = _candidates(db, cfg)
+        item = next((candidate for candidate in candidates if candidate['id'] == identifier), None)
+        if item is None:
+            _problem('ADMIN_MEMBER_UNKNOWN', 404)
+        if identifier == _owner_id(cfg):
+            _problem('ADMIN_OWNER_READ_ONLY', 403)
+        row, value = _delegate_row(db, cfg, identifier)
+        if row is None:
+            _problem('ADMIN_DELEGATE_NOT_FOUND', 404)
+        current_version = row.version
+        if value.get('enabled') is not True:
+            # A retried confirmation is a no-op.  The grant row version is the
+            # primary key; the audit replay lookup covers a retry that raced a
+            # later operator grant/revoke cycle.
+            if _revoke_replay(db, row.id, body.idempotency_key) is not None \
+                    or body.version == current_version:
+                db.commit()
+                visibility = (_revoke_visibility(cfg, user, row.id, value.get('actor_id'))
+                              if value.get('visibility_pending') is True
+                              else {'state': 'synced'})
+                updated_views = _member_views(db, cfg, _candidates(db, cfg))
+                updated = next((view for view in updated_views if view['id'] == identifier), None)
+                return {'item': updated, 'handover_count': 0,
+                        'review_ref': value.get('review_ref'), 'already_revoked': True,
+                        'visibility': visibility}
+            _problem('ADMIN_VERSION_CONFLICT', 409)
+        if body.version != current_version:
+            _problem('ADMIN_VERSION_CONFLICT', 409)
+        open_rows = _open_tasks(db, identifier)
+        if open_rows and not body.handover_mode:
+            _problem('ADMIN_MEMBER_HAS_OPEN_TASKS', 409, {
+                'open_tasks': len(open_rows),
+                'task_ids': [task.id for task in open_rows],
+                'hint': '请选择“保留现有任务”或“交接给其他成员”。',
+            })
+        if open_rows and body.handover_mode == 'reassign' and (
+                not body.handover_to or body.handover_to == identifier):
+            _problem('ADMIN_MEMBER_TARGET_INVALID', 422)
+        try:
+            from app.personal_auth import policy as read_policy
+            from app.personal_policy import PolicyError, authorization_commit, scope_hash
+            with authorization_commit(m.settings.state_dir):
+                fresh, fresh_ctl = read_policy()
+                if fresh_ctl != ctl or scope_hash(fresh) != scope:
+                    _problem('ADMIN_DELEGATE_SCOPE_CHANGED', 409)
+                audit = m._new(db, 'audit', {
+                    'event': 'personal_leader_revoke',
+                    'actor': m.actor(user),
+                    'resource_id': row.id,
+                    'details': {
+                        'member_id': identifier, 'member_name': item['name'],
+                        'actor_id': value.get('actor_id'), 'grant_version': current_version,
+                        'idempotency_key': body.idempotency_key, 'via': 'admin_center',
+                    },
+                })
+                review_ref = 'admin-center:' + audit.id
+                value['enabled'] = False
+                value['review_ref'] = review_ref
+                # The revoke is committed before any provider call.  A failed
+                # removal leaves this durable marker for retry/reconcile.
+                value['visibility_pending'] = True
+                value['visibility_pending_at'] = now()
+                value['visibility_pending_code'] = 'DINGTALK_VISIBILITY_SYNC_PENDING'
+                m._cas(db, row, body.version, value)
+                handed = 0
+                if open_rows and body.handover_mode == 'reassign':
+                    handed = _reassign(db, cfg, user, identifier, body.handover_to, open_rows)
+                audit_value = unpack(audit)
+                audit_value['details'].update({
+                    'review_ref': review_ref, 'grant_version': row.version,
+                    'handover': body.handover_mode, 'handover_count': handed,
+                })
+                m._cas(db, audit, audit.version, audit_value)
+                _audit(db, user, 'delegate_revoked', item['name'] + ' · 负责人权限已撤销',
+                       identifier, {'grant_version': row.version, 'review_ref': review_ref,
+                                    'handover': body.handover_mode, 'handover_count': handed})
+                _scope_cache_clear(db)
+                # This request authenticated as the owner (or a delegate) and the
+                # middleware pinned the pre-revoke grant snapshot.  The revoke is
+                # the authorization change those guards protect, so drop the
+                # stale guard instead of failing the commit it just performed.
+                db.info.pop('delegate_grant_guard', None)
+                db.info.pop('pair_owner_revision', None)
+                db.commit()
+        except Problem:
+            db.rollback()
+            raise
+        except PolicyError:
+            db.rollback()
+            _problem('AUTHORIZATION_COMMIT_BUSY', 503)
+        visibility = _revoke_visibility(cfg, user, row.id, value.get('actor_id'))
+        updated_views = _member_views(db, cfg, _candidates(db, cfg))
+        updated = next((view for view in updated_views if view['id'] == identifier), None)
+        return {'item': updated, 'handover_count': handed,
+                'review_ref': review_ref, 'already_revoked': False,
+                'visibility': visibility}
+
+    @app.post(prefix + '/members/{identifier}/delegate/grant')
+    def grant_delegate(identifier: str, body: DelegateGrant, user=Depends(admin_user), db=Depends(m.dbdep)):
+        cfg, ctl, scope, grant = _admin(db, user)
+        from app.personal_policy import PolicyError, authorization_commit, scope_hash
+        db.execute(text('BEGIN IMMEDIATE'))
+        try:
+            plan = _grant_plan(db, cfg, identifier, body)
+            db.commit()
+        except Problem:
+            db.rollback()
+            raise
+        except app_visibility.VisibilityError as error:
+            db.rollback()
+            _problem(error.code, error.status, error.details, error.message)
+        if plan['already']:
+            updated_views = _member_views(db, cfg, _candidates(db, cfg))
+            updated = next((view for view in updated_views if view['id'] == identifier), None)
+            return {'item': updated, 'slot': plan['slot'],
+                    'review_ref': plan['review_ref'], 'already_granted': True,
+                    'visibility': {'state': 'synced', 'changed': False}}
+        visibility = None
+        try:
+            with app_visibility.lock(m.settings.state_dir):
+                visibility = app_visibility.align(
+                    cfg, m.settings.state_dir,
+                    add_native=(plan['native'],), _locked=True)
+                db.execute(text('BEGIN IMMEDIATE'))
+                try:
+                    fresh = _grant_plan(db, cfg, identifier, body)
+                    if fresh['already']:
+                        db.commit()
+                        updated_views = _member_views(db, cfg, _candidates(db, cfg))
+                        updated = next((view for view in updated_views if view['id'] == identifier), None)
+                        return {'item': updated, 'slot': fresh['slot'],
+                                'review_ref': fresh['review_ref'],
+                                'already_granted': True,
+                                'visibility': {'state': 'synced',
+                                               'changed': bool(visibility.get('changed'))}}
+                    if fresh['slot'] != plan['slot'] or fresh['version'] != plan['version'] \
+                            or fresh['native'] != plan['native']:
+                        db.rollback()
+                        _problem('ADMIN_VERSION_CONFLICT', 409)
+                    item, own = fresh['item'], fresh['own']
+                    actor, slot, person = fresh['actor'], fresh['slot'], fresh['person']
+                    from app.delegate_grant import KIND, key
+                    from app.personal_auth import policy as read_policy
+                    with authorization_commit(m.settings.state_dir):
+                        fresh_policy, fresh_ctl = read_policy()
+                        if fresh_ctl != ctl or scope_hash(fresh_policy) != scope:
+                            _problem('ADMIN_DELEGATE_SCOPE_CHANGED', 409)
+                        audit = m._new(db, 'audit', {
+                            'event': 'personal_leader_grant',
+                            'actor': m.actor(user),
+                            'resource_id': own[1].id if own is not None else None,
+                            'details': {
+                                'member_id': identifier, 'member_name': item['name'],
+                                'actor_id': actor, 'slot': slot,
+                                'grant_version': own[1].version if own is not None else 0,
+                                'idempotency_key': body.idempotency_key, 'via': 'admin_center',
+                            },
+                        })
+                        review_ref = 'admin-center:' + audit.id
+                        if own is not None:
+                            next_value = dict(own[2])
+                            next_value.update({'enabled': True, 'actor_id': actor,
+                                               'name': person.get('name') or item['name'],
+                                               'review_ref': review_ref})
+                            for stale in ('visibility_pending', 'visibility_pending_at',
+                                          'visibility_pending_code'):
+                                next_value.pop(stale, None)
+                            next_value['visibility_synced_at'] = now()
+                            m._cas(db, own[1], body.version, next_value)
+                            row = own[1]
+                        else:
+                            row = m._new(db, KIND, {
+                                'enabled': True, 'actor_id': actor,
+                                'name': person.get('name') or item['name'],
+                                'review_ref': review_ref,
+                                'visibility_synced_at': now(),
+                            }, key(cfg, slot))
+                        audit_value = unpack(audit)
+                        audit_value['resource_id'] = row.id
+                        audit_value['details'].update({'review_ref': review_ref,
+                                                       'grant_version': row.version})
+                        m._cas(db, audit, audit.version, audit_value)
+                        _audit(db, user, 'delegate_granted', item['name'] + ' · 负责人权限已授予',
+                               identifier, {'grant_version': row.version, 'review_ref': review_ref,
+                                            'slot': slot,
+                                            'visibility': {'added': visibility.get('added', 0),
+                                                           'removed': visibility.get('removed', 0)}})
+                        _scope_cache_clear(db)
+                        # The request authenticated as the owner and the grant itself is
+                        # the authorization change, so discard any pre-change guard.
+                        db.info.pop('delegate_grant_guard', None)
+                        db.info.pop('pair_owner_revision', None)
+                        db.commit()
+                except BaseException:
+                    db.rollback()
+                    raise
+        except PolicyError:
+            db.rollback()
+            if _visibility_target_added(visibility):
+                _compensate_visibility(cfg, user, plan.get('actor'))
+            _problem('AUTHORIZATION_COMMIT_BUSY', 503)
+        except Problem as error:
+            db.rollback()
+            if _visibility_target_added(visibility, error):
+                _compensate_visibility(cfg, user, plan.get('actor'))
+            raise
+        except app_visibility.VisibilityError as error:
+            db.rollback()
+            if _visibility_target_added(visibility, error):
+                _compensate_visibility(cfg, user, plan.get('actor'))
+            _problem(error.code, error.status, error.details, error.message)
+        except Exception as error:
+            db.rollback()
+            if _visibility_target_added(visibility, error):
+                _compensate_visibility(cfg, user, plan.get('actor'))
+            raise
+        updated_views = _member_views(db, cfg, _candidates(db, cfg))
+        updated = next((view for view in updated_views if view['id'] == identifier), None)
+        return {'item': updated, 'slot': slot, 'review_ref': review_ref,
+                'already_granted': False,
+                'visibility': {'state': 'synced',
+                               'changed': bool(visibility.get('changed'))}}
+
     @app.post(prefix + '/members/bulk')
     def bulk_members(body: MembersBulk, user=Depends(admin_user), db=Depends(m.dbdep)):
         cfg, ctl, scope, grant = _admin(db, user)
@@ -1366,21 +2049,28 @@ def register(app, *, auth):
     @app.get(prefix + '/tasks')
     def tasks(days: int = Query(7, ge=1, le=14), department: str = Query('', max_length=80),
               status: str = Query('all', max_length=24), query: str = Query('', max_length=200),
+              scope: str = 'all',
               page: int = Query(1, ge=1), page_size: int = Query(50, ge=1, le=100),
               user=Depends(admin_user), db=Depends(m.dbdep)):
         _admin(db, user)
+        archived = m.scope_archived(scope)
         now_at = datetime.now(timezone.utc)
         recordings = _recording_index(db)
         attachments = _attachment_counts(db)
         rows = []
         all_views = []
-        for row, value in _task_records(db):
+        for row, value in _task_records(db, archived=archived):
             view = _task_view(row, value, recordings, attachments)
             all_views.append(view)
-            if _task_matches(view, days=days, department=department, status=status, query=query, now_at=now_at):
+            # History is the complete archived set: the 1-14 day recency filter
+            # only applies to current (all/active) work.  Paging keeps it small.
+            match_days = None if archived is True else days
+            if _task_matches(view, days=match_days, department=department, status=status, query=query, now_at=now_at):
                 rows.append(view)
         items, total = _paginate(rows, page, page_size)
-        window = [view for view in all_views if (_parse(view['created_at']) or now_at) >= now_at - timedelta(days=days)]
+        window = all_views if archived is True else [
+            view for view in all_views
+            if (_parse(view['created_at']) or now_at) >= now_at - timedelta(days=days)]
         return {
             'items': items, 'total': total, 'page': page, 'page_size': page_size,
             'summary': {
@@ -1402,6 +2092,49 @@ def register(app, *, auth):
         if value.get('source_kind') != m.SOURCE:
             _problem('NOT_FOUND', 404)
         return _task_detail(db, row, value, user)
+
+    @app.post(prefix + '/tasks/{identifier}/archive')
+    def archive_task(identifier: str, body: m.KeyedVersion, user=Depends(admin_user),
+                     db=Depends(m.dbdep)):
+        _admin(db, user)
+        row = _admin_task_row(db, identifier)
+        key, signature, replay = m._request(db, user, 'admin-archive:' + identifier, body)
+        if replay is not None:
+            return replay
+        changed = m.archive_mutate(db, row, user, body, True, org=True)
+        if changed:
+            _audit(db, user, 'task_archived', '归档任务', identifier,
+                   {'status': unpack(row).get('status')})
+        response = {'item': _task_view(row, unpack(row), _recording_index(db), _attachment_counts(db)),
+                    'archived': True}
+        m._new(db, 'mvp_idempotency', {'signature': signature, 'response': response}, key)
+        db.commit()
+        return response
+
+    @app.post(prefix + '/tasks/{identifier}/restore')
+    def restore_task(identifier: str, body: m.KeyedVersion, user=Depends(admin_user),
+                     db=Depends(m.dbdep)):
+        _admin(db, user)
+        row = _admin_task_row(db, identifier)
+        key, signature, replay = m._request(db, user, 'admin-restore:' + identifier, body)
+        if replay is not None:
+            return replay
+        changed = m.archive_mutate(db, row, user, body, False, org=True)
+        if changed:
+            _audit(db, user, 'task_restored', '恢复任务', identifier,
+                   {'status': unpack(row).get('status')})
+        response = {'item': _task_view(row, unpack(row), _recording_index(db), _attachment_counts(db)),
+                    'archived': False}
+        m._new(db, 'mvp_idempotency', {'signature': signature, 'response': response}, key)
+        db.commit()
+        return response
+
+    @app.get(prefix + '/export/tasks.csv')
+    def export_tasks_csv(scope: str = 'all', date_from: str | None = Query(None, alias='from'),
+                         date_to: str | None = Query(None, alias='to'), user=Depends(admin_user)):
+        from app import task_export
+        params = task_export.prepare(user, 'admin', scope=scope, date_from=date_from, date_to=date_to)
+        return task_export.response(params, user)
 
     # -------------------------------------------------------- dispatch quality
     @app.get(prefix + '/dispatch-quality.csv')
@@ -1624,6 +2357,61 @@ def register(app, *, auth):
                 'failed': failed, 'protected_unchanged': True}
 
     # ------------------------------------------------------------------ settings
+    @app.get(prefix + '/archive-settings')
+    def archive_settings(user=Depends(admin_user), db=Depends(m.dbdep)):
+        _admin(db, user)
+        value = _settings(db)
+        days = value['auto_archive_days']
+        return {'version': value['version'], 'auto_archive_days': days,
+                'auto_archive_effective_at': value['auto_archive_effective_at'],
+                'default_days': 90, 'minimum_days': 30, 'maximum_days': 365,
+                'enabled': days is not None}
+
+    @app.put(prefix + '/archive-settings')
+    def save_archive_settings(body: ArchiveSettingsBody, user=Depends(admin_user),
+                              db=Depends(m.dbdep)):
+        cfg, ctl, scope, grant = _admin(db, user)
+        days = body.auto_archive_days
+        if days is not None and not 30 <= days <= 365:
+            _problem('ADMIN_INVALID_FILTER', 422, {'field': 'auto_archive_days'})
+        db.execute(text('BEGIN IMMEDIATE'))
+        row = _settings_row(db)
+        current = _settings(db)
+        if body.version != current['version']:
+            _problem('ADMIN_VERSION_CONFLICT', 409)
+        effective_at = current['auto_archive_effective_at']
+        if days is None:
+            effective_at = None
+        elif current['auto_archive_days'] is None or not effective_at:
+            # Enabling (or the first save) starts the non-retroactive window now.
+            effective_at = now()
+        value = {
+            'require_approval': current['require_approval'],
+            'new_member_role': current['new_member_role'],
+            'new_member_view_scope': current['new_member_view_scope'],
+            'new_member_dispatch_scope': current['new_member_dispatch_scope'],
+            'note': current['note'],
+            'approval_baseline_at': current['approval_baseline_at'],
+            'auto_archive_days': days,
+            'auto_archive_effective_at': effective_at,
+            'updated_at': now(), 'updated_by': m.actor(user),
+            'organization_id': cfg['organization_id'], 'owner_scope_sha256': scope,
+        }
+        if row is None:
+            _record(db, SETTINGS, value, 'settings')
+        else:
+            m._cas(db, row, row.version, value)
+        _scope_cache_clear(db)
+        _audit(db, user, 'archive_setting_saved', '保存自动归档设置', None,
+               {'auto_archive_days': days})
+        db.commit()
+        value = _settings(db)
+        return {'saved': True, 'version': value['version'],
+                'auto_archive_days': value['auto_archive_days'],
+                'auto_archive_effective_at': value['auto_archive_effective_at'],
+                'default_days': 90, 'minimum_days': 30, 'maximum_days': 365,
+                'enabled': value['auto_archive_days'] is not None}
+
     @app.get(prefix + '/settings')
     def settings(user=Depends(admin_user), db=Depends(m.dbdep)):
         cfg, ctl, scope, grant = _admin(db, user)
@@ -1645,8 +2433,10 @@ def register(app, *, auth):
             'new_member_view_scope': value['new_member_view_scope'],
             'new_member_dispatch_scope': value['new_member_dispatch_scope'],
             'note': value['note'], 'approval_baseline_at': value['approval_baseline_at'],
+            'auto_archive_days': value['auto_archive_days'],
             'editable': {'require_approval': True, 'new_member_role': True,
                          'new_member_view_scope': False, 'new_member_dispatch_scope': True,
+                         'auto_archive_days': False,
                          'time_defaults': False, 'notifications': False, 'directory': False},
             'time_defaults': {
                 'work_start': '09:00', 'lunch': '12:00', 'afternoon': '17:00',
@@ -1681,6 +2471,8 @@ def register(app, *, auth):
             'new_member_dispatch_scope': body.new_member_dispatch_scope,
             'note': body.note,
             'approval_baseline_at': current['approval_baseline_at'],
+            'auto_archive_days': current['auto_archive_days'],
+            'auto_archive_effective_at': current['auto_archive_effective_at'],
             'updated_at': now(), 'updated_by': m.actor(user),
             'organization_id': cfg['organization_id'], 'owner_scope_sha256': scope,
         }
@@ -1734,21 +2526,28 @@ def register(app, *, auth):
         if category not in ('admin', 'business', 'all'):
             _problem('ADMIN_INVALID_FILTER', 422, {'field': 'category'})
         rows = []
+        # No LIMIT: a silent 5000-row cutoff made /audit totals and audit.csv
+        # wrong.  Columns are selected instead of whole ORM rows so a large
+        # audit trail does not fill the session identity map.
         if category in ('admin', 'all'):
-            for row in db.scalars(select(Record).where(Record.organization_id == ORG, Record.kind == AUDIT)
-                                  .order_by(Record.created_at.desc()).limit(5000)):
-                value = unpack(row)
-                rows.append({'id': row.id, 'at': row.created_at, 'category': 'admin',
+            for row_id, at, data in db.execute(
+                    select(Record.id, Record.created_at, Record.data)
+                    .where(Record.organization_id == ORG, Record.kind == AUDIT)
+                    .order_by(Record.created_at.desc())):
+                value = json.loads(data)
+                rows.append({'id': row_id, 'at': at, 'category': 'admin',
                              'action': value.get('action'), 'summary': value.get('summary'),
                              'actor': value.get('actor'), 'target_id': value.get('target_id'),
                              'details': value.get('details')})
         if category in ('business', 'all'):
-            for row in db.scalars(select(Record).where(Record.organization_id == ORG, Record.kind == 'audit')
-                                  .order_by(Record.created_at.desc()).limit(5000)):
-                value = unpack(row)
+            for row_id, at, data in db.execute(
+                    select(Record.id, Record.created_at, Record.data)
+                    .where(Record.organization_id == ORG, Record.kind == 'audit')
+                    .order_by(Record.created_at.desc())):
+                value = json.loads(data)
                 if value.get('source_kind') != m.SOURCE:
                     continue
-                rows.append({'id': row.id, 'at': row.created_at, 'category': 'business',
+                rows.append({'id': row_id, 'at': at, 'category': 'business',
                              'action': value.get('event'), 'summary': value.get('event'),
                              'actor': value.get('actor'), 'target_id': value.get('resource_id'),
                              'details': value.get('details')})

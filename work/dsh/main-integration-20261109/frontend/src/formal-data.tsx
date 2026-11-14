@@ -15,6 +15,9 @@ export type Task = {
   reply?:{content?:string; result?:string; confirmation_outcome?:string; submitted_at?:string; outcome_recorded?:boolean};
   source?:{audio_url?:string; text?:string; transcript_origin?:string; recording_id?:string};
   preview_files?:{name:string;submitted_at:string}[]; input_id?:string; timeline?:Event[]; attachments?:unknown[];
+  created_at?:string; updated_at?:string; completed_at?:string; cancelled_at?:string;
+  archived_at?:string; archived_by?:Person; restored_at?:string; restored_by?:Person; archived?:boolean;
+  archive_prompt?:{eligible:boolean;dismissed:boolean};
 };
 export type Page<T> = {items:T[]; total:number; page:number; page_size:number};
 export type List<T> = {items:T[]};
@@ -58,7 +61,8 @@ export function Pager({data,onPage}:{data:Page<unknown>;onPage:(page:number)=>vo
     <span>第 {data.page} / {Math.ceil(data.total/data.page_size)} 页 · 共 {data.total} 条</span>
     <button disabled={data.page*data.page_size >= data.total} onClick={()=>onPage(data.page+1)}>下一页</button></div>;
 }
-export type Target = {kind:'task'|'review'|'supplement'|'push'|'recording'|'input'|'person'|'employee';id:string;employeeStatus?:string};
+export type TaskHint = {kind?:string;relationship?:'received'|'sent';sent_by_me?:boolean};
+export type Target = {kind:'task'|'review'|'supplement'|'push'|'recording'|'input'|'person'|'employee';id:string;employeeStatus?:string;taskHint?:TaskHint};
 export function TaskRows({items,open}:{items:Task[];open:(target:Target)=>void}) {
   if (!items.length) return <Empty/>;
   return <>{items.map(task=>{
@@ -67,10 +71,10 @@ export function TaskRows({items,open}:{items:Task[];open:(target:Target)=>void})
     const flags=[...new Set([...(task.attention??[]),...(task.status==='awaiting_acceptance'?['review']:[])])];
     const flagStyles:Record<string,[string,string]>={blocked:['amber','受阻'],overdue:['red','逾期'],due_soon:['gold','临期'],review:['violet','待验收']};
     return <a className="task-row formal-task-row" key={task.id} href={task.kind==='draft'?'#page=drafts':'?task_id='+idPath(task.id)}
-      onClick={event=>{if(event.button===0&&!event.metaKey&&!event.ctrlKey&&!event.shiftKey&&!event.altKey){event.preventDefault();open({kind:task.kind==='draft'?'input':'task',id:task.id});}}}>
+      onClick={event=>{if(event.button===0&&!event.metaKey&&!event.ctrlKey&&!event.shiftKey&&!event.altKey){event.preventDefault();open({kind:task.kind==='draft'?'input':'task',id:task.id,taskHint:task.kind==='draft'?undefined:{kind:task.kind,relationship:task.relationship,sent_by_me:task.sent_by_me}});}}}>
       <div className="task-row-head"><span className={'status '+task.status}>{(task.kind==='execution'&&task.status==='open'&&task.receipt?.state==='unacknowledged'?'待接受':task.relationship==='received'&&task.status==='awaiting_acceptance'?'待对方验收':statuses[task.status])||'状态待核对'}</span><span className="kind-label">{task.relationship==='received'?'我收到的 · ':'我发出的 · '}{kinds[task.kind]||'工作台事项'}</span><ChevronRight aria-hidden="true" size={16}/></div>
       <h3>{task.title}</h3>
-      <div className="task-tags">{flags.map(flag=>flagStyles[flag]&&<span key={flag} className={'tag '+flagStyles[flag][0]}>{flag==='review'&&task.relationship==='received'?'待对方验收':flagStyles[flag][1]}</span>)}</div>
+      <div className="task-tags">{flags.map(flag=>flagStyles[flag]&&<span key={flag} className={'tag '+flagStyles[flag][0]}>{flag==='review'&&task.relationship==='received'?'待对方验收':flagStyles[flag][1]}</span>)}{(task.archived||task.archived_at)&&<span className="tag gold">已归档</span>}</div>
       <div className="task-row-foot">{task.assignee?.name&&<><span className="avatar small">{task.assignee.name.slice(-2)}</span><span>{task.assignee.name}</span></>}
         {task.due_at&&<span className="due"><Clock aria-hidden="true" size={12}/>{fmt(task.due_at)}</span>}
         {progress!==undefined&&<b style={{color:`color-mix(in srgb, ${color}, var(--progress-ink) 48%)`}}>{progress}%</b>}</div>
@@ -123,7 +127,7 @@ export function assertId<T extends {id:string;version:number}>(value:T,id:string
   if (value.id !== id || !Number.isSafeInteger(value.version)) throw Error('服务端记录与当前详情不一致');
   return value;
 }
-export function readTask(api:FormalApi,id:string,signal:AbortSignal) {
-  return readUnifiedTask(api,id,signal).then(value=>assertId(value,id));
+export function readTask(api:FormalApi,id:string,signal:AbortSignal,hint?:TaskHint) {
+  return readUnifiedTask(api,id,signal,hint).then(value=>assertId(value,id));
 }
 export const definitelyRejected = (error:unknown): error is ApiError => error instanceof ApiError && error.status >= 400 && error.status < 500;

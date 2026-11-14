@@ -122,6 +122,10 @@ def allowed(method,path):
     if method=='POST' and (path=='/api/v1/leader/messages/bulk' or re.fullmatch('/api/v1/leader/tasks/'+uid+'/messages',path)):return True
     if method=='GET' and re.fullmatch('/api/v1/leader/tasks/'+uid+'/messages/receipts/'+uid,path):return True
     if method=='GET' and re.fullmatch('/api/v1/employee/(?:tasks/'+uid+'/(?:progress|ack)-receipts|requests/'+uid+'/reply-receipts)/[A-Za-z0-9_-]{8,100}',path):return True
+    if method=='GET' and path in ('/api/v1/leader/tasks.csv','/api/v1/employee/tasks.csv'):return True
+    if method=='GET' and path=='/api/v1/employee/archive-prompts':return True
+    if method=='POST' and re.fullmatch(r'/api/v1/(?:leader|employee)/tasks/'+uid+r'/(?:archive|restore)',path):return True
+    if method=='POST' and re.fullmatch(r'/api/v1/employee/tasks/'+uid+r'/archive-prompt/dismiss',path):return True
     if method=='GET' and (path in ('/api/v1/employee/session','/api/v1/employee/tasks','/api/v1/employee/profile','/api/v1/employee/messages','/api/v1/employee/requests') or re.fullmatch('/api/v1/employee/(?:tasks|requests)/'+uid,path)):return True
     if method=='POST' and (path=='/api/v1/employee/messages/bulk' or re.fullmatch('/api/v1/employee/requests/'+uid+'/reply',path) or re.fullmatch('/api/v1/employee/tasks/'+uid+'/(?:progress|ack)',path) or re.fullmatch('/api/v1/demo-mvp/tasks/'+uid+'/review',path)):return True
     if method=='POST' and (path=='/api/v1/leader/capture-pairs' or re.fullmatch(r'/api/v1/leader/capture-pairs/[a-f0-9-]{36}/(?:approve|revoke)',path) or re.fullmatch(r'/api/v1/leader/recordings/[a-f0-9-]{36}/confirm-capture',path)):return True

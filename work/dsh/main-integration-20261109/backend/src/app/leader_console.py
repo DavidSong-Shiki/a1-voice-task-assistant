@@ -14,6 +14,7 @@ from pydantic import Field
 from sqlalchemy import select
 
 from app import demo_mvp as m
+from app import task_index, task_trend
 from app.models import Record,now
 from app.service import unpack
 from app.config import settings
@@ -41,10 +42,25 @@ class Upload(m.Keyed):
     size:int
     mime_type:str
 
-def own_rows(db,user,kinds):
+def own_rows(db,user,kinds,*,indexed=True,archived=None):
+    """Rows created by this leader, optionally narrowed by task_index first.
+
+    The task_index query only supplies candidates: the same Python check below
+    decides what is returned on both paths.  shadow_check passes indexed=False
+    so its drift comparison does not read the index it is checking.
+    archived=False/True adds an active/history filter; None keeps every row.
+    """
     m._leader(user)
-    return [r for r in db.scalars(select(Record).where(Record.organization_id==m.ORG,Record.kind.in_(kinds)).order_by(Record.created_at.desc(),Record.id))
-            if unpack(r).get('source_kind')==m.SOURCE and unpack(r).get('created_by',{}).get('id')==user['id']]
+    if indexed and task_index.available(db,m.ORG) and set(kinds)<=set(task_index.TASK_KINDS):
+        rows=task_index.load_records(db,task_index.select_ids(db,organization_id=m.ORG,kinds=kinds,
+                                                             source_kind=m.SOURCE,creator_id=user['id'],
+                                                             archived=archived,
+                                                             archive_user_id=user['id']))
+    else:
+        rows=db.scalars(select(Record).where(Record.organization_id==m.ORG,Record.kind.in_(kinds)).order_by(Record.created_at.desc(),Record.id))
+    return [r for r in rows
+            if unpack(r).get('source_kind')==m.SOURCE and unpack(r).get('created_by',{}).get('id')==user['id']
+            and (archived is None or (m.archive_mark(unpack(r),user) is not None)==archived)]
 
 def boundary(value,end=False):
     if value is None:return None
@@ -82,10 +98,11 @@ def source(db,user,value):
 
 def item(db,user,row):
     value=m._view(row);value['kind']='execution' if row.kind=='task' else value['request_kind']
+    value.update(m.archive_state(value,user))
     value['attention']=attention(value);value['updated_at']=updated(value,row.created_at);value['source']=source(db,user,value)
     return value
 
-def scoped_items(db,user):return [item(db,user,r) for r in own_rows(db,user,('task','task_request'))]
+def scoped_items(db,user,archived=None):return [item(db,user,r) for r in own_rows(db,user,('task','task_request'),archived=archived)]
 
 def counts(db,user,items):
     result={k:0 for k in ('execution','report','confirmation','overdue','due_soon','blocked','needs_review')}
@@ -173,8 +190,9 @@ def register(app,*,auth):
         return {'contract_version':'leader.v2','validation':validation,'workflow':workflow,'notifications':notifications,'user':user,'scope':{'organization_id':m.ORG,'visibility':'created_by_current_leader'},'recording':{'max_bytes':MAX_BYTES,'allowed_mime_types':list(MIMES),'transcription_provider':cap['provider'],'external_upload_enabled':cap['external_upload_enabled'],'transcription':cap},'simulation':True}
 
     @app.get(prefix+'/tasks')
-    def tasks(q:str=Query('',max_length=200),status:str='all',person_id:str|None=None,department:str|None=None,due_from:str|None=None,due_to:str|None=None,attention_filter:str=Query('all',alias='attention'),kind:str='all',page:int=Query(1,ge=1),page_size:int=Query(50,ge=1,le=100),user=Depends(auth),db=Depends(m.dbdep)):
-        values=scoped_items(db,user);summary=counts(db,user,values);lower=boundary(due_from);upper=boundary(due_to,True)
+    def tasks(q:str=Query('',max_length=200),status:str='all',person_id:str|None=None,department:str|None=None,due_from:str|None=None,due_to:str|None=None,attention_filter:str=Query('all',alias='attention'),kind:str='all',scope:str='all',page:int=Query(1,ge=1),page_size:int=Query(50,ge=1,le=100),user=Depends(auth),db=Depends(m.dbdep)):
+        archived=m.scope_archived(scope)
+        values=scoped_items(db,user,archived);summary=counts(db,user,values);lower=boundary(due_from);upper=boundary(due_to,True)
         if lower and upper and lower>upper:m.fail('INVALID_DATE_FILTER')
         if kind not in ('all','execution','report','confirmation') or attention_filter not in ('all','overdue','due_soon','blocked'):m.fail('INVALID_TASK_FILTER')
         def match(v):
@@ -191,13 +209,32 @@ def register(app,*,auth):
     def overview(user=Depends(auth),db=Depends(m.dbdep)):
         return {'counts':counts(db,user,scoped_items(db,user)),'scope':{'organization_id':m.ORG,'visibility':'created_by_current_leader'},'transcription_provider':'not_configured'}
 
+    @app.get(prefix+'/trend')
+    def trend(user=Depends(auth),db=Depends(m.dbdep)):
+        # The fixed range the leader screen shows is the current Monday-Sunday
+        # week, so this endpoint takes no days parameter.
+        m._leader(user)
+        result=task_trend.leader(db,user)
+        return {'contract_version':'leader.trend.v1','range':'current_week',
+                'days':result['trend'],
+                'stats':{'tasks_completed':result['tasks_completed'],
+                         'tasks_completed_unknown':result['completed_unknown'],
+                         'completion_basis':'completed_at'},
+                'scope':{'organization_id':m.ORG,'visibility':'created_by_current_leader'}}
+
     @app.get(prefix+'/attention')
-    def needs_attention(user=Depends(auth),db=Depends(m.dbdep)):
-        all_items=scoped_items(db,user);values=[{**v,'reason':v['attention']} for v in all_items if v['attention']]
+    def needs_attention(drafts_only:bool=Query(False),user=Depends(auth),db=Depends(m.dbdep)):
+        all_items=scoped_items(db,user);values=[] if drafts_only else [{**v,'reason':v['attention']} for v in all_items if v['attention']]
         for r in own_rows(db,user,('input',)):
             v=m._view(r)
             if v['state']=='draft':values.append({**v,'kind':'draft','title':v['text'][:90],'status':'needs_review','reason':['needs_review']})
         return {'items':values,'counts':counts(db,user,all_items)}
+
+    @app.get(prefix+'/tasks.csv')
+    def export_tasks(scope:str='all',date_from:str|None=Query(None,alias='from'),date_to:str|None=Query(None,alias='to'),user=Depends(auth)):
+        from app import task_export
+        params=task_export.prepare(user,'leader',scope=scope,date_from=date_from,date_to=date_to)
+        return task_export.response(params,user)
 
     @app.get(prefix+'/tasks/{identifier}')
     def detail(identifier:str,user=Depends(auth),db=Depends(m.dbdep)):
@@ -209,6 +246,22 @@ def register(app,*,auth):
             from app.task_attachments import task_detail
             value.update(task_detail(db,identifier,user))
         return value
+
+    @app.post(prefix+'/tasks/{identifier}/archive')
+    def archive_task(identifier:str,body:m.KeyedVersion,user=Depends(auth),db=Depends(m.dbdep)):
+        m._leader(user)
+        replay,context=m.archive_apply(db,user,identifier,body,archived=True,creator_only=True,route_prefix='leader')
+        if replay is not None:return replay
+        key,signature,row=context
+        return m._finish(db,key,signature,{'item':item(db,user,row),'archived':True})
+
+    @app.post(prefix+'/tasks/{identifier}/restore')
+    def restore_task(identifier:str,body:m.KeyedVersion,user=Depends(auth),db=Depends(m.dbdep)):
+        m._leader(user)
+        replay,context=m.archive_apply(db,user,identifier,body,archived=False,creator_only=True,route_prefix='leader')
+        if replay is not None:return replay
+        key,signature,row=context
+        return m._finish(db,key,signature,{'item':item(db,user,row),'archived':False})
 
     @app.get(prefix+'/history')
     def dispatch_history(q:str=Query('',max_length=200),page:int=Query(1,ge=1),page_size:int=Query(50,ge=1,le=100),user=Depends(auth),db=Depends(m.dbdep)):

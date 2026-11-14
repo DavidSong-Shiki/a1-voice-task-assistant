@@ -57,6 +57,8 @@ export const api = {
   members: (params) => request(admin + '/members' + query(params)),
   member: (id) => request(admin + '/members/' + encodeURIComponent(id)),
   updateMember: (id, body) => request(admin + '/members/' + encodeURIComponent(id), { method: 'PATCH', body }),
+  revokeDelegate: (id, body) => request(admin + '/members/' + encodeURIComponent(id) + '/delegate/revoke', { method: 'POST', body }),
+  grantDelegate: (id, body) => request(admin + '/members/' + encodeURIComponent(id) + '/delegate/grant', { method: 'POST', body }),
   bulkMembers: (body) => request(admin + '/members/bulk', { method: 'POST', body }),
   tasks: (params) => request(admin + '/tasks' + query(params)),
   task: (id) => request(admin + '/tasks/' + encodeURIComponent(id)),
@@ -66,6 +68,8 @@ export const api = {
   cleanup: (body) => request(admin + '/storage/cleanup', { method: 'POST', body }),
   settings: () => request(admin + '/settings'),
   saveSettings: (body) => request(admin + '/settings', { method: 'PUT', body }),
+  archiveSettings: () => request(admin + '/archive-settings'),
+  saveArchiveSettings: (body) => request(admin + '/archive-settings', { method: 'PUT', body }),
   audit: (params) => request(admin + '/audit' + query(params)),
 };
 

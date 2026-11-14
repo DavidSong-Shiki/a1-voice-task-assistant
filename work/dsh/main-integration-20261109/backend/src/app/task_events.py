@@ -7,7 +7,7 @@ from app.service import unpack
 
 EMPLOYEE_EVENTS={'assignment','instruction','returned','accepted'}
 LEADER_EVENTS={'acknowledged','progress','submitted'}
-TITLES={'assignment':'收到任务','instruction':'指令已更新','returned':'退回补充','accepted':'验收通过','acknowledged':'员工已接收任务','progress':'员工更新进度','submitted':'待领导验收'}
+TITLES={'assignment':'收到任务','instruction':'指令已更新','returned':'任务已退回补充','accepted':'任务已验收完成','acknowledged':'员工已接收任务','progress':'员工更新进度','submitted':'待领导验收'}
 
 def context():
  from app.personal_auth import policy
@@ -44,6 +44,13 @@ def flush(db):
   if revisions:item['trial_grant_versions']=revisions
   eligible=recipient is not None
   title=TITLES[item['type']];text=v['title']
+  if item['type']=='accepted':
+   leader=(item.get('actor') or {}).get('name') or '领导'
+   text=leader+'已确认「'+str(v.get('title') or '任务')+'」完成，任务已正式结束。可在 A1 中归档。'
+  if item['type']=='returned':
+   leader=(item.get('actor') or {}).get('name') or '领导'
+   reason=str(((v.get('reviews') or [{}])[-1] or {}).get('reason') or '')
+   text=leader+'已退回「'+str(v.get('title') or '任务')+'」，请补充后重新提交。'+(('退回说明：'+reason) if reason else '')
   if item['type']=='progress':text+=' · '+str(v.get('progress_percent',0))+'%（仍在处理）'
   if row.kind=='task_request':
    title='收到汇报请求' if item['type']=='assignment' and v['request_kind']=='report' else ('收到确认请求' if item['type']=='assignment' else '收到事项回复')
@@ -52,7 +59,15 @@ def flush(db):
   if attachment_ids:
    from app.task_attachments import link
    link(db,row.id,event,user,attachment_ids)
-  if not eligible:continue # Never create a delivery addressed to another actual employee.
+  if not eligible:
+   # No inbox without a verified route. The one exception is the explicit,
+   # default-off accepted-completion switch, which may enqueue the assignee only
+   # after re-verifying identity and the current non-synthetic directory.
+   if item['type']=='accepted' and role=='employee':
+    from app.owner_push import accepted_receiver_enabled, accepted_receiver_target, enqueue, policy
+    receiver=accepted_receiver_target(db,cfg,v)
+    if receiver and receiver!=owner and accepted_receiver_enabled(policy()[2]):enqueue(db,event,['employee'],receiver,ctl)
+   continue
   if role=='employee':
    kind='assignment' if item['type']=='assignment' else 'instruction' if item['type']=='instruction' else 'review'
    index=0 if kind=='assignment' else len(v.get('command_history',[]))-1 if kind=='instruction' else len(v.get('reviews',[]))-1

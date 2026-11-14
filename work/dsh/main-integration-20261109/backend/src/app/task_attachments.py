@@ -433,7 +433,7 @@ def register(app,role,auth):
 
     @app.put(path)
     async def upload(task_id:str,identifier:str,req:Request,user=Depends(auth),db=Depends(m.dbdep)):
-        scoped_task(db,task_id,user)
+        m.reject_archived(unpack(scoped_task(db,task_id,user)),user)
         db.rollback()
         label,extension=filename(req.headers.get('X-A1-Filename',''))
         limits=capabilities()
@@ -457,7 +457,7 @@ def register(app,role,auth):
             db.rollback()
             db.execute(text('BEGIN IMMEDIATE'))
             db.info['employee_commit_guard']()
-            scoped_task(db,task_id,user)
+            m.reject_archived(unpack(scoped_task(db,task_id,user)),user)
             existing=db.get(Record,identifier)
             if existing:
                 current=unpack(attachment(db,task_id,identifier))
@@ -508,7 +508,7 @@ def register(app,role,auth):
     @app.delete(path)
     def remove(task_id:str,identifier:str,user=Depends(auth),db=Depends(m.dbdep)):
         db.execute(text('BEGIN IMMEDIATE'))
-        scoped_task(db,task_id,user)
+        m.reject_archived(unpack(scoped_task(db,task_id,user)),user)
         row=attachment(db,task_id,identifier)
         value=unpack(row)
         if not same_uploader(value,user):

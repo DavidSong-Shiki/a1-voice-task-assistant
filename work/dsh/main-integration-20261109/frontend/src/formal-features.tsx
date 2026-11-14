@@ -4,6 +4,7 @@ import {EmployeePage} from './EmployeePage';
 import {RecordingTimeline} from './RecordingTimeline';
 import {recordingGuidance,recordingStatus} from './recording-feedback';
 import {ReceivedActions} from './unified-received';
+import {ArchivePromptSheet} from './archive-prompt';
 import {ArrowRight,AudioLines,FileText,Folder,RefreshCw,Search,ChevronRight,X,Trash2,Users,Clock,Check} from 'lucide-react';
 import {Button,Checkbox,ProgressBar} from 'antd-mobile';
 import {useEditorState,useLocalEdit} from './formal-editor';
@@ -18,7 +19,7 @@ import {createDirectoryService} from './baseline/directory-service.js';
 import {createRecordingManagementState,renderRecordingManagement} from './baseline/recording-management.js';
 import {renderPersonSelection} from './baseline/person-selection.js';
 import {ApiError,scopedDirectory,FormalApi,csrf,idPath,leader,type Config,type Session} from './formal-api';
-import {Empty,Read,TaskRows,assertId,definitelyRejected,fmt,kinds,readTask,sameAudio,statuses,useLoad,useMutation,type List,type Page,type Person,type Target,type Task} from './formal-data';
+import {Empty,Read,TaskRows,assertId,definitelyRejected,fmt,kinds,readTask,sameAudio,statuses,useLoad,useMutation,type List,type Page,type Person,type Target,type Task,type TaskHint} from './formal-data';
 
 const confirmationLabels:Record<string,string>={confirmed:'已确认',unconfirmed:'无法核实',exception:'核实有异常'};
 const directoryReviewCodes=new Set(['DIRECTORY_VERSION_CHANGED','DIRECTORY_REVIEW_REQUIRED','DIRECTORY_STALE','DIRECTORY_SYNC_RUNNING','DIRECTORY_SYNC_FAILED','DIRECTORY_NOT_READY']);
@@ -42,10 +43,40 @@ export function LegacyHost({mount,revision,className=''}:{mount:(root:HTMLDivEle
   },[revision]);
   return <div className={`formal-legacy ${className}`} ref={ref}/>;
 }
-export function TaskDetail({api,session,id,refresh,open,reviewOpen=false,supplementOpen=false,onClose,onSettled}:WithOpen & {session:Session;id:string;refresh:()=>void;reviewOpen?:boolean;supplementOpen?:boolean;onClose?:()=>void;onSettled?:()=>void}) {
+function TaskArchiveButton({api,task,onChanged,onReload,onError}:{api:FormalApi;task:Task;onChanged:(value:Task)=>void;onReload:()=>void;onError:(message:string)=>void}) {
+  const mutation=useMutation();
+  const key=useRef('');
+  const archived=Boolean(task.archived||task.archived_at);
+  const eligible=task.status==='completed'||task.status==='cancelled';
+  if(!archived&&!eligible)return null;
+  const toggle=()=>{
+    if(mutation.busy)return;
+    key.current ||= crypto.randomUUID();
+    const idempotency_key=key.current;
+    void mutation.run(async()=>{
+      const path=(task.relationship==='received'?'/api/v1/employee/tasks/':'/api/v1/leader/tasks/')+idPath(task.id)+(archived?'/restore':'/archive');
+      try {
+        const value=await api.api<{item:Task;archived:boolean}>(path,{version:task.version,idempotency_key});
+        key.current='';
+        onError('');
+        onChanged({...task,...value.item,archived:value.archived,archived_at:value.archived?(value.item.archived_at??task.archived_at):undefined,archived_by:value.archived?(value.item.archived_by??task.archived_by):undefined});
+      } catch(error) {
+        onError(error instanceof ApiError?error.message:'操作失败，请稍后重试。');
+        if(error instanceof ApiError&&error.status<500)key.current='';
+        if(error instanceof ApiError&&error.code==='VERSION_CONFLICT')onReload();
+        throw error;
+      }
+    });
+  };
+  return <div className="detail-archive-action">
+    <Button size="small" className="detail-archive" loading={mutation.busy} disabled={mutation.busy} onClick={toggle}>{archived?'恢复':'归档'}</Button>
+  </div>;
+}
+export function TaskDetail({api,session,id,refresh,open,reviewOpen=false,supplementOpen=false,onClose,onSettled,hint}:WithOpen & {session:Session;id:string;refresh:()=>void;reviewOpen?:boolean;supplementOpen?:boolean;onClose?:()=>void;onSettled?:()=>void;hint?:TaskHint}) {
   const [reload,setReload]=useState(0);
   const [acceptedTask,setAcceptedTask]=useState<Task|null>(null);
-  const state=useLoad(id+':'+reload,signal=>readTask(api,id,signal));
+  const [archiveError,setArchiveError]=useState('');
+  const state=useLoad(id+':'+reload,signal=>readTask(api,id,signal,hint));
   const attachmentRole='leader';
   const transport=useMemo(()=>attachmentTransport({role:attachmentRole,fetcher:api.request,csrf,current:()=>api.current}),[api,attachmentRole]);
   const attachmentDrafts=useMemo(()=>createAttachmentDrafts(),[api,id]);
@@ -66,13 +97,16 @@ export function TaskDetail({api,session,id,refresh,open,reviewOpen=false,supplem
         clear:()=>attachmentDrafts.clear(key)};
     };
     const audio=sameAudio(task.source?.audio_url);
+    const archived=Boolean(task.archived||task.archived_at);
     return <div className="detail-grid"><div>
-      <section className="panel detail-summary"><div className="task-row-head"><span className={'status '+task.status}>{(task.kind==='execution'&&task.status==='open'&&task.receipt?.state==='unacknowledged'?'待接受':statuses[task.status])||'状态待核对'}</span><span className="kind-label">{kinds[task.kind]||'工作台事项'}</span></div><h2>{task.title}</h2><p className="subnote">{task.relationship==='received'?`${task.created_by?.name??'同事'} → 我 · 我负责处理`:`我 → ${task.assignee?.name??'负责人'} · 我发起的安排`}</p>
+      <section className="panel detail-summary"><div className="task-row-head"><span className={'status '+task.status}>{(task.kind==='execution'&&task.status==='open'&&task.receipt?.state==='unacknowledged'?'待接受':statuses[task.status])||'状态待核对'}</span><span className="kind-label">{kinds[task.kind]||'工作台事项'}</span></div>{archiveError&&<p className="error-banner" role="alert">{archiveError}</p>}<h2>{task.title}</h2><p className="subnote">{task.relationship==='received'?`${task.created_by?.name??'同事'} → 我 · 我负责处理`:`我 → ${task.assignee?.name??'负责人'} · 我发起的安排`}</p>
+        {archived&&<p className="subnote detail-archived-label" role="status"><span className="tag gold">已归档</span> 任务为只读，恢复后可继续处理。</p>}
         <div className="detail-meta">{task.assignee?.name&&<><span className="avatar">{task.assignee.name.slice(-2)}</span><div><strong>{task.assignee.name}</strong><small>{task.assignee.department} · 负责人</small></div></>}<span>截止时间<strong>{task.no_due?'无截止时间':fmt(task.due_at)||'未提供'}</strong></span></div>
         {task.relationship!=='received'&&task.kind==='execution'&&Number.isInteger(task.progress_percent)&&<><div className="progress-title"><span>实际进度</span><strong>{task.progress_percent}<small>%</small></strong></div><ProgressBar percent={task.progress_percent!} style={{'--track-width':'9px'}}/></>}
-        {(task.relationship!=='received'||task.sent_by_me)&&showAttachments&&binding&&<TaskActions {...{api,task,binding,open,supplementOpen,onClose,onSettled,refresh}} attachments={options('instruction')}/>}
+        {(task.relationship!=='received'||task.sent_by_me)&&!archived&&showAttachments&&binding&&<TaskActions {...{api,task,binding,open,supplementOpen,onClose,onSettled,refresh}} attachments={options('instruction')}/>}
+        <TaskArchiveButton api={api} task={task} onReload={retry} onError={setArchiveError} onChanged={value=>{setAcceptedTask({...task,...value});refresh();}}/>
       </section>
-      {task.relationship==='received'&&<ReceivedActions task={task} api={api} onAccepted={value=>setAcceptedTask({...task,...value})} refresh={()=>{retry();refresh();}}/>}
+      {task.relationship==='received'&&!archived&&<ReceivedActions task={task} api={api} onAccepted={value=>setAcceptedTask({...task,...value})} refresh={()=>{retry();refresh();}}/>}
       {task.kind==='execution'&&<section className="panel formal-panel"><h2>进度与成果</h2>
         {task.progress?.length?[...task.progress].reverse().map((entry,i)=><div className="formal-entry" key={i}><small>{fmt(entry.updated_at)}</small><p>{entry.content}</p>
           {entry.artifact&&<p>成果 {entry.artifact}</p>}{entry.blockers&&<p>阻塞 {entry.blockers}</p>}
@@ -82,15 +116,24 @@ export function TaskDetail({api,session,id,refresh,open,reviewOpen=false,supplem
       {(task.kind==='confirmation'||task.kind==='report')&&<section className="panel formal-panel"><h2>{task.relationship==='received'?(task.kind==='confirmation'?'我的确认回复':'我的汇报结果'):(task.kind==='confirmation'?'员工确认结果':'员工汇报')}</h2>
         {task.reply?<><small>{fmt(task.reply.submitted_at)}</small><p>{task.reply.content}</p>{task.kind==='confirmation'?<p>{task.result_schema==='confirmation.v1'?(confirmationLabels[task.reply.confirmation_outcome??'']||'暂无可核对的确认结论'):`历史格式回复：${task.reply.result||task.reply.content||'未提供'}`}</p>:task.reply.result&&<p>{task.reply.result}</p>}</>:<Empty>暂无员工回复</Empty>}</section>}
       {task.kind==='execution'&&<section className="panel formal-panel"><h2>领导验收</h2>{task.reviews?.map((entry,i)=><div className="formal-entry" key={i}><p>{entry.decision==='accept'?'通过':'退回'} · {entry.reason}</p><LegacyHost mount={root=>renderAttachments(root,attachmentsForEvent(task.attachments,entry))}/></div>)}
-        {showAttachments&&binding&&canReview&&<Button className="review-entry-solid" color="primary" onClick={()=>open({kind:'review',id})}>验收处理</Button>}
-        {showAttachments&&binding&&reviewOpen&&<ReviewSheet {...{api,task,binding,onClose,onSettled}} attachments={options('review')} reload={()=>{retry();refresh();}}/>}
+        {showAttachments&&binding&&canReview&&!archived&&<Button className="review-entry-solid" color="primary" onClick={()=>open({kind:'review',id})}>验收处理</Button>}
+        {showAttachments&&binding&&reviewOpen&&!archived&&<ReviewSheet {...{api,task,binding,onClose,onSettled}} attachments={options('review')} reload={()=>{retry();refresh();}}/>}
       </section>}
       </div><aside><section className="panel formal-panel trace"><h2>来源与附件</h2>{task.source?.text&&<p className="original-text">{task.source.text}</p>}{audio&&<audio controls src={audio} preload="none"/>}
         {(task.relationship!=='received'||task.sent_by_me)&&task.input_id&&<button onClick={()=>open({kind:'input',id:task.input_id!})}>查看原始指令</button>}
         <LegacyHost mount={root=>renderAttachments(root,task.attachments??[])}/>
         <details><summary>操作轨迹</summary>{task.timeline?.map((event,i)=><p key={i}>{fmt(event.created_at)} · {event.event} · {event.actor?.name}</p>)}</details></section></aside>
+      <TaskArchivePrompt api={api} task={task} onResolved={()=>{retry();refresh();}}/>
     </div>;
   }}</Read>;
+}
+function TaskArchivePrompt({api,task,onResolved}:{api:FormalApi;task:Task;onResolved:()=>void}) {
+  const [visible,setVisible]=useState(true);
+  if(!visible||task.status!=='completed'||task.archive_prompt?.eligible!==true)return null;
+  const accepted=task.reviews?.filter(entry=>entry.decision==='accept').map(entry=>entry.updated_at??entry.reviewed_at).filter((value):value is string=>!!value).sort().slice(-1)[0];
+  return <ArchivePromptSheet api={api} single
+    items={[{id:task.id,title:task.title,version:task.version,issuer:task.created_by?.name,issuer_id:task.created_by?.id,accepted_at:accepted??task.completed_at}]}
+    onArchived={()=>onResolved()} onClose={()=>{setVisible(false);onResolved();}}/>;
 }
 function TaskActions({api,task,binding,open,supplementOpen,onClose,onSettled,refresh,attachments}:WithOpen & {task:Task;binding:string;supplementOpen:boolean;onClose?:()=>void;onSettled?:()=>void;refresh:()=>void;attachments:unknown}) {
   const [edit,setEdit]=useState({dirty:false,busy:false,error:false});

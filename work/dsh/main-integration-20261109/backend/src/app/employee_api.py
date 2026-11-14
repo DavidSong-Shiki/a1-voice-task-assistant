@@ -5,6 +5,7 @@ from fastapi import Depends,Request,Query
 from pydantic import Field
 from sqlalchemy import select,text
 from app import demo_mvp as m
+from app import task_index
 from app.models import Record,now
 from app.service import unpack
 from app.enterprise_directory import stable_id
@@ -24,10 +25,81 @@ def task(db,identifier,user):
  if not owned(unpack(row),user):m.fail('NOT_FOUND',404)
  return row
 
-def tasks(db,user):
- result=[r for r in db.scalars(select(Record).where(Record.organization_id==m.ORG,Record.kind=='task').order_by(Record.created_at.desc(),Record.id)) if owned(unpack(r),user)]
+def candidates(db,user,kinds,*,indexed=True,archived=None):
+ """Rows of these kinds that can belong to this user, one query per path.
+
+ task_index cannot express the task_delegates() grant check, so for a delegate
+ employee it is only a superset pre-filter: owned() still decides every row.
+ shadow_check passes indexed=False so its drift comparison does not read the
+ index it is checking.  archived=False/True keeps active/history only; None
+ keeps every row (the pre-item-7 default).
+ """
+ if indexed and task_index.available(db,m.ORG) and set(kinds)<=set(task_index.TASK_KINDS):
+  return task_index.load_records(db,task_index.select_ids(db,organization_id=m.ORG,kinds=kinds,source_kind=m.SOURCE,assignee_id=user['id'],exclude_acceptance=True,assignee_identity_evidence='dingtalk_readonly',assignee_identity_organization_id=user['identity_organization_id'],archived=archived,archive_user_id=user['id']))
+ rows=list(db.scalars(select(Record).where(Record.organization_id==m.ORG,Record.kind.in_(kinds)).order_by(Record.created_at.desc(),Record.id)))
+ if archived is None:return rows
+ return [r for r in rows if (m.archive_mark(unpack(r),user) is not None)==archived]
+
+def scoped(db,identifier,user):
+ """Load a task or task_request the employee may see (same owned() scope)."""
+ row=db.get(Record,identifier)
+ if not row or row.organization_id!=m.ORG or row.kind not in ('task','task_request'):m.fail('NOT_FOUND',404)
+ row=m._get(db,identifier,row.kind,user)
+ if not owned(unpack(row),user):m.fail('NOT_FOUND',404)
+ return row
+
+def tasks(db,user,*,indexed=True,archived=None):
+ result=[r for r in candidates(db,user,('task',),indexed=indexed,archived=archived) if owned(unpack(r),user)]
  if len(result)>LIMIT:m.fail('EMPLOYEE_TASK_SET_TOO_LARGE',503)
  return result
+
+def _stamp(value):
+ return value.isoformat() if hasattr(value,'isoformat') else value
+
+def _after(after_created,after_id):
+ if after_created is None and after_id is None:return None
+ if not after_created or not after_id:m.fail('INVALID_TASK_CURSOR')
+ return (after_created,after_id)
+
+def paged(db,user,kinds,*,archived,limit,after,accept):
+ """One keyset page of this employee's records, newest created_at first.
+
+ The default employee listing (no limit) keeps its historical full response.
+ This helper is additive: task_index.select_page supplies the keyset, owned()
+ and accept() still decide every returned row.  The cursor advances over the
+ raw candidates (not just accepted rows), so filtered rows can never be
+ skipped between pages.  Without the index the same ordering is applied in
+ Python for small fallback databases.
+ """
+ after=_after(*after)
+ if task_index.available(db,m.ORG) and set(kinds)<=set(task_index.TASK_KINDS):
+  rows=[];cursor=after;batch=max(limit,100);more=False
+  while len(rows)<limit:
+   pairs=task_index.select_page(db,organization_id=m.ORG,kinds=kinds,source_kind=m.SOURCE,assignee_id=user['id'],exclude_acceptance=True,assignee_identity_evidence='dingtalk_readonly',assignee_identity_organization_id=user['identity_organization_id'],archived=archived,archive_user_id=user['id'],after=cursor,limit=batch)
+   if not pairs:more=False;break
+   by_id={r.id:r for r in task_index.load_records(db,[p[1] for p in pairs])}
+   for pair in pairs:
+    row=by_id.get(pair[1])
+    if row is None or not owned(unpack(row),user):continue
+    if not accept(row):continue
+    rows.append(row)
+    if len(rows)>=limit:
+     return rows,(_stamp(pair[0]),pair[1]),True
+   cursor=(pairs[-1][0],pairs[-1][1]);more=len(pairs)==batch
+  if not rows:return [],None,False
+  return rows,None,False
+ all_rows=[r for r in candidates(db,user,kinds,indexed=False,archived=archived) if owned(unpack(r),user)]
+ ordered=sorted(sorted(all_rows,key=lambda r:r.id),key=lambda r:str(getattr(r,'created_at','')),reverse=True)
+ if after is not None:
+  ordered=[r for r in ordered if str(getattr(r,'created_at',''))<after[0] or (str(getattr(r,'created_at',''))==after[0] and r.id>after[1])]
+ result=[]
+ for row in ordered:
+  if not accept(row):continue
+  result.append(row)
+  if len(result)>=limit:break
+ has_more=len(ordered)>len(result)
+ nxt=(str(getattr(result[-1],'created_at','')),result[-1].id) if result and has_more else None
+ return result,nxt,has_more
 
 def reasons(value):
  from datetime import datetime,timezone
@@ -46,8 +118,26 @@ def receipt(value):
  state='acknowledged' if ack else 'legacy_started' if value.get('progress') or value.get('reviews') or value.get('status')!='open' else 'unacknowledged'
  return {'state':state,'acknowledged_at':ack.get('at') if ack else None,'acknowledged_by':ack.get('actor') if ack else None}
 
-def view(row):
- value=m._view(row);return {**value,'attention':reasons(value),'receipt':receipt(value)}
+def accepted(value):
+ """True only for a completed task the leader accepted (not a request reply)."""
+ return value.get('status')=='completed' and any(review.get('decision')=='accept' for review in value.get('reviews') or [])
+
+def accepted_at(value):
+ stamps=[review.get('updated_at') for review in value.get('reviews') or [] if review.get('decision')=='accept']
+ return max((stamp for stamp in stamps if stamp),default=value.get('completed_at') or value.get('updated_at'))
+
+def prompt_state(value,user):
+ marks=value.get('archive_prompt_dismissed_for') or {}
+ dismissed=bool(marks.get(user['id'])) if isinstance(marks,dict) else False
+ archived=m.archive_mark(value,user) is not None
+ return {'eligible':bool(accepted(value) and not archived and not dismissed),'dismissed':dismissed}
+
+def view(row,user=None):
+ value=m._view(row)
+ if user is not None:
+  value.update(m.archive_state(value,user))
+  value['archive_prompt']=prompt_state(value,user)
+ return {**value,'attention':reasons(value),'receipt':receipt(value)}
 
 def inbox_rows(db,user,role="employee"):
  return [r for r in db.scalars(select(Record).where(Record.organization_id==m.ORG,Record.kind=='mvp_notice')) if unpack(r).get(role+'_inbox') is True and unpack(r).get('recipient_id')==user['id'] and unpack(r).get('owner_scope_sha256')==user['owner_scope_sha256']]
@@ -59,7 +149,16 @@ def sync_messages(db,user):
   title=(history[0].get('before',{}).get('title') if history else None) or v['title']
   events.append((row.id,'assignment',0,{'at':row.created_at,'title':'收到任务','text':title}))
   for i,item in enumerate(history):events.append((row.id,'instruction',i,{'at':item.get('at',row.created_at),'title':'指令已更新','text':item.get('after',{}).get('title',v['title'])}))
-  for i,item in enumerate(v.get('reviews',[])):events.append((row.id,'review',i,{'at':item.get('updated_at',row.created_at),'title':'验收通过' if item['decision']=='accept' else '退回补充','text':item['reason']}))
+  for i,item in enumerate(v.get('reviews',[])):
+   leader=str((item.get('author') or {}).get('name') or '领导')
+   if item['decision']=='accept':
+    event_title='任务已验收完成'
+    event_text=leader+'已确认「'+str(v.get('title') or '任务')+'」完成，任务已正式结束。可在 A1 中归档。'
+   else:
+    event_title='任务已退回补充'
+    reason=str(item.get('reason') or '')
+    event_text=leader+'已退回「'+str(v.get('title') or '任务')+'」，请补充后重新提交。'+('退回说明：'+reason if reason else '')
+   events.append((row.id,'review',i,{'at':item.get('updated_at',row.created_at),'title':event_title,'text':event_text}))
  if len(events)>LIMIT:m.fail('EMPLOYEE_MESSAGE_SET_TOO_LARGE',503)
  existing={r.dedup for r in inbox_rows(db,user)}
  for task_id,kind,index,event in events:
@@ -152,31 +251,102 @@ def register(application,*,profile_provider=None):
   enabled=effective_role_enabled(policy()[2],'employee')
   return {'contract_version':VERSION,'mode':'personal_pilot','scope':'self','organization':{'id':user['identity_organization_id']},'user':{k:user[k] for k in ('id','role','name','department','identity_kind','access_scope','actor_binding_sha256') if k in user},'can_switch_to_leader':True,'external_notifications_enabled':enabled,'notification_scope':'verified_two_person_self' if user.get('access_scope') else 'verified_owner_only','other_employee_delivery_enabled':False,'capabilities':{'tasks':True,'progress':True,'messages':True,'profile':True,'ack':True},'csrf_cookie':personal_auth.CSRF}
  @application.get(prefix+'/tasks')
- def listing(q:str=Query('',max_length=200),status:str='all',attention:str='all',user=Depends(employee),db=Depends(m.dbdep)):
+ def listing(q:str=Query('',max_length=200),status:str='all',attention:str='all',scope:str='all',limit:int|None=Query(None,ge=1,le=200),after_created:str|None=None,after_id:str|None=None,user=Depends(employee),db=Depends(m.dbdep)):
   if status not in ('all','open','in_progress','returned','awaiting_acceptance','completed') or attention not in ('all','needs_attention'):m.fail('INVALID_TASK_FILTER')
-  items=[]
-  for row in tasks(db,user):
-   v=view(row);content='\n'.join([v['title'],v.get('description') or '',v.get('current_blockers',{}).get('text') or '',*[p.get('content','')+' '+(p.get('artifact') or '') for p in v.get('progress',[])],*[h.get('after',{}).get('title','') for h in v.get('command_history',[])],*[r['reason'] for r in v.get('reviews',[])]])
-   if (status=='all' or v['status']==status) and (attention=='all' or v['attention']) and q.casefold() in content.casefold():items.append(v)
-  check(db);return {'contract_version':VERSION,'items':items,'complete':True,'total':len(items)}
+  archived=m.scope_archived(scope)
+  def accept(row):
+   v=view(row,user);content='\n'.join([v['title'],v.get('description') or '',v.get('current_blockers',{}).get('text') or '',*[p.get('content','')+' '+(p.get('artifact') or '') for p in v.get('progress',[])],*[h.get('after',{}).get('title','') for h in v.get('command_history',[])],*[r['reason'] for r in v.get('reviews',[])]])
+   return (status=='all' or v['status']==status) and (attention=='all' or v['attention']) and q.casefold() in content.casefold()
+  if limit is None:
+   items=[]
+   for row in tasks(db,user,archived=archived):
+    if accept(row):items.append(view(row,user))
+   check(db);return {'contract_version':VERSION,'items':items,'complete':True,'total':len(items)}
+  rows,next_cursor,has_more=paged(db,user,('task',),archived=archived,limit=limit,after=(after_created,after_id),accept=accept)
+  check(db)
+  return {'contract_version':VERSION,'items':[view(r,user) for r in rows],'complete':not has_more,'total':None,'page_size':limit,'has_more':has_more,'next_created':next_cursor[0] if next_cursor else None,'next_id':next_cursor[1] if next_cursor else None}
+ @application.get(prefix+'/tasks.csv')
+ def export_tasks(scope:str='all',date_from:str|None=Query(None,alias='from'),date_to:str|None=Query(None,alias='to'),user=Depends(employee)):
+  from app import task_export
+  params=task_export.prepare(user,'employee',scope=scope,date_from=date_from,date_to=date_to)
+  return task_export.response(params,user)
  @application.get(prefix+'/tasks/{identifier}')
  def detail(identifier:str,user=Depends(employee),db=Depends(m.dbdep)):
   from app.task_attachments import task_detail
-  result=view(task(db,identifier,user))
+  result=view(task(db,identifier,user),user)
   result.update(task_detail(db,identifier,user))
   check(db);return {'contract_version':VERSION,**result}
+ @application.post(prefix+'/tasks/{identifier}/archive')
+ def archive_task(identifier:str,body:m.KeyedVersion,user=Depends(employee),db=Depends(m.dbdep)):
+  replay,context=m.archive_apply(db,user,identifier,body,archived=True,route_prefix='employee',require=lambda v: owned(v,user))
+  if replay is not None:return replay
+  key,signature,row=context
+  return m._finish(db,key,signature,{'contract_version':VERSION,'item':view(row,user),'archived':True},expected_authorization=db.info.get('employee_expected_authorization'))
+ @application.post(prefix+'/tasks/{identifier}/restore')
+ def restore_task(identifier:str,body:m.KeyedVersion,user=Depends(employee),db=Depends(m.dbdep)):
+  replay,context=m.archive_apply(db,user,identifier,body,archived=False,route_prefix='employee',require=lambda v: owned(v,user))
+  if replay is not None:return replay
+  key,signature,row=context
+  return m._finish(db,key,signature,{'contract_version':VERSION,'item':view(row,user),'archived':False},expected_authorization=db.info.get('employee_expected_authorization'))
+ @application.get(prefix+'/archive-prompts')
+ def archive_prompts(limit:int=Query(20,ge=1,le=50),after_created:str|None=None,after_id:str|None=None,user=Depends(employee),db=Depends(m.dbdep)):
+  """Accepted tasks this employee has neither archived nor dismissed.
+
+  Candidates come from task_index (status completed, not archived for me) and
+  the accepted-review / dismissal checks stay in Python.  Newest accepted first;
+  the cursor is the accepted timestamp plus record id.
+  """
+  cursor=None
+  if after_created is not None or after_id is not None:
+   if not after_created or not after_id:m.fail('INVALID_TASK_CURSOR')
+   cursor=(after_created,after_id)
+  rows=[]
+  for row in tasks(db,user,archived=False):
+   value=unpack(row)
+   if not accepted(value) or not prompt_state(value,user)['eligible']:continue
+   rows.append(row)
+  rows.sort(key=lambda row:(accepted_at(unpack(row)) or '',row.id),reverse=True)
+  if cursor is not None:
+   rows=[row for row in rows if (accepted_at(unpack(row)) or '')<cursor[0] or ((accepted_at(unpack(row)) or '')==cursor[0] and row.id>cursor[1])]
+  page=rows[:limit];has_more=len(rows)>limit
+  items=[{'id':row.id,'title':unpack(row).get('title'),'version':row.version,
+          'issuer':(unpack(row).get('created_by') or {}).get('name') or '领导',
+          'issuer_id':(unpack(row).get('created_by') or {}).get('id'),
+          'accepted_at':accepted_at(unpack(row)),
+          'completed_at':unpack(row).get('completed_at')} for row in page]
+  check(db)
+  return {'contract_version':VERSION,'items':items,'total':len(rows),'has_more':has_more,
+          'next_created':items[-1]['accepted_at'] if has_more and items else None,
+          'next_id':items[-1]['id'] if has_more and items else None}
+ @application.post(prefix+'/tasks/{identifier}/archive-prompt/dismiss')
+ def dismiss_archive_prompt(identifier:str,body:m.KeyedVersion,user=Depends(employee),db=Depends(m.dbdep)):
+  row=task(db,identifier,user)
+  key,signature,replay=m._request(db,user,'archive-prompt-dismiss:'+identifier,body)
+  if replay is not None:return replay
+  if row.version!=body.version:m.fail('VERSION_CONFLICT',409)
+  value=unpack(row)
+  if not accepted(value):m.fail('TASK_NOT_ARCHIVABLE',409)
+  marks=value.get('archive_prompt_dismissed_for')
+  marks=dict(marks) if isinstance(marks,dict) else {}
+  changed=user['id'] not in marks
+  if changed:
+   marks[user['id']]=now();value['archive_prompt_dismissed_for']=marks
+   m._cas(db,row,body.version,value)
+   m._audit(db,'task_archive_prompt_dismissed',user,identifier)
+  response={'contract_version':VERSION,'dismissed':True,'item':view(row,user)}
+  return m._finish(db,key,signature,response,expected_authorization=db.info.get('employee_expected_authorization'))
  @application.post(prefix+'/tasks/{identifier}/ack')
  def acknowledge(identifier:str,body:m.KeyedVersion,user=Depends(employee),db=Depends(m.dbdep)):
   db.execute(text('BEGIN IMMEDIATE'));row=task(db,identifier,user)
   key,signature,replay=m._request(db,user,'employee-ack:'+identifier,body)
   if replay is not None:return replay
-  value=unpack(row)
+  value=unpack(row);m.reject_archived(value,user)
   if row.version!=body.version:m.fail('VERSION_CONFLICT',409)
   if value.get('acknowledgment') or value['status'] not in ('open','in_progress','returned'):m.fail('TASK_ACK_NOT_AVAILABLE',409)
   value['acknowledgment']={'at':now(),'actor':m.actor(user)};m._cas(db,row,row.version,value)
   from app.task_events import queue
   queue(db,row,'acknowledged',user);m._audit(db,'employee_task_acknowledged',user,row.id)
-  return m._finish(db,key,signature,{'contract_version':VERSION,**view(row)},expected_authorization=db.info['employee_expected_authorization'])
+  return m._finish(db,key,signature,{'contract_version':VERSION,**view(row,user)},expected_authorization=db.info['employee_expected_authorization'])
  @application.get(prefix+'/tasks/{identifier}/ack-receipts/{idempotency_key}')
  def ack_receipt(identifier:str,idempotency_key:str,user=Depends(employee),db=Depends(m.dbdep)):
   if not re.fullmatch(r'[A-Za-z0-9_-]{8,100}',idempotency_key):m.fail('INVALID_RECEIPT_KEY')
@@ -205,19 +375,23 @@ def register(application,*,profile_provider=None):
   check(db)
   return {'contract_version':'employee-progress-receipt.v1','state':'committed','task_id':identifier,'idempotency_key':idempotency_key,'response':{'contract_version':VERSION,**result,'receipt':receipt(result)}}
  @application.get(prefix+'/requests')
- def list_requests(user=Depends(employee),db=Depends(m.dbdep)):
-  records=db.scalars(select(Record).where(Record.organization_id==m.ORG,Record.kind=='task_request').order_by(Record.created_at.desc()))
-  items=[m._view(row) for row in records if owned(unpack(row),user)]
-  if len(items)>LIMIT:m.fail('EMPLOYEE_TASK_SET_TOO_LARGE',503)
+ def list_requests(scope:str='all',limit:int|None=Query(None,ge=1,le=200),after_created:str|None=None,after_id:str|None=None,user=Depends(employee),db=Depends(m.dbdep)):
+  archived=m.scope_archived(scope)
+  if limit is None:
+   items=[{**m._view(row),**m.archive_state(unpack(row),user)} for row in candidates(db,user,('task_request',),archived=archived) if owned(unpack(row),user)]
+   if len(items)>LIMIT:m.fail('EMPLOYEE_TASK_SET_TOO_LARGE',503)
+   check(db)
+   return {'items':items,'complete':True,'total':len(items)}
+  rows,next_cursor,has_more=paged(db,user,('task_request',),archived=archived,limit=limit,after=(after_created,after_id),accept=lambda row:True)
   check(db)
-  return {'items':items,'complete':True,'total':len(items)}
+  return {'items':[{**m._view(r),**m.archive_state(unpack(r),user)} for r in rows],'complete':not has_more,'total':None,'page_size':limit,'has_more':has_more,'next_created':next_cursor[0] if next_cursor else None,'next_id':next_cursor[1] if next_cursor else None}
 
  @application.get(prefix+'/requests/{identifier}')
  def request_detail(identifier:str,user=Depends(employee),db=Depends(m.dbdep)):
   row=m._get(db,identifier,'task_request',user)
   if not owned(unpack(row),user):m.fail('NOT_FOUND',404)
   from app.task_attachments import task_detail
-  result={**m._view(row),**task_detail(db,identifier,user)}
+  result={**m._view(row),**m.archive_state(unpack(row),user),**task_detail(db,identifier,user)}
   check(db)
   return result
 

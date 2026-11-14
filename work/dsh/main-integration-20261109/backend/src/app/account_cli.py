@@ -91,7 +91,7 @@ def validate_existing_database(path,instance_id):
         version=db.execute('PRAGMA user_version').fetchone()[0]
         tables={row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")}
         if version==0 and not tables:return
-        if version!=1 or tables!={'records','executions'}:raise ValueError('UNSUPPORTED_DATABASE')
+        if version!=1 or not {'records','executions'}<=tables or tables-{'records','executions','task_index','task_index_meta','task_archive_marks'}:raise ValueError('UNSUPPORTED_DATABASE')
         expected={'id','organization_id','kind','dedup','data','version','created_at'}
         if {row[1] for row in db.execute('PRAGMA table_info(records)')}!=expected:raise ValueError('UNSUPPORTED_DATABASE')
         excols={'id','organization_id','input_id','state','payload','lease_owner','lease_expires','send_started','attempts','result'}
@@ -115,12 +115,14 @@ def initialize(state_dir,actor_map=None):
     from sqlalchemy import select,text
     from app.models import Base,engine,Session,Record
     from app.auth import new,ORG
+    from app.task_index import ensure_task_index
     from app.security import password_hash
     output=state/'config/initial-credentials.json'
     if output.exists() or output.is_symlink():raise ValueError('CREDENTIAL_FILE_ALREADY_EXISTS')
     validate_existing_database(state/'data/trial.sqlite3',manifest['instance_id'])
     os.umask(0o077)
     Base.metadata.create_all(engine)
+    ensure_task_index(engine)
     with engine.connect() as connection:connection.exec_driver_sql('PRAGMA user_version=1');connection.commit()
     with Session() as db:
         db.execute(text('BEGIN IMMEDIATE'))

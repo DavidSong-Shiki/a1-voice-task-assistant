@@ -57,7 +57,9 @@ async def tick(lease,stop,*,sender=None):
    if unpack(row)['state']!='pending':continue
    try:
     _,_,grant,event=push.eligible(db,row);push.reserve_quota(db,grant,event['recipient_role'])
-   except push.Rejected as error:blocked=str(error);continue
+   except push.Rejected as error:
+    if str(error)=='RECEIVER_DELIVERY_DISABLED':push.reject_receiver_outbox(db,row,str(error))
+    blocked=str(error);continue
    selected=(row.id,row.version);break
  if not selected:return {'state':'waiting','code':blocked or 'NO_ELIGIBLE_NEW_EVENT'}
  if stop.is_set():return {'state':'stopped','code':None}
