@@ -1,0 +1,48 @@
+/* 2026-11-16 按钮可见性与手机触控尺寸统一修正（Lead, ui-button-audit-20261116）。最后加载，只调外观与尺寸，不改行为。 */
+/* 顶栏图标按钮：给出底色和描边，不再与页面背景融为一体 */
+.formal .top-actions .icon-button{background:var(--ui-surface);border:1px solid var(--ui-input-border);border-radius:12px}
+.formal .top-actions .icon-button:hover{background:var(--ui-raised)}
+/* 列表工具（刷新/筛选）与状态下拉 */
+.formal .unified-task-tools .icon-button{background:var(--ui-surface);border:1px solid var(--ui-input-border);border-radius:11px}
+.formal .unified-task-tools select{background-color:var(--ui-surface);border:1px solid var(--ui-strong-border);border-radius:11px;color:var(--ui-text)}
+/* 搜索框内“搜索”按钮：做成蓝色浅底胶囊 */
+.formal .search-submit{border-left:0;margin-right:4px;min-height:36px;padding:0 14px;border-radius:9px;font-weight:600;background:color-mix(in srgb,var(--blue) 14%,transparent)}
+/* 手机悬浮“文字指令”：实心蓝色主按钮 */
+@media(max-width:760px){
+  .formal .formal-mobile-text{min-height:44px;padding:0 18px;border:0;border-radius:22px;background:var(--blue);color:#fff;font-size:15px;font-weight:600;box-shadow:0 6px 18px #0000002e,0 0 0 1px #ffffff1a}
+  :root[data-theme="dark"] .formal .formal-mobile-text{background:var(--blue);border:0;color:#fff}
+  .formal .status-key button{min-height:44px}
+}
+/* 录音页签：选中项蓝色下划线，字号适合手机 */
+.formal .record-tabs button{font-size:14px;min-height:44px}
+.formal .record-tabs button.active{font-weight:600}
+.formal .record-tabs button.active:after{background:var(--blue)}
+/* 消息页工具按钮（选择 / 全部标为已读 / 刷新） */
+.formal .msg-tools .msg-btn{background:var(--ui-surface);border-color:var(--ui-strong-border)}
+/* 读取失败时的“重新读取 / 重新加载”：统一成看得见的次要按钮 */
+.formal .state-box button,.formal .error-banner button,.ui-recovery-page button{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:44px;padding:0 18px;margin-top:12px;border-radius:10px;background:var(--ui-raised)!important;border:1px solid var(--ui-strong-border);color:var(--ui-text);font-size:14px;font-weight:550}
+/* 详情页“操作轨迹”折叠项：整行可点并带展开符号 */
+.formal .trace details>summary{display:flex;align-items:center;justify-content:space-between;min-height:44px;margin-top:12px;padding:0 2px;border-top:1px solid var(--ui-border);cursor:pointer;list-style:none;color:var(--ui-text);font-weight:600;font-size:14px}
+.formal .trace details>summary::-webkit-details-marker{display:none}
+.formal .trace details>summary::after{content:'展开';font-size:12px;font-weight:400;color:var(--blue)}
+.formal .trace details[open]>summary::after{content:'收起'}
+/* 更多页“退出登录”：加危险色描边 */
+.formal .more-logout{border:1px solid color-mix(in srgb,var(--adm-color-danger) 35%,transparent)}
+/* 文字指令弹窗底部“关闭” */
+.formal .td-ghost{border:1px solid var(--ui-input-border);color:var(--ui-secondary)}
+/* 浅色主题下的白色主按钮在白卡片上加深描边 */
+:root[data-theme="light"] .formal .formal-primary:not(.formal-mobile-text){border-color:var(--ui-strong-border);box-shadow:0 1px 2px #0000001a}
+
+/* 任务详情：主操作、归档/恢复、填写表单和弹层底部按钮 */
+.formal .task-primary-actions>button{min-height:48px}
+.formal .detail-archive{min-height:44px;border-color:var(--ui-strong-border)}
+.formal .draft-tools button,.formal .received-submit>button:not(.formal-primary),.formal .action-error button,.formal .modal-footer>button:not(.formal-primary):not(.adm-button-primary){min-height:44px;border:1px solid var(--ui-strong-border);border-radius:10px;background:var(--ui-inset);color:var(--ui-text)}
+.formal .draft-tools button{padding:0 14px}
+/* 手机：页面底部留出悬浮“文字指令”的位置，滚到底时不遮住表单的提交按钮 */
+@media(max-width:760px){.formal .main-scroll main{padding-bottom:calc(84px + env(safe-area-inset-bottom))}}
+/* 任务详情两个主操作：同样的实心按钮，催办用橙色、提交指令用蓝色（用户 2026-11-16 要求同类不同色） */
+.formal .task-message-actions>button.adm-button{min-height:48px;border:0!important;border-radius:12px;color:#fff;font-weight:600;box-shadow:0 1px 2px #0000001f;--text-color:#fff}
+.formal .task-message-actions>button.adm-button:nth-child(1){background:#c25700!important;color:#fff!important}
+.formal .task-message-actions>button.adm-button:nth-child(2){background:#1a6fdc!important;color:#fff!important}
+.formal .task-message-actions>button.adm-button:disabled{opacity:.5}
+@media(hover:hover) and (pointer:fine){.formal .task-message-actions>button.adm-button:not(:disabled):hover{filter:brightness(1.08)}}

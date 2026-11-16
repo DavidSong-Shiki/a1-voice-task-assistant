@@ -437,6 +437,15 @@
 .td-demo-head { padding-bottom:32px; }
 .td-tabs { margin-bottom:8px; }
 .td-natural-form .td-feedback,.td-natural-form .td-blocked { margin:12px 0; }
+/* The natural composer is one card split over textarea + meta + footer: highlight all three
+   together on focus instead of outlining only the textarea. */
+.td-natural-form textarea:focus { outline:none; }
+.td-natural-form .td-field:focus-within textarea,
+.td-natural-form .td-field:focus-within .td-field-meta,
+.td-natural-form .td-field:focus-within ~ .td-footer { border-color:var(--td-blue); }
+.td-natural-form .td-field:focus-within textarea { box-shadow:inset 1px 0 0 var(--td-blue),inset -1px 0 0 var(--td-blue),inset 0 1px 0 var(--td-blue); }
+.td-natural-form .td-field:focus-within .td-field-meta { box-shadow:inset 1px 0 0 var(--td-blue),inset -1px 0 0 var(--td-blue); }
+.td-natural-form .td-field:focus-within ~ .td-footer { box-shadow:inset 1px 0 0 var(--td-blue),inset -1px 0 0 var(--td-blue),inset 0 -1px 0 var(--td-blue); }
 @media(max-width:480px) { .td-natural-form .td-input-heading label { font-size:25px; } .td-natural-form textarea { min-height:220px; font-size:17px; } }
 
 .td-tabs button:disabled {cursor:default;opacity:.65;}

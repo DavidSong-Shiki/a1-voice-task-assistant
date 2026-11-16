@@ -30,6 +30,7 @@ import './theme.css';
 import './motion.css';
 import './formal.css';
 import './unified-completion.css';
+import './controls.css';
 import {UnifiedProfile} from './unified-profile';
 
 const TaskDetail=lazy(()=>import('./formal-features').then(m=>({default:m.TaskDetail})));

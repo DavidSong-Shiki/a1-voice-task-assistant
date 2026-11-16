@@ -32,6 +32,10 @@ type FlowState =
   | 'needs_review' | 'blocked' | 'unknown' | 'failed' | 'cancelled';
 
 const POLL_MS = 450;
+// A write older than this cannot still be in flight (client timeout is 20s), so an empty
+// receipt lookup is final and the original key may be dropped.
+const DISCARD_AFTER_MS = 2 * 60 * 1000;
+const isNotFound = (error: unknown) => !!error && typeof error === 'object' && (error as { status?: unknown }).status === 404;
 const SEARCH_DEBOUNCE_MS = 250;
 
 function isAbortError(error: unknown): boolean {
@@ -131,6 +135,8 @@ function ActorCompose({ client, capability, binding, onOpen, onClose, scenario, 
   const [command, setCommand] = useState<TextCommand | null>(null);
   const [feedback, setFeedback] = useState('');
   const [reconciling,setReconciling]=useState(false);
+  // Set only after a completed receipt lookup confirms the server has no record of the pending write.
+  const [receiptMissing,setReceiptMissing]=useState(false);
   const reconcileRef=useRef(false);
   const reconcileController=useRef<AbortController|null>(null);
 
@@ -348,15 +354,22 @@ function ActorCompose({ client, capability, binding, onOpen, onClose, scenario, 
       setFeedback('本地保存提交记录失败，已停止发送，未产生网络请求。请释放浏览器存储空间后重试。');
       return;
     }
+    await sendNatural(write);
+  }
+
+  // Sends (or re-sends) a persisted natural write. Re-sending reuses the original idempotency key,
+  // so the server returns the original receipt if the first attempt was actually stored.
+  async function sendNatural(write: PendingWrite) {
     setCommand(null);
     setAssignment(null);
+    setReceiptMissing(false);
     setPending(write);
     submittingRef.current = true;
     setFlow('submitting');
     try {
-      const result = await client.createTextCommand({ idempotency_key: idempotencyKey, text, entered_at: enteredAt });
+      const result = await client.createTextCommand({ idempotency_key: write.idempotencyKey, text: write.text, entered_at: write.enteredAt });
       if (disposedRef.current) return;
-      if (result.request_key !== idempotencyKey || !result.id || !Number.isSafeInteger(result.version)) throw new Error('下派回执无法核对');
+      if (result.request_key !== write.idempotencyKey || !result.id || !Number.isSafeInteger(result.version)) throw new Error('下派回执无法核对');
       setCommand(result);
       const withId: PendingWrite = { ...write, commandId: result.id };
       setPending(withId);
@@ -367,6 +380,8 @@ function ActorCompose({ client, capability, binding, onOpen, onClose, scenario, 
       if (disposedRef.current) return;
       if (isDefinitelyRejected(error)) {
         clearPending();
+        persistDrafts({ ...drafts, natural: write.text });
+        setMode('natural');
         setFlow('idle');
         setFeedback(error instanceof Error ? error.message : '未能下派，请核对后重试');
       } else {
@@ -384,16 +399,16 @@ function ActorCompose({ client, capability, binding, onOpen, onClose, scenario, 
     const original=pending;
     const controller=new AbortController();
     reconcileController.current=controller;
-    reconcileRef.current=true;setReconciling(true);setFeedback('正在查询上次提交的处理结果…');
+    reconcileRef.current=true;setReconciling(true);setReceiptMissing(false);setFeedback('正在查询上次提交的处理结果…');
     const timer=window.setTimeout(()=>controller.abort(),15000);
     try {
       if(original.mode==='natural') {
         const found=original.commandId
-          ? await client.getTextCommand(original.commandId,controller.signal)
+          ? await client.getTextCommand(original.commandId,controller.signal).catch(error=>{if(isNotFound(error))return undefined;throw error;})
           : (await client.listTextCommands(controller.signal)).items.find(item=>item.request_key===original.idempotencyKey);
         if(disposedRef.current)return;
         if(controller.signal.aborted)throw Error('查询超时');
-        if(!found) {setFeedback('未查到原提交回执。原记录已保留，请稍后再次查询；不要重复下派。');return;}
+        if(!found) {setReceiptMissing(true);setFeedback(canDiscard(original)?'服务器没有这次提交的记录。可以按原请求重新提交（不会重复下派），或放弃这次提交并改回草稿。':'暂未查到这次提交，原请求可能仍在处理。可以按原请求重新提交（不会重复下派），或稍后再查询。');return;}
         if(found.request_key!==original.idempotencyKey || !found.id || !Number.isSafeInteger(found.version))throw Error('回执不匹配');
         const withId={...original,commandId:found.id};
         store.savePending(withId);setPending(withId);setCommand(found);
@@ -403,7 +418,7 @@ function ActorCompose({ client, capability, binding, onOpen, onClose, scenario, 
         const found=(await client.listAssignments(controller.signal)).items.find(item=>item.request_key===original.idempotencyKey);
         if(disposedRef.current)return;
         if(controller.signal.aborted)throw Error('查询超时');
-        if(!found) {setFeedback('未查到原提交回执。原记录已保留，请稍后再次查询；不要重复下派。');return;}
+        if(!found) {setReceiptMissing(true);setFeedback(canDiscard(original)?'服务器没有这次提交的记录。可以按原请求重新提交（不会重复下派），或放弃这次提交并改回草稿。':'暂未查到这次提交，原请求可能仍在处理。可以按原请求重新提交（不会重复下派），或稍后再查询。');return;}
         if(!found.id || !Number.isSafeInteger(found.version) || !found.task_saved || !found.resource_id)throw Error('回执尚未确认');
         setAssignment(found);setFlow('done');setFeedback('');clearPending();
       }
@@ -479,19 +494,26 @@ function ActorCompose({ client, capability, binding, onOpen, onClose, scenario, 
       setFeedback('本地保存提交记录失败，已停止发送，未产生网络请求。请释放浏览器存储空间后重试。');
       return;
     }
+    await sendPrecise(write);
+  }
+
+  // Sends (or re-sends) a persisted precise write with exactly the original payload and key.
+  async function sendPrecise(write: PendingWrite) {
+    if (!write.assigneeId || !write.revisions) { setFeedback('原提交记录缺少接收人或通讯录版本，无法按原请求重新提交。请放弃这次提交后重新填写。'); return; }
     setCommand(null);
     setAssignment(null);
+    setReceiptMissing(false);
     setPending(write);
     submittingRef.current = true;
     setFlow('submitting');
     try {
       const result = await client.createAssignment({
-        idempotency_key: idempotencyKey, title: title.trim(), assignee_id: assigneeId,
-        due_at: noDue ? null : makeDueIso(dueAt), no_due: noDue,
-        roster_revision: revisions.rosterRevision, authorization_revision: revisions.authorizationRevision,
+        idempotency_key: write.idempotencyKey, title: write.text, assignee_id: write.assigneeId,
+        due_at: write.dueAt ?? null, no_due: write.noDue === true,
+        roster_revision: write.revisions.rosterRevision, authorization_revision: write.revisions.authorizationRevision,
       });
       if (disposedRef.current) return;
-      if (result.request_key !== idempotencyKey || !result.id || !result.resource_id) throw new Error('下派回执无法核对');
+      if (result.request_key !== write.idempotencyKey || !result.id || !result.resource_id) throw new Error('下派回执无法核对');
       setAssignment(result);
       setFlow('done');
       clearPending();
@@ -499,6 +521,9 @@ function ActorCompose({ client, capability, binding, onOpen, onClose, scenario, 
       if (disposedRef.current) return;
       if (isDefinitelyRejected(error)) {
         clearPending();
+        persistDrafts({ ...drafts, precise: write.text });
+        setTitle(write.text);
+        setMode('precise');
         setFlow('idle');
         if (errorCode(error) === 'DIRECTORY_VERSION_CHANGED') {
           setRevisions(null); setPeople([]); setDirectoryTotal(0); setDirectoryHasMore(false); setDirectoryPage(0); setAssigneeId('');
@@ -514,6 +539,39 @@ function ActorCompose({ client, capability, binding, onOpen, onClose, scenario, 
     } finally {
       submittingRef.current = false;
     }
+  }
+
+  async function resubmitOriginal() {
+    if (!pending || !receiptMissing || reconciling || submittingRef.current) return;
+    if (pending.mode === 'natural') await sendNatural(pending);
+    else await sendPrecise(pending);
+  }
+
+  // Only offered after a lookup confirmed the server has no record. Restores the original
+  // content as an editable draft and drops the pending record so a fresh submit is possible.
+  const canDiscard = (write: PendingWrite | null) => !!write && Date.now() - Date.parse(write.savedAt) >= DISCARD_AFTER_MS;
+
+  function discardOriginal() {
+    if (!pending || !receiptMissing || reconciling || submittingRef.current || !canDiscard(pending)) return;
+    const original = pending;
+    if (original.mode === 'natural') {
+      persistDrafts({ ...drafts, natural: original.text });
+    } else {
+      persistDrafts({ ...drafts, precise: original.text });
+      setTitle(original.text);
+      setAssigneeId(original.assigneeId ?? '');
+      setNoDue(original.noDue === true);
+      setDueAt(original.dueAt ? original.dueAt.slice(0, 16) : '');
+    }
+    clearPending();
+    setReceiptMissing(false);
+    setCommand(null);
+    setAssignment(null);
+    setFormErrors({});
+    setMode(member ? 'precise' : original.mode);
+    setFlow('idle');
+    setFeedback('已放弃上次提交，原内容已放回编辑框。核对后可重新下派。');
+    if (original.mode === 'precise' || member) loadDirectory();
   }
 
   function resetToIdle() {
@@ -725,10 +783,13 @@ function ActorCompose({ client, capability, binding, onOpen, onClose, scenario, 
       {flow === 'unknown' && (
         <div className="td-result td-result-error" role="alert">
           <div className="td-result-head"><TriangleAlert size={22} aria-hidden="true" /><div><h3>结果待核对</h3><p>{command?.code||command?.workflow?.code?reasonLabel(command.code??command.workflow.code):'尚未确认服务器处理结果'}</p></div></div>
-          <p className="td-hint">先读取原提交的结果。确认未下派后，会显示修改入口；已下派则打开原任务。</p>
+          <p className="td-hint">{receiptMissing?'重新提交沿用原请求标识：服务器若已收到会直接返回原结果，不会生成第二个任务。':'先读取原提交的结果。确认未下派后，会显示修改入口；已下派则打开原任务。'}</p>
           <div className="td-recovery-original"><span>原始提交内容</span><p>{pending?.text??command?.text??'原始内容暂不可读取'}</p></div>
           <div className="td-actions">
-            {pending ? <button type="button" className="td-primary" disabled={reconciling} onClick={()=>void reconcileOriginal()}><RefreshCw size={16} aria-hidden="true" className={reconciling?'td-spin':''}/>{reconciling?'正在查询…':'查询原回执'}</button> : command && <button type="button" className="td-secondary" onClick={() => void refreshCommand()}><RefreshCw size={14} aria-hidden="true" />刷新状态</button>}
+            {pending && receiptMissing && !reconciling ? <>
+              <button type="button" className="td-primary" disabled={busy} onClick={()=>void resubmitOriginal()}><Send size={16} aria-hidden="true"/>按原请求重新提交</button>
+              {canDiscard(pending) ? <button type="button" className="td-secondary" disabled={busy} onClick={discardOriginal}>放弃，改回草稿</button> : <button type="button" className="td-secondary" disabled={busy} onClick={()=>void reconcileOriginal()}><RefreshCw size={14} aria-hidden="true"/>再次查询</button>}
+            </> : pending ? <button type="button" className="td-primary" disabled={reconciling} onClick={()=>void reconcileOriginal()}><RefreshCw size={16} aria-hidden="true" className={reconciling?'td-spin':''}/>{reconciling?'正在查询…':'查询原回执'}</button> : command && <button type="button" className="td-secondary" onClick={() => void refreshCommand()}><RefreshCw size={14} aria-hidden="true" />刷新状态</button>}
           </div>
         </div>
       )}

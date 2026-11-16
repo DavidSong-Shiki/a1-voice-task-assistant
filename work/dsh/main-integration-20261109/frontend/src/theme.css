@@ -58,6 +58,9 @@ body,.app,.workspace,.topbar,.hold-dock,.mobile-tabs{background:var(--ui-bg)}.si
 a.task-row,.mobile-tabs a,.nav-item>a{color:inherit;text-decoration:none;cursor:pointer}
 a.task-row{display:block;width:100%;text-align:left}.mobile-tabs a{display:flex;align-items:center;justify-content:center;flex-direction:column}
 button,a,input,select,textarea{touch-action:manipulation}
+/* Phones: no pinch / double-tap zoom and no automatic text inflation. */
+html{-webkit-text-size-adjust:100%;text-size-adjust:100%;touch-action:pan-x pan-y}
+body{touch-action:pan-x pan-y}
 .coverage-panel,.task-row,.record-row,.person-row{overflow-wrap:anywhere}
 .overview-metrics strong,.progress-title strong,.hold-overlay>strong{font-variant-numeric:tabular-nums}
 .task-row,.record-row,.person-row,.message-container{content-visibility:auto;contain-intrinsic-size:auto 96px}
