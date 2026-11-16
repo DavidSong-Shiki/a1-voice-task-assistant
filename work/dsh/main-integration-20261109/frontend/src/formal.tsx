@@ -229,9 +229,7 @@ function Workspace({api,session,config,theme,preference,chooseTheme,logout,logou
   const upload = useMutation();
   const canText = session.features?.manual_text===true && config.features?.manual_text===true;
   const textDispatchClient = useMemo(() => new TextDispatchClient(api.api), [api]);
-  // Members have no recordings module; keep the recorder and its local drafts out
-  // of their workbench instead of surfacing a closed feature.
-  const canRecord = !member && session.features?.recording===true && config.features?.recording===true &&
+  const canRecord = session.features?.recording===true && config.features?.recording===true &&
     session.features?.audio_upload===true && config.features?.audio_upload===true && session.features?.browser_recording===true && config.features?.browser_recording===true;
   useEffect(()=>{
     if(!canRecord)return;
@@ -376,7 +374,7 @@ function Workspace({api,session,config,theme,preference,chooseTheme,logout,logou
     navigation.navigate({tab:'tasks',target:null,fromMore:false,search,filterState:{...next,status}},tab==='tasks'&&!target);
   }
   const chooseStatus=(status:string)=>applyTaskFilters(filters,status);
-  const desktopTabs:Tab[]=member?['overview','tasks','attention','messages','people','history']:['overview','tasks','attention','messages','people','drafts','history','records'];
+  const desktopTabs:Tab[]=['overview','tasks','attention','messages','people','drafts','history','records'];
   return <EditorGuard.Provider value={registerEditor}><div className="app formal"><a className="skip-link" href="#main-content">跳到主要内容</a>
     <aside className="sidebar"><div className="brand"><span>A1</span><div>语音任务助手<small>DASHBOARD</small></div></div>
       <nav aria-label="工作区导航">{desktopTabs.map(key=>{const [label,Icon]=tabs[key];return <div key={key}>
@@ -427,7 +425,7 @@ function Workspace({api,session,config,theme,preference,chooseTheme,logout,logou
         {tab==='history' && <HistoryList {...{api,tick,refresh,open}}/>}
         {tab==='more' && <div className="more-page"><UnifiedProfile api={api} session={session} open={open}/>
           {adminAccess==='allowed'&&<><h2 className="more-group-title">管理</h2><div className="more-group"><a className="more-admin-link" href="/admin/"><span className="more-icon"><Settings2 size={20}/></span><span className="more-copy"><strong>管理面板</strong><small>成员权限、任务数据与运行状态</small></span><ChevronRight size={17}/></a></div></>}
-          <h2 className="more-group-title">工作记录</h2><div className="more-group">{(['records','drafts','history','attention','notifications'] as Tab[]).filter(key=>!member||!['records','drafts'].includes(key)).map(key=>{const [label,Icon]=tabs[key];return <button key={key} onClick={()=>go(key,true)}><span className="more-icon"><Icon size={20}/></span><span className="more-copy"><strong>{label}</strong></span><ChevronRight size={17}/></button>;})}</div>
+          <h2 className="more-group-title">工作记录</h2><div className="more-group">{(['records','drafts','history','attention','notifications'] as Tab[]).map(key=>{const [label,Icon]=tabs[key];return <button key={key} onClick={()=>go(key,true)}><span className="more-icon"><Icon size={20}/></span><span className="more-copy"><strong>{label}</strong></span><ChevronRight size={17}/></button>;})}</div>
           <h2 className="more-group-title">偏好与帮助</h2><div className="more-group"><button onClick={()=>setAccessHelp(true)}><span className="more-icon"><ShieldCheck size={20}/></span><span className="more-copy"><strong>账号与访问状态</strong><small>登录、目录和功能权限说明</small></span><ChevronRight size={17}/></button>
           <button onClick={()=>setRecordHelp(true)}><span className="more-icon"><Info size={20}/></span><span className="more-copy"><strong>录音使用说明</strong><small>录音、取消与保存的操作方式</small></span><ChevronRight size={17}/></button><button onClick={()=>setAppearanceOpen(true)}><span className="more-icon">{theme==='dark'?<Moon size={20}/>:<Sun size={20}/>}</span><span className="more-copy"><strong>外观</strong><small>{themeLabels[preference]}</small></span><ChevronRight size={17}/></button>
           </div>
@@ -496,7 +494,7 @@ function Workspace({api,session,config,theme,preference,chooseTheme,logout,logou
     <Popup visible={compose} position="right" bodyClassName="compose-popup" onMaskClick={()=>guardLeave(()=>setCompose(false))} destroyOnClose>
       <div className="modal-shell"><header className="modal-head"><div><small>指令工作流</small><h2>新建指令</h2></div><button className="icon-button" aria-label="关闭文字指令" onClick={()=>guardLeave(()=>setCompose(false))}><X size={21}/></button></header>
         <div className="modal-content">
-        {compose&&<Suspense fallback={<p className="state-box" role="status">正在加载页面…</p>}><TextDispatchCompose member={member} client={textDispatchClient} capability={config.text_dispatch??null} binding={session.actor_binding_sha256??''} onOpen={(kind,id)=>{setCompose(false);open({kind,id});refresh();}} onClose={()=>guardLeave(()=>setCompose(false))}/></Suspense>}
+        {compose&&<Suspense fallback={<p className="state-box" role="status">正在加载页面…</p>}><TextDispatchCompose client={textDispatchClient} capability={config.text_dispatch??null} binding={session.actor_binding_sha256??''} onOpen={(kind,id)=>{setCompose(false);open({kind,id});refresh();}} onClose={()=>guardLeave(()=>setCompose(false))}/></Suspense>}
         </div></div>
     </Popup>
     {promptOpen&&promptList.length>0&&<ArchivePromptSheet api={api} items={promptList} single={promptSingle} onArchived={()=>undefined} onClose={()=>{setPromptOpen(false);setPromptDismissedKey(promptKey);setPromptList([]);refresh();}}/>}
@@ -531,7 +529,7 @@ function Overview({board,refresh,go,chooseStatus,onEmployee,employeesExpanded,se
       onStatus={status=>chooseStatus(status==='other'?'all':status)}/></div>
     <div className="home-employee-panel"><EmployeeOverview tasks={value?.tasks} onEmployee={onEmployee} expanded={employeesExpanded} setExpanded={setEmployeesExpanded}/></div></div>
     {board.error&&<div className="error-banner" role="status">{board.error||'部分记录缺少可核对的时间，相关趋势待核实。'}<button onClick={refresh}>重新读取</button></div>}
-        <div className="panel quick-links">{!member&&<button onClick={()=>go('drafts')}><FileText size={18}/><span>待核对草稿</span><ChevronRight size={15}/></button>}<button onClick={()=>go('people')}><Users size={18}/><span>从成员发起安排</span><ChevronRight size={15}/></button>{!member&&<button onClick={()=>go('records')}><History size={18}/><span>录音与原始指令</span><ChevronRight size={15}/></button>}</div>
+        <div className="panel quick-links"><button onClick={()=>go('drafts')}><FileText size={18}/><span>待核对草稿</span><ChevronRight size={15}/></button><button onClick={()=>go('people')}><Users size={18}/><span>从成员发起安排</span><ChevronRight size={15}/></button><button onClick={()=>go('records')}><History size={18}/><span>录音与原始指令</span><ChevronRight size={15}/></button></div>
   </>;
 }
 const taskExportErrors:Record<string,string>={

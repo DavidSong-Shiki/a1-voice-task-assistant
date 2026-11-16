@@ -49,7 +49,7 @@ REVIEW_REASONS = {
 HIDDEN = ('model_claim', 'model_result', 'authorization_configuration_sha256',
           'authorization_generation', 'delegate_actor_id', 'delegate_grant_version',
           'delegate_live_text_authorized', 'live_profile_sha256', 'live_stage_id',
-          'trial_grant_snapshot', 'person_binding_evidence', 'person_roster_revision')
+          'member_actor_id', 'member_live_authorized', 'trial_grant_snapshot', 'person_binding_evidence', 'person_roster_revision')
 
 
 class TextCommandCreate(m.Keyed):
@@ -207,13 +207,14 @@ def _commit_dispatch(db, row, user, view, flow):
         db.commit()
         return view
     from app.personal_policy import authorization_commit
-    from app.recording_workflow import assert_authorization
+    from app.recording_workflow import assert_authorization, bind_delegated_workflow
     from app.enterprise_directory import validate_write_guard
     from app.directory_provider import DirectoryError
     from app.task_events import flush
     with authorization_commit(m.settings.state_dir):
         assert_authorization(flow)
         flush(db)
+        if user.get('role') == 'member':bind_delegated_workflow(db, flow, user)
         try:
             validate_write_guard(db)
         except DirectoryError as error:
@@ -414,6 +415,16 @@ async def recover_text(application):
                and unpack(r).get('workflow', {}).get('state') == 'processing']
     for identifier in ids:
         await run_text_command(identifier, user, analyzer)
+    from app.personal_auth import directory_member,member_login_allowed,member_user
+    member_work=[]
+    with Session() as db:
+        for row in db.scalars(select(Record).where(Record.kind=='text_command')):
+            value=unpack(row);flow=value.get('workflow',{});creator=value.get('created_by',{}).get('id')
+            if value.get('deleted') or flow.get('state')!='processing' or flow.get('member_live_authorized') is not True or flow.get('member_actor_id')!=creator:continue
+            employee=directory_member(db,cfg,creator)
+            if employee and member_login_allowed(db,creator):member_work.append((row.id,member_user(cfg,employee)))
+    for identifier,member in member_work:
+        await run_text_command(identifier,member,analyzer)
     delegated = []
     with Session() as db:
         for grant in grants(db, cfg):
@@ -451,7 +462,7 @@ def register(app, *, auth):
     @app.post('/api/v1/leader/text-commands')
     def create_text_command(body: TextCommandCreate, background_tasks: BackgroundTasks,
                             user=Depends(auth), db=Depends(m.dbdep)):
-        m._leader(user)
+        m._workspace(user)
         db.execute(text('BEGIN IMMEDIATE'))
         content = m.nonblank(body.text)
         entered_at = entered_anchor(body.entered_at)
@@ -485,11 +496,13 @@ def register(app, *, auth):
         if grant:
             live_fields['delegate_actor_id'] = grant[0]
             live_fields['delegate_grant_version'] = grant[1]
-        delegated = bool(user.get('access_scope'))
+        delegated = user.get('access_scope') == 'delegated_owner_recipient'
         try:
             live_fields.update(analyzer.preflight_text(row, user, db, entered_at))
             if delegated:
                 live_fields['delegate_live_text_authorized'] = True
+            if user.get('role') == 'member' and user.get('access_scope') == 'member':
+                live_fields.update(member_actor_id=user['id'], member_live_authorized=True)
         except ModelError as error:
             value.update(state='blocked',
                          workflow={'state': 'blocked', 'phase': None, 'code': str(error),
@@ -524,20 +537,20 @@ def register(app, *, auth):
     @app.get('/api/v1/leader/text-commands')
     def list_text_commands(user=Depends(auth), db=Depends(m.dbdep)):
         from app.leader_console import own_rows
-        m._leader(user)
+        m._workspace(user)
         items = [text_command_view(r, db, user)
                  for r in own_rows(db, user, ('text_command',))]
         return {'items': items, 'scope': 'workbench_only'}
 
     @app.get('/api/v1/leader/text-commands/{identifier}')
     def get_text_command(identifier: str, user=Depends(auth), db=Depends(m.dbdep)):
-        m._leader(user)
+        m._workspace(user)
         return text_command_view(m._get(db, identifier, 'text_command', user, creator_only=True), db, user)
 
     @app.post('/api/v1/leader/text-commands/{identifier}/cancel')
     def cancel_text_command(identifier: str, body: TextCommandCancel,
                             user=Depends(auth), db=Depends(m.dbdep)):
-        m._leader(user)
+        m._workspace(user)
         db.execute(text('BEGIN IMMEDIATE'))
         row = m._get(db, identifier, 'text_command', user, creator_only=True)
         key, signature, replay = m._request(db, user, 'text-command-cancel:' + identifier, body)

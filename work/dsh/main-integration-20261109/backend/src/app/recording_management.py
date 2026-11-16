@@ -27,7 +27,7 @@ def register(app,*,auth):
     @app.post('/api/v1/leader/recordings/delete')
     def delete(body:Delete,user=Depends(auth),db=Depends(m.dbdep)):
         from app.leader_console import recording_view
-        m._leader(user)
+        m._workspace(user)
         if len({t.recording_id for t in body.items})!=len(body.items):m.fail('DUPLICATE_RECORDING_ID',422)
         db.execute(text('BEGIN IMMEDIATE'));key,signature,replay=m._request(db,user,'recordings-soft-delete',body)
         if replay is not None:return replay
@@ -55,7 +55,7 @@ def register(app,*,auth):
     @app.post('/api/v1/leader/recordings/{identifier}/cancel-dispatch')
     def cancel_dispatch(identifier:str,body:Restore,user=Depends(auth),db=Depends(m.dbdep)):
         from app.leader_console import recording_view
-        m._leader(user);db.execute(text('BEGIN IMMEDIATE'))
+        m._workspace(user);db.execute(text('BEGIN IMMEDIATE'))
         row=m._get(db,identifier,'leader_recording',user,creator_only=True)
         key,signature,replay=m._request(db,user,'recording-cancel-dispatch:'+identifier,body)
         if replay is not None:return replay
@@ -72,7 +72,7 @@ def register(app,*,auth):
     @app.post('/api/v1/leader/recordings/{identifier}/restore')
     def restore(identifier:str,body:Restore,user=Depends(auth),db=Depends(m.dbdep)):
         from app.leader_console import recording_view
-        m._leader(user);db.execute(text('BEGIN IMMEDIATE'));row=m._get(db,identifier,'leader_recording',user,creator_only=True)
+        m._workspace(user);db.execute(text('BEGIN IMMEDIATE'));row=m._get(db,identifier,'leader_recording',user,creator_only=True)
         key,signature,replay=m._request(db,user,'recording-restore:'+identifier,body)
         if replay is not None:return replay
         if row.version!=body.version:m.fail('VERSION_CONFLICT',409)

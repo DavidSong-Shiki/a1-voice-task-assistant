@@ -131,7 +131,14 @@ def test_member_login_scope_labels_and_closed_surfaces(members):
     owner = login(lab, lab['pilot'].cfg['owner_user_id'])
     assert ok(owner.get('/api/v1/auth/session'))['user']['role'] == 'leader'
 
-    for path in (A + '/overview', L + '/recordings', D + '/config', L + '/text-commands',
+    from test_leader_console import recording
+    from test_text_dispatch import post_text
+    recording(owner)
+    post_text(owner, '请合成成员乙完成合成检查，不设截止时间。')
+    for path in (L + '/recordings', L + '/text-commands'):
+        assert ok(client.get(path))['items'] == []
+
+    for path in (A + '/overview', D + '/config',
                  L + '/push/status', L + '/push/receipts'):
         response = client.get(path)
         assert response.status_code == 403, (path, response.status_code, response.text)

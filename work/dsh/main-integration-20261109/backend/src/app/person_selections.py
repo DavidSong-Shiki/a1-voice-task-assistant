@@ -129,7 +129,7 @@ class Select(m.Keyed):
 def register(app,*,auth):
     @app.get('/api/v1/leader/person-selections')
     def unresolved(user=Depends(auth),db=Depends(m.dbdep)):
-        m._leader(user)
+        m._workspace(user)
         from app.leader_console import own_rows
         directory=active_roster(db);items=[]
         for row in own_rows(db,user,('leader_recording',)):
@@ -140,14 +140,14 @@ def register(app,*,auth):
 
     @app.get('/api/v1/leader/person-selections/{identifier}')
     def detail(identifier:str,user=Depends(auth),db=Depends(m.dbdep)):
-        m._leader(user)
+        m._workspace(user)
         directory=active_roster(db);row=m._get(db,identifier,'leader_recording',user,creator_only=True);item=public(row)
         if not item:m.fail('NOT_FOUND',404)
         return visible(item,directory)
 
     @app.post('/api/v1/leader/person-selections/{identifier}/select')
     def select_person(identifier:str,body:Select,req:Request,user=Depends(auth),db=Depends(m.dbdep)):
-        m._leader(user)
+        m._workspace(user)
         from app.recording_workflow import assert_authorization,apply_instruction,Instruction
         db.execute(text('BEGIN IMMEDIATE'));directory=active_roster(db);row=m._get(db,identifier,'leader_recording',user,creator_only=True);value=unpack(row);flow=value.get('workflow',{});group=flow.get('person_selection')
         if not group or value.get('deleted'):m.fail('NOT_FOUND',404)

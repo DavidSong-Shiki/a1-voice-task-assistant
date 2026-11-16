@@ -92,7 +92,6 @@ def initialize(file,cfg):
 
 def totals(db):
  rows=list(db.execute('SELECT state,held_micro_cny,usage_json FROM attempts'))
- if len(rows)>MAX_REQUESTS:raise ModelError('MODEL_BUDGET_INVALID')
  for row in rows:
   if row['state'] in ('reserved','unknown'):
    if row['held_micro_cny']!=RESERVE:raise ModelError('MODEL_BUDGET_INVALID')
@@ -102,24 +101,20 @@ def totals(db):
    if not isinstance(u,dict) or any(type(u.get(k)) is not int for k in ('prompt_tokens','completion_tokens','total_tokens')) or not 0<u['prompt_tokens']<=INPUT_BOUND or not 0<u['completion_tokens']<=OUTPUT_CAP or u['total_tokens']!=u['prompt_tokens']+u['completion_tokens'] or row['held_micro_cny']!=u['prompt_tokens']*INPUT_RATE+u['completion_tokens']*OUTPUT_RATE:raise ModelError('MODEL_BUDGET_INVALID')
   else:raise ModelError('MODEL_BUDGET_INVALID')
  held=sum(r['held_micro_cny'] for r in rows)
- if held<0 or held>CAP:raise ModelError('MODEL_BUDGET_INVALID')
+ if held<0:raise ModelError('MODEL_BUDGET_INVALID')
  return len(rows),held
 def summary(file,cfg):
  with connect(file) as db:
   v=metadata(db,cfg);count,held=totals(db)
-  if held<0 or held>CAP or count>MAX_REQUESTS:raise ModelError('MODEL_BUDGET_INVALID')
-  return {'stage_id':cfg['stage_id'],'cap_micro_cny':CAP,'held_or_settled_micro_cny':held,'remaining_micro_cny':CAP-held,'attempt_count':count,'request_limit':MAX_REQUESTS,'per_request_reserve_micro_cny':RESERVE,'stop_code':v['stop_code'],'next_request_allowed':not v['stop_code'] and count<MAX_REQUESTS and held+RESERVE<=CAP and not db.execute("SELECT 1 FROM attempts WHERE state='reserved' LIMIT 1").fetchone(),'unknown_attempts':db.execute("SELECT COUNT(*) FROM attempts WHERE state IN ('reserved','unknown')").fetchone()[0]}
+  return {'stage_id':cfg['stage_id'],'cap_micro_cny':CAP,'held_or_settled_micro_cny':held,'remaining_micro_cny':None,'attempt_count':count,'request_limit':None,'unlimited':True,'legacy_cap_micro_cny':CAP,'legacy_request_limit':MAX_REQUESTS,'per_request_reserve_micro_cny':RESERVE,'stop_code':v['stop_code'],'next_request_allowed':not (v['stop_code'] and v['stop_code']!='MODEL_BUDGET_UNKNOWN_REQUIRES_REVIEW'),'unknown_attempts':db.execute("SELECT COUNT(*) FROM attempts WHERE state IN ('reserved','unknown')").fetchone()[0]}
 
 def reserve(file,cfg,request,wire):
  key=hashlib.sha256(canonical([binding(cfg),request['recording_id'],request['audio_sha256'],request['input_sha256']]).encode()).hexdigest()
  with connect(file) as db:
   v=metadata(db,cfg)
   if db.execute('SELECT 1 FROM attempts WHERE key=?',(key,)).fetchone():raise ModelError('MODEL_ATTEMPT_ALREADY_CLAIMED_NO_RETRY')
-  count,held=totals(db)
-  if db.execute("SELECT 1 FROM attempts WHERE state='reserved' LIMIT 1").fetchone():raise ModelError('MODEL_BUDGET_IN_FLIGHT_OR_UNKNOWN')
-  if v['stop_code']:raise ModelError(v['stop_code'])
-  if count>=MAX_REQUESTS:raise ModelError('MODEL_REQUEST_LIMIT_REACHED')
-  if held+RESERVE>CAP:raise ModelError('MODEL_BUDGET_EXHAUSTED')
+  totals(db)
+  if v['stop_code'] and v['stop_code']!='MODEL_BUDGET_UNKNOWN_REQUIRES_REVIEW':raise ModelError(v['stop_code'])
   db.execute('INSERT INTO attempts(key,recording_id,audio_sha256,text_sha256,request_sha256,pricing_ref,state,held_micro_cny,started_at) VALUES(?,?,?,?,?,?,?,?,?)',(key,request['recording_id'],request['audio_sha256'],request['input_sha256'],hashlib.sha256(wire).hexdigest(),cfg['pricing_ref'],'reserved',RESERVE,stamp()))
  return key
 
@@ -158,6 +153,6 @@ def settle(file,cfg,key,*,usage=None,code=None):
   if valid:
    held=usage['prompt_tokens']*INPUT_RATE+usage['completion_tokens']*OUTPUT_RATE;state='settled';saved=canonical({k:usage[k] for k in ('prompt_tokens','completion_tokens','total_tokens')})
   else:
-   held=RESERVE;state='unknown';saved=None;v['stop_code']='MODEL_BUDGET_UNKNOWN_REQUIRES_REVIEW';db.execute('UPDATE metadata SET data=? WHERE id=1',(canonical(v),))
+   held=RESERVE;state='unknown';saved=None
   db.execute('UPDATE attempts SET state=?,held_micro_cny=?,usage_json=?,finished_at=?,code=? WHERE key=?',(state,held,saved,stamp(),code,key))
  return valid

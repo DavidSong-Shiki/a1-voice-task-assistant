@@ -90,7 +90,7 @@ def test_long_term_respects_original_budget_stop(pilot, tmp_path, unknown):
                                                   'completion_tokens': budget.OUTPUT_CAP,
                                                   'total_tokens': budget.INPUT_BOUND + budget.OUTPUT_CAP})
     status = analyzer.status()
-    assert not status['live_model_requests_enabled']
-    assert status['code'] == ('MODEL_BUDGET_UNKNOWN_REQUIRES_REVIEW' if unknown else 'MODEL_BUDGET_EXHAUSTED')
+    assert status['live_model_requests_enabled']
+    assert status['code'] is None and status['next_request_allowed']
     assert status['attempt_count'] == (1 if unknown else 2)
     assert not lab['calls'] and not lab['asr_calls']

@@ -240,14 +240,15 @@ def _leader(user):
 def _workspace(user):
     """Leader OR ordinary enterprise member: only the whitelisted workbench paths.
 
-    This is never a replacement for _leader on admin, recording, text-dispatch or
-    other owner-only surfaces; every caller pair must be reviewed with the route.
+    This is never a replacement for _leader on admin or other owner-only
+    surfaces; every caller must be reviewed with the route.
     """
     if user.get('role') not in ('leader','member') or user.get('role') is None:fail('LEADER_REQUIRED',403)
 def _employee_task(row,user):
     if user['role']!='employee' or unpack(row).get('assignee',{}).get('id')!=user['id']:fail('ASSIGNEE_REQUIRED',403)
 
 def _request(db,user,route,body):
+    if settings.mode=='personal_pilot' and user.get('role')=='member':db.info['member_actor']=user
     if settings.mode=='personal_pilot' and user.get('role')=='leader':
         from app.attention_notifications import ensure
         ensure(db,user);db.info['workbench_actor']=user
@@ -271,6 +272,11 @@ def _finish(db,key,signature,response,*,expected_authorization=None):
         from app.personal_policy import authorization_commit,PolicyError
         def check():
             _,current=policy()
+            if db.info.get('member_actor'):
+                from app.personal_auth import directory_member,member_login_allowed
+                actor=db.info['member_actor']
+                cfg,_=policy()
+                if actor.get('access_scope')!='member' or actor.get('member_id')!=actor['id'] or not directory_member(db,cfg,actor['id']) or not member_login_allowed(db,actor['id']):fail('AUTOMATION_AUTHORIZATION_CHANGED',409)
             if expected_authorization and (current['generation']!=expected_authorization['generation'] or expected_authorization.get('configuration_sha256',current['configuration_sha256'])!=current['configuration_sha256']):fail('AUTOMATION_AUTHORIZATION_CHANGED',409)
             if expected_authorization and expected_authorization.get('roster_revision'):
                 from app.local_roster import load,RosterError
@@ -296,6 +302,9 @@ def _finish(db,key,signature,response,*,expected_authorization=None):
                 # Final decision boundary: no projection callbacks or policy
                 # I/O after this directory fence, while both writer and
                 # authorization gate remain held through the atomic commit.
+                if db.info.get('member_workflow'):
+                    from app.recording_workflow import bind_delegated_workflow
+                    bind_delegated_workflow(db,*db.info['member_workflow'])
                 try:validate_write_guard(db)
                 except DirectoryError as error:fail(str(error),409)
                 db.commit()
@@ -481,10 +490,10 @@ def archive_apply(db,user,identifier,body,*,archived,creator_only=False,route_pr
 
 def confirm_business(identifier,body,user,db,*,confirmation_method='human',batch_id=None,commit=True):
     if settings.mode=='personal_pilot' and any(a.notify for a in body.actions):fail('FEATURE_DISABLED',403)
-    _leader(user);row=_get(db,identifier,'input',user,creator_only=True)
+    _workspace(user);row=_get(db,identifier,'input',user,creator_only=True)
     from app.delegate_grant import check_assignee
     from app.delegate_grant import assignee as assigned_scope
-    if assigned_scope(db) is not None:
+    if assigned_scope(db) is not None and user.get('role')!='member':
         for card in body.actions:
             if card.category!='query':check_assignee(db,card.assignee_id)
     key,signature,replay=_request(db,user,'confirm:'+identifier,body)
@@ -495,7 +504,7 @@ def confirm_business(identifier,body,user,db,*,confirmation_method='human',batch
             try:
                 _,_,cv,directory=current(db)
                 for card in body.actions:
-                    if card.category!='query':member(db,card.assignee_id)
+                    if card.category!='query':member(db,card.assignee_id,member_scope=user.get('role')=='member')
                 frozen=unpack(row).get('directory_binding')
                 if not frozen:fail('DIRECTORY_REVIEW_REQUIRED',409)
                 version_guard(cv,directory,**frozen)
@@ -531,12 +540,12 @@ def confirm_business(identifier,body,user,db,*,confirmation_method='human',batch
             aware(card.due_at)
             if card.no_due:fail('DUE_CONFLICT')
         if card.category=='execution':
-            member(db,card.assignee_id)
+            member(db,card.assignee_id,member_scope=user.get('role')=='member')
             if card.linked_task_id:fail('EXECUTION_CANNOT_COPY_LINKED_TASK')
             if not card.due_at and not card.no_due:fail('DUE_CONFIRMATION_REQUIRED')
         elif card.category in ('report','confirmation'):
             if original_action.get('due_text') and not card.due_at and not card.no_due:fail('DUE_CONFIRMATION_REQUIRED')
-            member(db,card.assignee_id)
+            member(db,card.assignee_id,member_scope=user.get('role')=='member')
             if target and unpack(target)['assignee']['id']!=card.assignee_id:fail('LINKED_ASSIGNEE_MISMATCH')
         elif not target:fail('TASK_SELECTION_REQUIRED')
         validated.append((card,target))
@@ -547,8 +556,8 @@ def confirm_business(identifier,body,user,db,*,confirmation_method='human',batch
             rec=_receipt(db,kind='query',creator=actor(user),author=actor(user),content=data['title'],task_id=target.id,result={'status':data['status'],'progress_percent':data['progress_percent'],'latest_progress':data['progress'][-1] if data['progress'] else None,'latest_report':data['report_history'][-1] if data['report_history'] else None,'current_blockers':data['current_blockers'],'current_expected_at':data['current_expected_at'],'expected_at_basis':data['expected_at_basis']},event_id=card.action_id)
             results.append({'action_id':card.action_id,'category':card.category,'resource_kind':'query_receipt','resource_id':rec.id,'task_id':target.id,'message':'查询快照已保存，未新增派单','result':unpack(rec)})
             continue
-        data={'confirmation_method':confirmation_method,'test_batch_id':batch_id if confirmation_method=='test_auto_confirm' else None,'source_policy_id':batch_id if confirmation_method=='source_policy_auto_confirm' else None,'title':card.title.strip(),'assignee':member(db,card.assignee_id),'created_by':actor(user),'due_at':card.due_at,'no_due':card.no_due,'status':'open','input_id':row.id,'action_id':card.action_id}
-        if assigned_scope(db) is not None:
+        data={'confirmation_method':confirmation_method,'test_batch_id':batch_id if confirmation_method=='test_auto_confirm' else None,'source_policy_id':batch_id if confirmation_method=='source_policy_auto_confirm' else None,'title':card.title.strip(),'assignee':member(db,card.assignee_id,member_scope=user.get('role')=='member'),'created_by':actor(user),'due_at':card.due_at,'no_due':card.no_due,'status':'open','input_id':row.id,'action_id':card.action_id}
+        if assigned_scope(db) is not None and user.get('role')!='member':
             from app.delegate_grant import task_marker
             from app.task_events import context
             markers=task_marker(user['id'],card.assignee_id,context()[3])
@@ -574,7 +583,7 @@ def confirm_business(identifier,body,user,db,*,confirmation_method='human',batch
 def delete_business(identifier,body,user,db):
     """Soft-delete one draft owned by the caller. Never removes records or source rows."""
     from sqlalchemy import text
-    _leader(user)
+    _workspace(user)
     expected_authorization=None
     if settings.mode=='personal_pilot':
         from app.personal_auth import policy
@@ -594,7 +603,7 @@ def delete_business(identifier,body,user,db):
     return _finish(db,key,signature,_input_view(db,user,row),expected_authorization=expected_authorization)
 
 def create_text_input(body,user,db,*,commit=True):
-    _leader(user);nonblank(body.text);nonblank(body.source_id);aware(body.entered_at)
+    _workspace(user);nonblank(body.text);nonblank(body.source_id);aware(body.entered_at)
     for time_value in (body.acquired_at,body.transcript_recorded_at):
         if time_value:aware(time_value)
     key,signature,replay=_request(db,user,'input',body)
@@ -799,18 +808,18 @@ def build_app(*,instance_id:str,personal_code_resolver=None,recording_transcribe
         return create_text_input(body,user,db)
     @app.get(prefix+'/inputs')
     def inputs(user=Depends(auth),db=Depends(dbdep)):
-        _leader(user)
+        _workspace(user)
         return {'items':[_input_view(db,user,r) for r in db.scalars(select(Record).where(Record.organization_id==ORG,Record.kind=='input').order_by(Record.created_at.desc())) if unpack(r).get('source_kind')==SOURCE and unpack(r).get('created_by',{}).get('id')==user['id']]}
     @app.get(prefix+'/inputs/{identifier}')
     def get_input(identifier:str,user=Depends(auth),db=Depends(dbdep)):
-        _leader(user);return _input_view(db,user,_get(db,identifier,'input',user,creator_only=True))
+        _workspace(user);return _input_view(db,user,_get(db,identifier,'input',user,creator_only=True))
     @app.post(prefix+'/inputs/{identifier}/review-directory')
     def review_directory(identifier:str,body:KeyedVersion,user=Depends(auth),db=Depends(dbdep)):
         from sqlalchemy import text
         from app.enterprise_directory import current, version_guard
         from app.directory_provider import DirectoryError
         from app.person_resolution import enrich
-        _leader(user)
+        _workspace(user)
         db.execute(text('BEGIN IMMEDIATE'))
         row=_get(db,identifier,'input',user,creator_only=True)
         key,signature,replay=_request(db,user,'directory-review:'+identifier,body)

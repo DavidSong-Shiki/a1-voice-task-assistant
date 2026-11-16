@@ -128,6 +128,11 @@ def member_allowed(method,path):
     if path.startswith('/api/v1/employee/'):return True
     from app.task_attachments import ROUTE
     if method in ('GET','PUT','DELETE') and re.fullmatch(ROUTE,path):return True
+    if method=='GET' and (re.fullmatch(r'/api/v1/leader/(?:recordings(?:/'+uid+r'(?:/audio)?)?|text-commands(?:/'+uid+r')?|person-selections(?:/'+uid+r')?)',path)
+                          or re.fullmatch(r'/api/v1/demo-mvp/(?:inputs(?:/'+uid+r')?|members)',path)):return True
+    if method=='POST' and (re.fullmatch(r'/api/v1/leader/(?:recordings(?:/delete|/'+uid+r'/(?:restore|cancel-dispatch|transcript|instruction))?|text-commands(?:/'+uid+r'/cancel)?|person-selections/'+uid+r'/select)',path)
+                           or re.fullmatch(r'/api/v1/demo-mvp/inputs(?:/'+uid+r'/(?:confirm|review-directory|delete))?',path)):return True
+    if method=='PUT' and re.fullmatch(r'/api/v1/leader/recordings/'+uid+r'/audio',path):return True
     fixed=('/api/v1/leader/config','/api/v1/leader/tasks','/api/v1/leader/tasks.csv',
            '/api/v1/leader/overview','/api/v1/leader/trend','/api/v1/leader/attention',
            '/api/v1/leader/history','/api/v1/leader/workbench-snapshot','/api/v1/leader/revision',

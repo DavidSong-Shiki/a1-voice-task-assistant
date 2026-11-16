@@ -75,7 +75,7 @@ class LiveAnalyzer:
     if not stat.S_ISREG(info.st_mode) or info.st_mode&0o077:raise ValueError()
    except Exception:raise ModelError('MODEL_KEY_NOT_CONFIGURED') from None
    s=budget.summary(budget.path(self.budget_state),self.cfg)
-   code=s['stop_code'] or ('MODEL_BUDGET_IN_FLIGHT_OR_UNKNOWN' if s['unknown_attempts'] else ('MODEL_REQUEST_LIMIT_REACHED' if s['attempt_count']>=s['request_limit'] else ('MODEL_BUDGET_EXHAUSTED' if not s['next_request_allowed'] else None)))
+   code=s['stop_code'] if s['stop_code']!='MODEL_BUDGET_UNKNOWN_REQUIRES_REVIEW' else None
    return {**s,'live_model_requests_enabled':code is None,'code':code,'currency':'CNY','scope':'this_application_current_stage','pricing_valid_until':self.cfg['pricing_valid_until'],'pricing_mode':'long_term' if 'pricing_long_term' in self.cfg else 'finite'}
   except ModelError as error:return {'live_model_requests_enabled':False,'code':str(error),'currency':'CNY','cap_micro_cny':budget.CAP,'scope':'this_application_current_stage'}
  def preflight(self,row,user,db):
@@ -86,7 +86,10 @@ class LiveAnalyzer:
   from app.directory_provider import DirectoryError
   cfg=self.policy_check();personal,ctl=policy()
   if scope_hash(personal)!=cfg['owner_scope_sha256']:raise ModelError('LIVE_OWNER_SCOPE_MISMATCH')
-  if user['id']!='pilot-owner':
+  if user.get('role')=='member' and user.get('access_scope')=='member' and user.get('member_id')==user['id']:
+   from app.personal_auth import directory_member,member_login_allowed
+   if not directory_member(db,personal,user['id']) or not member_login_allowed(db,user['id']):raise ModelError('LIVE_MEMBER_SCOPE_MISMATCH')
+  elif user['id']!='pilot-owner':
    from app.delegate_grant import active
    guard=db.info.get('delegate_grant_guard')
    if not user.get('access_scope') or not guard or guard[0]!=user['id'] or not active(db,personal,*guard):
@@ -115,7 +118,10 @@ class LiveAnalyzer:
   from app.directory_provider import DirectoryError
   cfg=self.policy_check();personal,ctl=policy()
   if scope_hash(personal)!=cfg['owner_scope_sha256']:raise ModelError('LIVE_OWNER_SCOPE_MISMATCH')
-  if user['id']!='pilot-owner':
+  if user.get('role')=='member' and user.get('access_scope')=='member' and user.get('member_id')==user['id']:
+   from app.personal_auth import directory_member,member_login_allowed
+   if not directory_member(db,personal,user['id']) or not member_login_allowed(db,user['id']):raise ModelError('LIVE_MEMBER_SCOPE_MISMATCH')
+  elif user['id']!='pilot-owner':
    from app.delegate_grant import active
    guard=db.info.get('delegate_grant_guard')
    if not user.get('access_scope') or not guard or guard[0]!=user['id'] or not active(db,personal,*guard):
@@ -155,7 +161,12 @@ class LiveAnalyzer:
    if row is None or row.organization_id!=m.ORG or row.kind!='text_command':raise ModelError('LIVE_CHECKPOINT_MISMATCH')
    value=unpack(row);flow=value.get('workflow',{});creator=value.get('created_by',{}).get('id')
    user=owner(personal)
-   if creator!=user['id']:
+   if flow.get('member_live_authorized') is True and flow.get('member_actor_id')==creator:
+    from app.personal_auth import directory_member,member_login_allowed,member_user
+    employee=directory_member(db,personal,creator)
+    if not employee or not member_login_allowed(db,creator):raise ModelError('LIVE_MEMBER_SCOPE_MISMATCH')
+    user=member_user(personal,employee)
+   elif creator!=user['id']:
     revision=flow.get('delegate_grant_version')
     if (flow.get('delegate_live_text_authorized') is not True or flow.get('delegate_actor_id')!=creator
         or type(revision) is not int or not flow.get('authorization_configuration_sha256')):
@@ -211,7 +222,12 @@ class LiveAnalyzer:
    if row is None or row.organization_id!=m.ORG or row.kind!='leader_recording':raise ModelError('LIVE_CHECKPOINT_MISMATCH')
    value=unpack(row);flow=value.get('workflow',{});creator=value.get('created_by',{}).get('id')
    user=owner(personal)
-   if creator!=user['id']:
+   if flow.get('member_live_authorized') is True and flow.get('member_actor_id')==creator:
+    from app.personal_auth import directory_member,member_login_allowed,member_user
+    employee=directory_member(db,personal,creator)
+    if not employee or not member_login_allowed(db,creator):raise ModelError('LIVE_MEMBER_SCOPE_MISMATCH')
+    user=member_user(personal,employee)
+   elif creator!=user['id']:
     revision=flow.get('delegate_grant_version')
     if (flow.get('delegate_live_text_authorized') is not True or flow.get('delegate_actor_id')!=creator
         or type(revision) is not int or not flow.get('authorization_configuration_sha256')):

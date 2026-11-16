@@ -252,7 +252,7 @@ def test_conflicting_idempotency_key_rejected(pilot, tmp_path):
     assert r.status_code == 409 and r.json()['error']['code'] == 'IDEMPOTENCY_CONFLICT'
 
 
-def test_unknown_provider_freezes_and_no_retry(pilot, tmp_path):
+def test_unknown_provider_no_retry_does_not_freeze_others(pilot, tmp_path):
     from app import live_model_budget as budget
     lab = setup_text(pilot, tmp_path, failure='timeout')
     c = lab['c']
@@ -260,11 +260,14 @@ def test_unknown_provider_freezes_and_no_retry(pilot, tmp_path):
     assert r['state'] == 'unknown', r
     assert r['workflow']['code'] == 'MODEL_PROVIDER_RESULT_UNKNOWN'
     s = budget.summary(lab['budget_file'], lab['cfg'])
-    assert s['held_or_settled_micro_cny'] == budget.RESERVE and s['stop_code']
-    # A second command is blocked by the frozen reservation; no auto retry.
+    assert s['held_or_settled_micro_cny'] == budget.RESERVE and s['stop_code'] is None
+    # A distinct command runs independently; the first unknown is never retried.
     r2 = final_text(c, post_text(c, '请宋政良完成合成检查，不设截止时间。'))
-    assert r2['state'] == 'blocked' and r2['workflow']['code'].startswith('MODEL_BUDGET')
-    assert len(lab['calls']) == 1
+    assert r2['id'] != r['id']
+    assert r2['state'] == 'unknown'
+    assert r2['workflow']['code'] == 'MODEL_PROVIDER_RESULT_UNKNOWN'
+    assert final_text(c, r)['workflow'] == r['workflow']
+    assert len(lab['calls']) == 2
     assert ok(c.get('/api/v1/demo-mvp/tasks'))['items'] == []
 
 

@@ -70,7 +70,7 @@ def extend(view,db,user,*,detail=False):
         saved=workflow.get('asr_result')
         view['transcript']={'text':saved['text'],'completeness':saved['completeness'],'evidence_kind':saved['evidence_kind'],'provider':saved.get('provider')} if saved else None
         view['instruction']=current
-    for key in ('asr_claim','model_claim','asr_result','model_result','authorization_generation','authorization_configuration_sha256','person_binding_evidence','delegate_actor_id','delegate_grant_version','delegate_live_text_authorized','trial_grant_snapshot'):
+    for key in ('asr_claim','model_claim','asr_result','model_result','authorization_generation','authorization_configuration_sha256','person_binding_evidence','delegate_actor_id','delegate_grant_version','delegate_live_text_authorized','trial_grant_snapshot','member_actor_id','member_live_authorized'):
         workflow.pop(key,None)
     view.update(workflow=workflow,dispatch=dispatch)
     return view
@@ -259,7 +259,7 @@ def apply_instruction(db,user,row,body,*,origin,commit=True,model_plan=None,prep
         if not (len(prepared_actions)==1 and prepared_actions[0]['category']=='query'):
             resolve_entries(db,user,body.text,prepared_actions,saved=rv.get('recipient_selection'))
     parsed=parse(db,user,body.text,model_plan,prepared_actions,entered_at=row.created_at)
-    if user.get('access_scope'):
+    if user.get('access_scope')=='delegated_owner_recipient':
         from app.delegate_grant import check_assignee
         for entry in parsed:
             if entry['category']!='query':check_assignee(db,entry['assignee_id'])
@@ -282,7 +282,7 @@ def apply_instruction(db,user,row,body,*,origin,commit=True,model_plan=None,prep
             entry['action_id']=previous['action_id'];used.add(previous['resource_id'])
             resource=m._get(db,previous['resource_id'],previous['resource_kind'],user,creator_only=True);value=unpack(resource)
             if formal:
-                person=m.member(db,entry['assignee_id'])
+                person=m.member(db,entry['assignee_id'],member_scope=user.get('role')=='member')
                 if any(value.get('assignee',{}).get(k)!=person.get(k) for k in ('identity_evidence','identity_organization_id')):m.fail('TASK_IDENTITY_SCOPE_MISMATCH',409)
             if resource.kind=='task_request' and value.get('linked_task_id')!=entry.get('linked_task_id'):
                 m.fail('TASK_SELECTION_CONFLICT',409)
@@ -344,13 +344,16 @@ def queue_after_audio(db,user,row,adapter,analyzer,*,commit=True):
     grant=db.info.get('delegate_grant_guard')
     live_fields={'delegate_actor_id':grant[0],'delegate_grant_version':grant[1]} if grant else {}
     if 'pair_owner_revision' in db.info:live_fields['trial_grant_snapshot']=db.info['pair_owner_revision']
-    delegated=bool(user.get('access_scope'))
+    delegated=user.get('access_scope')=='delegated_owner_recipient'
+    member=user.get('role')=='member' and user.get('access_scope')=='member'
+    if member:live_fields['member_actor_id']=user['id']
     if getattr(analyzer,'evidence_kind',None)=='live_model_transcript':
         try:
             live_fields.update(analyzer.preflight(row,user,db))
             if delegated:live_fields['delegate_live_text_authorized']=True
+            if member:live_fields['member_live_authorized']=True
         except ModelError as error:
-            if not delegated:
+            if not (delegated or member):
                 value['workflow']={'state':'blocked','phase':None,'code':str(error),'evidence_kind':'live_model_not_requested','deadline_at':None}
                 m._cas(db,row,row.version,value);(db.commit() if commit else None);return False
     queued=time.time();deadline=queued+150
@@ -375,6 +378,14 @@ def bind_delegated_workflow(db,flow,user):
     from app.delegate_grant import active, restrict, restrict_owner, assignee, revision_snapshot
     from app.personal_auth import policy
     cfg,_=policy()
+    if user.get('role')=='member' and user.get('access_scope')=='member':
+        from app.personal_auth import directory_member,member_login_allowed
+        assert_authorization(flow)
+        if (user.get('member_id')!=user['id'] or flow.get('member_actor_id')!=user['id']
+                or not directory_member(db,cfg,user['id']) or not member_login_allowed(db,user['id'])):
+            m.fail('AUTOMATION_AUTHORIZATION_CHANGED',409)
+        db.info['member_workflow']=(flow,user)
+        return
     actor=flow.get('delegate_actor_id');revision=flow.get('delegate_grant_version')
     snapshot=flow.get('trial_grant_snapshot')
     current=revision_snapshot(db,cfg)
@@ -395,7 +406,9 @@ def checkpoint(db,row,value,expected,**fields):
     if row.version!=expected:raise ModelChanged()
     value['workflow'].update(fields);m._cas(db,row,expected,value)
     with authorization_commit(m.settings.state_dir):
-        assert_authorization(value['workflow']);db.commit()
+        assert_authorization(value['workflow'])
+        if db.info.get('member_workflow'):bind_delegated_workflow(db,value['workflow'],db.info['member_workflow'][1])
+        db.commit()
     return row.version
 
 class ModelChanged(Exception):pass
@@ -432,7 +445,7 @@ async def _run_queued(identifier,user,adapter,analyzer):
             if (flow.get('asr_claim') and not flow.get('asr_result')) or (flow.get('model_claim') and not flow.get('model_result')):raise TimeoutError()
             assert_authorization(flow)
             bind_delegated_workflow(db,flow,user)
-            if user.get('access_scope') and (flow.get('delegate_live_text_authorized') is not True or getattr(analyzer,'evidence_kind',None)!='live_model_transcript'):analyzer=None
+            if user.get('access_scope') and (flow.get('member_live_authorized' if user.get('role')=='member' else 'delegate_live_text_authorized') is not True or getattr(analyzer,'evidence_kind',None)!='live_model_transcript'):analyzer=None
             if getattr(analyzer,'evidence_kind',None)=='live_model_transcript':
                 if flow.get('live_stage_id')!=analyzer.cfg['stage_id'] or flow.get('live_profile_sha256')!=analyzer.sha:m.fail('LIVE_EXPLICIT_NEW_TRIGGER_REQUIRED',409)
                 analyzer.preflight(row,user,db)
@@ -459,10 +472,10 @@ async def _run_queued(identifier,user,adapter,analyzer):
                 expected=checkpoint(db,row,value,expected,asr_result=result,phase='extracting',asr_finished_at=now(),asr_elapsed_ms=round((time.monotonic()-asr_started)*1000))
             else:result=flow['asr_result']
             if user.get('access_scope') and analyzer is None:
-                checkpoint(db,row,value,expected,state='needs_attention',phase=None,code='DELEGATE_MANUAL_CONFIRMATION_REQUIRED')
+                checkpoint(db,row,value,expected,state='needs_attention',phase=None,code='MEMBER_MANUAL_CONFIRMATION_REQUIRED' if user.get('role')=='member' else 'DELEGATE_MANUAL_CONFIRMATION_REQUIRED')
                 try:
                     from app.admin_center import observe_outcome
-                    observe_outcome(db,row,unpack(row),state='needs_attention',code='DELEGATE_MANUAL_CONFIRMATION_REQUIRED',manual=True,source='automatic',phase=None)
+                    observe_outcome(db,row,unpack(row),state='needs_attention',code='MEMBER_MANUAL_CONFIRMATION_REQUIRED' if user.get('role')=='member' else 'DELEGATE_MANUAL_CONFIRMATION_REQUIRED',manual=True,source='automatic',phase=None)
                 except Exception:pass
                 return
             if time.time()>=flow['deadline_epoch']:m.fail('PROCESSING_DEADLINE_EXCEEDED',409)
@@ -540,6 +553,16 @@ async def recover(application):
         identifiers=[r.id for r in db.scalars(select(Record).where(Record.kind=='leader_recording')) if not unpack(r).get('deleted') and unpack(r).get('created_by',{}).get('id')==user['id'] and unpack(r).get('workflow',{}).get('state')=='processing']
     from app.delegate_grant import grants, active
     from app.personal_auth import delegate_user
+    from app.personal_auth import directory_member,member_login_allowed,member_user
+    member_work=[]
+    with Session() as db:
+        for row in db.scalars(select(Record).where(Record.kind=='leader_recording')):
+            value=unpack(row);flow=value.get('workflow',{});creator=value.get('created_by',{}).get('id')
+            if value.get('deleted') or flow.get('state')!='processing' or flow.get('member_live_authorized') is not True or flow.get('member_actor_id')!=creator:continue
+            employee=directory_member(db,cfg,creator)
+            if employee and member_login_allowed(db,creator):member_work.append((row.id,member_user(cfg,employee)))
+    for identifier,member in member_work:
+        await run_queued(identifier,member,adapter,analyzer)
     delegated=[]
     with Session() as db:
         for grant in grants(db,cfg):
@@ -564,7 +587,7 @@ async def recover(application):
 def register(app,*,auth):
     @app.post('/api/v1/leader/recordings/{identifier}/instruction')
     def save(identifier:str,body:Instruction,user=Depends(auth),db=Depends(m.dbdep)):
-        m._leader(user);db.execute(text('BEGIN IMMEDIATE'))
+        m._workspace(user);db.execute(text('BEGIN IMMEDIATE'))
         row=m._get(db,identifier,'leader_recording',user,creator_only=True)
         if user.get('access_scope') and unpack(row).get('workflow',{}).get('state')=='processing':
             m.fail('RECORDING_PROCESSING',409)

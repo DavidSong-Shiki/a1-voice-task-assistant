@@ -185,8 +185,8 @@ def register(app,*,auth):
                 if directory.get('state')!='fresh' or directory.get('simulation') is not False:
                     workflow['automatic_recording_dispatch_enabled']=False
                     workflow['automatic_dispatch_blocked_code']=('LIVE_REAL_DIRECTORY_REQUIRED' if directory.get('state')=='fresh' else {'stale':'DIRECTORY_STALE','permission_unavailable':'DIRECTORY_PERMISSION_UNAVAILABLE','sync_failed':'DIRECTORY_SYNC_FAILED'}.get(directory.get('state'),'DIRECTORY_NOT_READY'))
-            if user.get('access_scope')=='delegated_owner_recipient' and getattr(getattr(app.state,'recording_analyzer',None),'evidence_kind',None)!='live_model_transcript':
-                workflow.update(automatic_recording_dispatch_enabled=False,automatic_dispatch_blocked_code='DELEGATE_MANUAL_CONFIRMATION_REQUIRED')
+            if user.get('access_scope') in ('delegated_owner_recipient','member') and getattr(getattr(app.state,'recording_analyzer',None),'evidence_kind',None)!='live_model_transcript':
+                workflow.update(automatic_recording_dispatch_enabled=False,automatic_dispatch_blocked_code='MEMBER_MANUAL_CONFIRMATION_REQUIRED' if user.get('role')=='member' else 'DELEGATE_MANUAL_CONFIRMATION_REQUIRED')
             from app.delegate_grant import assignee
             from app.text_dispatch import capability as text_dispatch_capability
             return {'contract_version':'leader.v2','validation':validation,'workflow':workflow,'notifications':notifications,'directory':directory,'people':people_capability(),'text_dispatch':text_dispatch_capability(getattr(app.state,'recording_analyzer',None)),'runtime_mode':'personal_pilot','user':user,'scope':{'visibility':'created_by_current_member' if user.get('role')=='member' else 'created_by_current_leader',**({'assignment':'authorized_people_including_self'} if user.get('role')!='member' and assignee(db) is not None else {})},'features':FEATURES,'recording':{'max_bytes':MAX_BYTES,'allowed_mime_types':list(MIMES),'transcription_provider':cap['provider'],'external_upload_enabled':False,'transcription':cap}}
@@ -285,7 +285,7 @@ def register(app,*,auth):
 
     @app.post(prefix+'/recordings')
     def create(body:RecordingCreate,user=Depends(auth),db=Depends(m.dbdep)):
-        m._leader(user);m.nonblank(body.title);m.nonblank(body.filename)
+        m._workspace(user);m.nonblank(body.title);m.nonblank(body.filename)
         mime=body.mime_type.split(';')[0].strip().lower()
         if mime not in MIMES:m.fail('AUDIO_MIME_UNSUPPORTED')
         from app.directory_recipients import bind
@@ -306,11 +306,11 @@ def register(app,*,auth):
 
     @app.get(prefix+'/recordings/{identifier}')
     def get_recording(identifier:str,user=Depends(auth),db=Depends(m.dbdep)):
-        m._leader(user);return recording_view(m._get(db,identifier,'leader_recording',user,creator_only=True),db,user,detail=True)
+        m._workspace(user);return recording_view(m._get(db,identifier,'leader_recording',user,creator_only=True),db,user,detail=True)
 
     @app.put(prefix+'/recordings/{identifier}/audio')
     async def upload(identifier:str,req:Request,background_tasks:BackgroundTasks,user=Depends(auth),db=Depends(m.dbdep)):
-        m._leader(user);row=m._get(db,identifier,'leader_recording',user,creator_only=True);value=unpack(row)
+        m._workspace(user);row=m._get(db,identifier,'leader_recording',user,creator_only=True);value=unpack(row)
         from app.recording_management import active
         active(value)
         if value.get('capture_pair_id'):m.fail('CAPTURE_UPLOAD_ROUTE_REQUIRED',409)
@@ -372,13 +372,13 @@ def register(app,*,auth):
 
     @app.get(prefix+'/recordings/{identifier}/audio')
     def audio(identifier:str,user=Depends(auth),db=Depends(m.dbdep)):
-        m._leader(user);row=m._get(db,identifier,'leader_recording',user,creator_only=True);v=unpack(row);path=audio_path(row,v)
+        m._workspace(user);row=m._get(db,identifier,'leader_recording',user,creator_only=True);v=unpack(row);path=audio_path(row,v)
         if hashlib.sha256(path.read_bytes()).hexdigest()!=v['sha256']:m.fail('AUDIO_FILE_UNAVAILABLE',409)
         return FileResponse(path,media_type=v['mime_type'],headers={'Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff'})
 
     @app.post(prefix+'/recordings/{identifier}/transcript')
     def transcript(identifier:str,body:Transcript,user=Depends(auth),db=Depends(m.dbdep)):
-        m._leader(user);row=m._get(db,identifier,'leader_recording',user,creator_only=True);value=unpack(row)
+        m._workspace(user);row=m._get(db,identifier,'leader_recording',user,creator_only=True);value=unpack(row)
         from app.recording_management import active
         active(value)
         if value.get('capture_owner_confirmation_required'):m.fail('CAPTURE_OWNER_CONFIRMATION_REQUIRED',409)
