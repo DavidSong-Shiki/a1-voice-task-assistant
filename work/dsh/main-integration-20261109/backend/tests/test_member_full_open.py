@@ -349,8 +349,8 @@ def test_owner_and_delegate_behaviour_unchanged(members):
         'idempotency_key': uuid4().hex, 'title': '负责人越界派发', 'assignee_id': b,
         'no_due': True, **{k: ok(delegate.get(L + '/employees'))[k]
                            for k in ('roster_revision', 'authorization_revision')}})
-    assert response.status_code in (403, 404)
-    assert response.json()['error']['code'] == 'DELEGATE_RECIPIENT_NOT_ALLOWED'
+    dispatched = ok(response)
+    assert ok(delegate.get(L + '/tasks/' + dispatched['resource_id']))['assignee']['id'] == b
 
     # An ordinary member is not subject to the owner/delegate pair restriction
     # even while a delegate grant exists.
@@ -390,7 +390,7 @@ def test_directory_page_is_integer_and_member_not_limited_by_another_delegate(me
     delegate = login(lab, 'MEMBER-A')
     restricted = ok(delegate.get(L + '/employees?page_size=100'))
     assert restricted['page'] == 1 and isinstance(restricted['page'], int)
-    assert {item['id'] for item in restricted['items']} == {a, lab['owner']}
+    assert {item['id'] for item in restricted['items']} == {lab['owner'], a, b, c}
 
     member = login(lab, 'MEMBER-B')
     config = ok(member.get(L + '/config'))

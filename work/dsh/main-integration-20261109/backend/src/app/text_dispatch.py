@@ -586,7 +586,7 @@ def register(app, *, auth):
         title = m.nonblank(body.title)
         from app.enterprise_directory import current, version_guard, row_control
         from app.directory_provider import DirectoryError
-        from app.delegate_grant import assignee as assigned_scope, task_marker
+        from app.delegate_grant import assignee as assigned_scope, pair_markers
         from app.task_events import context, queue
         if row_control(db) is not None:
             try:
@@ -623,12 +623,14 @@ def register(app, *, auth):
                 'assignee': person, 'created_by': m.actor(user), 'due_at': due_at,
                 'no_due': body.no_due, 'status': 'open', 'input_id': None,
                 'action_id': action_id}
-        if assigned_scope(db) is not None and user.get('role') != 'member':
-            markers = task_marker(user['id'], body.assignee_id, context()[3])
-            if len(markers) == 1:
-                data['two_person_actor'] = markers[0]
-            else:
-                data['trial_pair'] = markers
+        if m.settings.mode == 'personal_pilot' and user.get('role') != 'member':
+            cfg, _, _, owner = context()
+            markers = pair_markers(db, cfg, user['id'], body.assignee_id, owner)
+            if markers:
+                if len(markers) == 1:
+                    data['two_person_actor'] = markers[0]
+                else:
+                    data['trial_pair'] = markers
         data.update(progress_percent=0, progress=[], reviews=[], report_history=[])
         data.update(m._progress_projection(data))
         task = m._new(db, 'task', data, action_id)

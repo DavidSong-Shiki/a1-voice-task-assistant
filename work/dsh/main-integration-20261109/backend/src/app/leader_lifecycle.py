@@ -28,7 +28,9 @@ def visible_revision(db,user,role):
   if user.get('leader_actor'):
    creator=value('$.created_by.id')
    creator_actor=value('$.trial_pair[0]')
-   pair=or_(and_(value('$.two_person_actor')==user['leader_actor'],creator=='pilot-owner'),
+   pair=or_(and_(func.coalesce(value('$.two_person_actor'),'')=='',
+                     or_(value('$.trial_pair').is_(None),value('$.trial_pair')=='[]')),
+            and_(value('$.two_person_actor')==user['leader_actor'],creator=='pilot-owner'),
             and_(creator==creator_actor,creator.like('pilot-delegate-%'),creator!=user['leader_actor'],
                  value('$.trial_pair[1]')==user['leader_actor'],value('$.trial_pair[2]').is_(None)))
   return and_(pair,record.kind.in_(('task','task_request')),value('$.source_kind')==m.SOURCE,

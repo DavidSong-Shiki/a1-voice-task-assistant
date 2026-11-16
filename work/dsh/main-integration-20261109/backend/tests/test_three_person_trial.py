@@ -34,7 +34,8 @@ def test_three_people_only_tasks_model_and_stale_draft_review(pilot,tmp_path):
         clients.append(pilot.login()[0])
     for i,c in enumerate(clients):
         people=ok(c.get('/api/v1/leader/employees'))
-        assert {p['id'] for p in people['items']}==set(ids)
+        assert set(ids) <= {p['id'] for p in people['items']}
+        assert {p['id'] for p in people['items']}==set(ids)|{directory.stable_id('user',cfg['organization_id'],'synthetic-b')}
         assert ok(c.get('/api/v1/employee/session'))['user']['id']==ids[i]
     # Full open permits present directory members; synthetic-b is present in
     # ApprovedDirectory. Use an identity absent from the roster to keep the

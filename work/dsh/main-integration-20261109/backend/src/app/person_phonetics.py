@@ -3,7 +3,7 @@ import re
 from functools import lru_cache
 from pypinyin import pinyin, Style
 
-RULE_VERSION = 'pypinyin-0.54.0-tone3-compatible-unique-id-auto-v3'
+RULE_VERSION = 'pypinyin-0.54.0-tone3-compatible-unique-id-auto-v4-nasal'
 
 @lru_cache(maxsize=4096)
 def readings(name):
@@ -21,18 +21,15 @@ def readings(name):
     return tuple(result)
 
 def near_syllable(a, b):
-    # One explicit Mandarin confusion only, not arbitrary phonetic edit distance.
-    for x, y in (('zh', 'z'), ('ch', 'c'), ('sh', 's'), ('n', 'l')):
-        if a.startswith(x) and b.startswith(y) and a[len(x):] == b[len(y):]:
-            return True
-        if b.startswith(x) and a.startswith(y) and b[len(x):] == a[len(y):]:
-            return True
-    for x, y in (('eng', 'en'), ('ing', 'in')):
-        if a.endswith(x) and b.endswith(y) and a[:-len(x)] == b[:-len(y)]:
-            return True
-        if b.endswith(x) and a.endswith(y) and b[:-len(x)] == a[:-len(y)]:
-            return True
-    return False
+    # Normalize only retroflex initials and the listed nasal finals; these may combine.
+    def normalized(value):
+        value = re.sub(r'^(zh|ch|sh)', lambda m: m.group(1)[0], value)
+        return re.sub(r'(ang|eng|ing)$', lambda m: m.group(1)[:-1], value)
+    if a != b and normalized(a) == normalized(b):
+        return True
+    # n/l stays available only for manual suggestions.
+    return ((a.startswith('n') and b.startswith('l')) or
+            (a.startswith('l') and b.startswith('n'))) and a[1:] == b[1:]
 
 def suggestion_basis(mention, name):
     a, b = readings(mention), readings(name)
@@ -63,6 +60,22 @@ def identity_basis(mention,name):
     if not a or not b or len(a)!=len(b) or any(not x.intersection(y) for x,y in zip(a,b)):return None
     # Every syllable must have a common dictionary reading with the same tone.
     return 'strict_toned_homophone' if a==b else 'compatible_toned_homophone'
+
+
+def near_basis(mention, name):
+    a, b = toned_readings(mention), toned_readings(name)
+    if not a or not b or len(a) != len(b):
+        return None
+    differences = [(x, y) for x, y in zip(a, b) if not x.intersection(y)]
+    if not 1 <= len(differences) <= 2:
+        return None
+    for left, right in differences:
+        if not any(x[-1] == y[-1] and
+                   not ((x.startswith('n') and y.startswith('l')) or
+                        (x.startswith('l') and y.startswith('n'))) and
+                   near_syllable(x[:-1], y[:-1]) for x in left for y in right):
+            return None
+    return 'near_nasal_retroflex_toned'
 
 
 def unique_people(people):

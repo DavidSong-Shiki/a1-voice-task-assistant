@@ -86,7 +86,7 @@ def resolve_entries(db,user,content,entries,*,saved=None,mention=None,speech_act
     if raw_mention and content.count(raw_mention)==1 and resolution['status']!='conflict':
         from app.person_resolution import department_names
         from app.local_person_candidates import distance
-        from app.person_phonetics import identity_basis,suggestion_basis,unique_people,RULE_VERSION
+        from app.person_phonetics import identity_basis,near_basis,suggestion_basis,unique_people,RULE_VERSION
         roster=current_roster(db)
         try:people=unique_people(roster['people'])
         except ValueError:m.fail('DIRECTORY_IDENTITY_CONFLICT',409)
@@ -140,15 +140,26 @@ def resolve_entries(db,user,content,entries,*,saved=None,mention=None,speech_act
                               selected_id=matches[0][0]['id'] if automatic else None,candidates=[p for p,_ in matches],
                               basis=sorted({basis for _,basis in matches}),match_rule=rule)
         else:
-            choices=[];bases=[]
-            for person in people:
-                if departments and not departments.intersection(department_names(person)):continue
-                basis='exact_name_reading_unverified_manual' if person['name']==raw_mention else suggestion_basis(raw_mention,person['name'])
-                if re.fullmatch(r'[小老][\u4e00-\u9fff]',raw_mention) and person['name'].startswith(raw_mention[1]):
-                    basis='surname_requires_explicit_owner_selection'
-                if not basis and distance(raw_mention,person['name'])<=1:basis='approximate_name_requires_explicit_owner_selection'
-                if basis:choices.append(person);bases.append(basis)
-            if choices:resolution.update(status='needs_selection',matched_name=raw_mention,selected_id=None,candidates=choices,basis=sorted(set(bases)),match_rule='near_or_edit_or_unverified_reading_manual')
+            near=[(p,near_basis(raw_mention,p['name'])) for p in people]
+            near=[pair for pair in near if pair[1]]
+            if near:
+                in_department=[pair for pair in near if not departments or departments.intersection(department_names(pair[0]))]
+                matches=in_department+[pair for pair in near if pair not in in_department]
+                automatic=len(near)==1 and bool(in_department)
+                resolution.update(status='unique' if automatic else 'needs_selection',matched_name=raw_mention,
+                                  selected_id=matches[0][0]['id'] if automatic else None,candidates=[p for p,_ in matches],
+                                  basis=['near_nasal_retroflex_toned'],
+                                  match_rule='near_nasal_retroflex_unique_id_auto' if automatic else 'multiple_compatible_ids_manual')
+            else:
+                choices=[];bases=[]
+                for person in people:
+                    if departments and not departments.intersection(department_names(person)):continue
+                    basis='exact_name_reading_unverified_manual' if person['name']==raw_mention else suggestion_basis(raw_mention,person['name'])
+                    if re.fullmatch(r'[小老][\u4e00-\u9fff]',raw_mention) and person['name'].startswith(raw_mention[1]):
+                        basis='surname_requires_explicit_owner_selection'
+                    if not basis and distance(raw_mention,person['name'])<=1:basis='approximate_name_requires_explicit_owner_selection'
+                    if basis:choices.append(person);bases.append(basis)
+                if choices:resolution.update(status='needs_selection',matched_name=raw_mention,selected_id=None,candidates=choices,basis=sorted(set(bases)),match_rule='near_or_edit_or_unverified_reading_manual')
         resolution.update(rule_version=RULE_VERSION,original_mention=raw_mention,full_identity_candidate_count=len(identity),directory_revision=roster['revision'],authorization_revision=roster['authorization_revision'],organization_id=roster['organization_id'])
     # A model mention must match the source and the full-source resolver.
     if mention and (content.count(mention)!=1 or resolution.get('matched_name')!=mention):

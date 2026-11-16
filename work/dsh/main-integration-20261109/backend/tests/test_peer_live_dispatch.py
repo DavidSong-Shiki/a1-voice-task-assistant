@@ -76,7 +76,14 @@ def test_peer_live_dispatch_bound_to_grant_and_exact_recipient(pilot,tmp_path,ca
         assert tasks[0]['assignee']['id']==stable_id('user',pilot.cfg['organization_id'],pilot.cfg['owner_user_id'])
         assert tasks[0]['confirmation_method']=='automatic_workbench'
         assert len(lab['calls'])==1
+    elif case=='outside':
+        assert detail['workflow']['state']=='succeeded',detail['workflow']
+        with m.Session() as db:
+            created=[unpack(row) for row in db.query(Record).filter(Record.kind=='task').all()]
+        assert len(created)==1 and created[0]['created_by']['id']==identifier
+        assert created[0]['assignee']['id']==stable_id('user',pilot.cfg['organization_id'],'synthetic-b')
+        assert not created[0].get('two_person_actor') and not created[0].get('trial_pair')
+        assert not tasks and len(lab['calls'])==1
     else:
         assert detail['workflow']['state']=='needs_attention',detail['workflow']
-        if case=='outside':assert detail['workflow']['code']=='DELEGATE_RECIPIENT_NOT_ALLOWED'
         assert not tasks and len(lab['calls'])==1

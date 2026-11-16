@@ -64,12 +64,6 @@ def restrict(db,cfg,identifier,revision):
 def restrict_members(db,cfg,creator):
     rows=grants(db,cfg)
     db.info['pair_owner_revision']=[[row.dedup,row.version] for row in rows]
-    if not rows and creator=='pilot-owner':
-        return
-    ids={employee_for_actor(value['actor_id']) for row in rows if (value:=m.unpack(row))['enabled']}
-    if rows:
-        ids.add(stable_id('user',cfg['organization_id'],cfg['owner_user_id']))
-    db.info['delegate_assignee']=frozenset(ids)
 
 
 def restrict_owner(db,cfg):
@@ -110,3 +104,10 @@ def task_delegates(task,owner):
 def task_marker(creator,recipient,owner):
     return list(dict.fromkeys(actor for actor in (creator if creator!='pilot-owner' else None,
                                actor_for_employee(recipient) if recipient!=owner else None) if actor))
+
+
+def pair_markers(db,cfg,creator,recipient,owner):
+    if not grants(db,cfg):return None
+    if creator!='pilot-owner' and not active(db,cfg,creator):return None
+    if recipient!=owner and not active(db,cfg,actor_for_employee(recipient)):return None
+    return task_marker(creator,recipient,owner) or None

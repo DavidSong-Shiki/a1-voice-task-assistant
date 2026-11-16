@@ -375,7 +375,7 @@ def assert_authorization(flow):
 
 def bind_delegated_workflow(db,flow,user):
     if m.settings.mode!='personal_pilot':return
-    from app.delegate_grant import active, restrict, restrict_owner, assignee, revision_snapshot
+    from app.delegate_grant import active, restrict, restrict_owner, grants, revision_snapshot
     from app.personal_auth import policy
     cfg,_=policy()
     if user.get('role')=='member' and user.get('access_scope')=='member':
@@ -397,7 +397,7 @@ def bind_delegated_workflow(db,flow,user):
         restrict(db,cfg,actor,revision)
     else:
         restrict_owner(db,cfg)
-        if assignee(db) is not None and snapshot is None and (not actor or db.info.get('delegate_grant_guard')!=(actor,revision)):
+        if grants(db,cfg) and snapshot is None and (not actor or db.info.get('delegate_grant_guard')!=(actor,revision)):
             m.fail('AUTOMATION_AUTHORIZATION_CHANGED',409)
 
 

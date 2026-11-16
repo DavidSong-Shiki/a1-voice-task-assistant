@@ -14,7 +14,7 @@ VERSION='employee.v1';LIMIT=2000
 
 def owned(value,user):
  a=value.get('assignee',{})
- if user.get('leader_actor'):
+ if user.get('leader_actor') and (value.get('two_person_actor') or value.get('trial_pair')):
   from app.delegate_grant import task_delegates
   from app.task_events import context
   if user['leader_actor'] not in task_delegates(value,context()[3]):return False

@@ -44,7 +44,7 @@ def test_single_strict_homophone_multi_department_auto_audits_raw_source(pilot):
   audit=[unpack(a)['details'] for a in db.scalars(select(Record).where(Record.kind=='audit')) if unpack(a).get('event')=='person_identity_resolved']
   assert len(audit)==1 and audit[0]['automatic_binding'] is True
   assert audit[0]['original_mention']=='宋正良' and audit[0]['selected_id']==tasks[0]['assignee']['id']
-  assert audit[0]['directory_revision'] and audit[0]['authorization_revision'] and audit[0]['rule_version'].endswith('auto-v3')
+  assert audit[0]['directory_revision'] and audit[0]['authorization_revision'] and audit[0]['rule_version'].endswith('auto-v4-nasal')
   assert audit[0]['original_text_sha256']==hashlib.sha256(text.encode()).hexdigest()
  assert calls==['asr','model'] and ok(c.get('/api/v1/demo-mvp/notifications'))['items']==[]
 

@@ -211,14 +211,14 @@ def test_two_way_owner_scope_peer_employee_and_role_routed_notices(employee):
         db.commit()
     lab.identity['user_id']=peer_native
     peer,_=lab.login()
-    assert ok(owner.get(L+'/config'))['scope']['assignment']=='authorized_people_including_self'
+    assert 'assignment' not in ok(owner.get(L+'/config'))['scope']
     assert {item['id'] for item in ok(owner.get(L+'/employees'))['items']}=={employee['own'],employee['other']}
-    assert owner.get(L+'/departments').status_code==403
+    assert owner.get(L+'/departments').status_code==200
     assert owner.get(L+'/employees/'+employee['own']).status_code==200
     assert ok(peer.get(E+'/session'))['user']['id']==employee['other']
     assert ok(peer.get(E+'/push/status'))['audience']=='verified_pair_self'
     assert ok(peer.get(E+'/profile'))['display_name']=='其他合成员工'
-    assert peer.get(E+'/tasks/'+prior['id']).status_code==404
+    assert peer.get(E+'/tasks/'+prior['id']).status_code==200
     assert peer.get(E+'/tasks/'+private_owner_task['id']).status_code==404
     assert owner.get(L+'/tasks/'+prior['id']).status_code==200
     notice_policy(employee,allowed_events=['assignment','acknowledged','submitted','accepted'],accepted_receiver_delivery=True)
@@ -248,7 +248,8 @@ def test_two_way_owner_scope_peer_employee_and_role_routed_notices(employee):
     assert reviewed['status']=='completed'
     assert ok(peer.get(E+'/tasks/'+task_id))['status']=='completed'
     assert ok(peer.get(E+'/revision'))['revision']!=ok(owner.get(E+'/revision'))['revision']
-    assert {item['task_id'] for item in ok(peer.get(E+'/messages'))['items']}=={task_id}
+    assert task_id in {item['task_id'] for item in ok(peer.get(E+'/messages'))['items']}
+    assert private_owner_task['id'] not in {item['task_id'] for item in ok(peer.get(E+'/messages'))['items']}
 
     with m.Session() as db:
         boxes=[row for row in db.scalars(select(Record).where(Record.kind=='mvp_notice'))
@@ -296,5 +297,5 @@ def test_two_way_owner_scope_peer_employee_and_role_routed_notices(employee):
         m._cas(db,grant,grant.version,{**unpack(grant),'enabled':False})
         db.commit()
     assert peer.get(E+'/session').status_code==401
-    assert [item['id'] for item in ok(owner.get(L+'/employees'))['items']]==[employee['own']]
+    assert {item['id'] for item in ok(owner.get(L+'/employees'))['items']}=={employee['own'],employee['other']}
     assert owner.get(L+'/tasks/'+task_id).status_code==200

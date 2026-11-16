@@ -557,12 +557,14 @@ def confirm_business(identifier,body,user,db,*,confirmation_method='human',batch
             results.append({'action_id':card.action_id,'category':card.category,'resource_kind':'query_receipt','resource_id':rec.id,'task_id':target.id,'message':'查询快照已保存，未新增派单','result':unpack(rec)})
             continue
         data={'confirmation_method':confirmation_method,'test_batch_id':batch_id if confirmation_method=='test_auto_confirm' else None,'source_policy_id':batch_id if confirmation_method=='source_policy_auto_confirm' else None,'title':card.title.strip(),'assignee':member(db,card.assignee_id,member_scope=user.get('role')=='member'),'created_by':actor(user),'due_at':card.due_at,'no_due':card.no_due,'status':'open','input_id':row.id,'action_id':card.action_id}
-        if assigned_scope(db) is not None and user.get('role')!='member':
-            from app.delegate_grant import task_marker
+        if settings.mode=='personal_pilot' and user.get('role')!='member':
+            from app.delegate_grant import pair_markers
             from app.task_events import context
-            markers=task_marker(user['id'],card.assignee_id,context()[3])
-            if len(markers)==1:data['two_person_actor']=markers[0]
-            else:data['trial_pair']=markers
+            cfg,_,_,owner=context()
+            markers=pair_markers(db,cfg,user['id'],card.assignee_id,owner)
+            if markers:
+                if len(markers)==1:data['two_person_actor']=markers[0]
+                else:data['trial_pair']=markers
         if card.category=='execution':
             data.update(progress_percent=0,progress=[],reviews=[],report_history=[])
             data.update(_progress_projection(data));kind='task'
