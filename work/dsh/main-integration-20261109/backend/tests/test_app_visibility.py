@@ -145,7 +145,7 @@ def test_revoke_commits_before_visibility_and_retry_clears_pending(admin, visibi
     assert revoked['visibility']['state'] == 'pending'
     assert revoked['visibility']['code'] == 'DINGTALK_VISIBILITY_SYNC_FAILED'
     assert revoked['item']['delegate_visibility_pending'] is True
-    assert revoked['item']['login_enabled'] is False
+    assert revoked['item']['login_enabled'] is True
     assert 'peer1' in visibility_fake.scope['users']
 
     visibility_fake.fail_write = False

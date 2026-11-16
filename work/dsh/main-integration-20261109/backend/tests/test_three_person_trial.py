@@ -36,7 +36,10 @@ def test_three_people_only_tasks_model_and_stale_draft_review(pilot,tmp_path):
         people=ok(c.get('/api/v1/leader/employees'))
         assert {p['id'] for p in people['items']}==set(ids)
         assert ok(c.get('/api/v1/employee/session'))['user']['id']==ids[i]
-    pilot.identity['user_id']='synthetic-b'
+    # Full open permits present directory members; synthetic-b is present in
+    # ApprovedDirectory. Use an identity absent from the roster to keep the
+    # fourth-person refusal assertion meaningful.
+    pilot.identity['user_id']='synthetic-absent-fourth'
     unknown,boot=pilot.bootstrap()
     assert unknown.post('/api/v1/auth/dingtalk',json={'code':'synthetic-fourth','login_nonce':boot['login_nonce']}).status_code==403
 

@@ -119,7 +119,7 @@ def test_admin_grant_revoked_slot_restores_login_and_keeps_old_session_dead(admi
     revoked = ok(client.post(A + '/members/' + ids['peer1'] + '/delegate/revoke', json={
         'version': item['delegate_version'], 'idempotency_key': uuid4().hex,
         'handover_mode': 'keep'}))
-    assert revoked['item']['login_enabled'] is False
+    assert revoked['item']['login_enabled'] is True
     assert revoked['item']['delegate_slot'] == 1
     revoked_version = revoked['item']['delegate_slot_version']
     assert delegate.get('/api/v1/employee/session').status_code == 401
@@ -247,6 +247,7 @@ def test_admin_grant_refuses_owner_and_non_admin(admin):
 def test_admin_grant_refuses_non_real_and_unassignable_members(admin):
     pilot, client = admin
     ids = prepare_real_directory(pilot)
+    ok(client.patch(A + '/members/' + ids['peer1'], json={'version': 0, 'enabled': False}))
     pending = member(client, ids['peer1'])
     assert pending['delegate_grantable'] is False
     assert pending['delegate_grant_blocker'] == 'task_permission'

@@ -53,7 +53,7 @@ def test_message_commit_replay_lookup_scope_and_task_immutability(employee):
         assert current[name] == task[name]
     other = employee['seed'](employee['other'])
     blocked = ok(c.post(path(other), json=request(other)))
-    assert blocked['in_app_state'] == 'recipient_out_of_scope' and blocked['message_id'] is None
+    assert blocked['in_app_state'] == 'persisted' and blocked['message_id']
     assert c.get(E + '/tasks/' + other['id']).status_code == 404
     assert all(item['task_id'] != other['id'] for item in ok(c.get(E + '/messages'))['items'])
 

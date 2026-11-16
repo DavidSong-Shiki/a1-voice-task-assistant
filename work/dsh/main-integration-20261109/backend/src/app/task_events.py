@@ -78,6 +78,18 @@ def flush(db):
   if target and (not (v.get('two_person_actor') or v.get('trial_pair')) or revisions):
    from app.owner_push import enqueue
    enqueue(db,event,[role],target,ctl)
+  elif not target and recipient!=owner:
+   # In-app notices above are always written for verified members. The external
+   # push switches are independent and default off. The accepted-completion
+   # switch keeps its original meaning for an ordinary receiver; the member
+   # switch covers the remaining member events.
+   from app.owner_push import accepted_receiver_enabled,accepted_receiver_target,enqueue,member_receiver_enabled,member_receiver_target,policy
+   p=policy()[2];receiver=None
+   if item['type']=='accepted' and role=='employee' and accepted_receiver_enabled(p):
+    receiver=accepted_receiver_target(db,cfg,v)
+   if receiver is None and member_receiver_enabled(p):
+    receiver=member_receiver_target(db,cfg,v,role)
+   if receiver==recipient:enqueue(db,event,[role],receiver,ctl)
 
 
 def route(db,cfg,owner,task,role):
@@ -97,4 +109,9 @@ def route(db,cfg,owner,task,role):
  if creator=='pilot-owner':
   if role=='leader':return creator,owner if verified and assignee.get('id')==owner else None,None
   if verified and assignee.get('id')==owner:return owner,owner,None
+  if verified:return assignee['id'],None,None
+ if role=='employee' and verified:
+  return assignee['id'],None,None
+ if role=='leader' and isinstance(creator,str) and creator.startswith('dt-user-'):
+  return creator,None,None
  return None,None,None

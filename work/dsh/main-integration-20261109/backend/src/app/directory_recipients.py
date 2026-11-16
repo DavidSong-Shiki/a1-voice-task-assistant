@@ -110,11 +110,24 @@ def resolve_entries(db,user,content,entries,*,saved=None,mention=None,speech_act
                identity_basis(raw_mention,p['name'])) for p in people]
         identity=[(p,basis) for p,basis in full if basis]
         if identity:
-            matches=[(p,basis) for p,basis in identity if not departments or departments.intersection(department_names(p))]
-            if not matches:m.fail('PERSON_RECIPIENT_CONFLICT' if saved else 'PERSON_RESOLUTION_REQUIRED',409)
-            exact=[pair for pair in matches if pair[1]=='exact_name']
-            matches=exact or matches
-            automatic=len(matches)==1 and (not departments or verified_department)
+            homophone_bases={'strict_toned_homophone','compatible_toned_homophone'}
+            literal=[pair for pair in identity if pair[1] in ('exact_name','verified_directory_alias')]
+            if literal:
+                # 2026-11-15 user rule: a literal name or verified alias beats a
+                # homophone company-wide; an exact name beats a verified alias.
+                pool=[pair for pair in literal if pair[1]=='exact_name'] or literal
+                matches=[(p,basis) for p,basis in pool if not departments or departments.intersection(department_names(p))]
+                if not matches:m.fail('PERSON_RECIPIENT_CONFLICT' if saved else 'PERSON_RESOLUTION_REQUIRED',409)
+                automatic=len(matches)==1 and (not departments or verified_department)
+            else:
+                # 2026-11-15 user rule: homophone ambiguity is counted over the
+                # whole company. A spoken department never narrows that count; it
+                # only orders that department's people first for the leader.
+                homophones=[pair for pair in identity if pair[1] in homophone_bases]
+                in_department=[(p,basis) for p,basis in homophones if not departments or departments.intersection(department_names(p))]
+                if not in_department:m.fail('PERSON_RECIPIENT_CONFLICT' if saved else 'PERSON_RESOLUTION_REQUIRED',409)
+                matches=in_department+[pair for pair in homophones if pair not in in_department]
+                automatic=len(homophones)==1
             rule='multiple_compatible_ids_manual'
             if automatic:
                 rule={

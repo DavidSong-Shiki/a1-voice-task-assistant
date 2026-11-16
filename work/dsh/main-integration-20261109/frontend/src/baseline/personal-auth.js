@@ -1,16 +1,16 @@
 // Personal pilot never accepts browser-provided identity or falls back to demo auth.
 export async function readBootstrap(request) {
   const response=await request('/api/v1/auth/config',{signal:AbortSignal.timeout(20000)});
-  if(!response.ok)throw Error('内测登录服务暂不可用，请联系管理员。');
+  if(!response.ok)throw Error('登录服务暂不可用，请联系管理员。');
   const config=await response.json();
-  if(config.mode!=='personal_pilot')throw Error('当前入口不是本人内测模式，已停止登录。');
+  if(config.mode!=='personal_pilot')throw Error('当前入口未启用企业工作台登录，已停止登录。');
   return config;
 }
 export function loginAvailability(config,{protocol,userAgent}) {
-  if(config?.status==='stopped')return '本次内测已停用，请联系管理员。';
-  if(config?.enabled!==true||config.status!=='ready')return '本人内测尚未配置完成，暂不能登录。';
+  if(config?.status==='stopped')return '本次登录已停用，请联系管理员。';
+  if(config?.enabled!==true||config.status!=='ready')return '企业工作台登录尚未配置完成，暂不能登录。';
   if(!config.client_id||!config.corp_id||!config.login_nonce||config.sdk?.url!=='/assets/dingtalk-sdk.js'||config.sdk?.api!=='dd.requestAuthCode'||config.sdk?.version!=='3.1.0'||config.session?.csrf_cookie!=='__Host-a1_personal_csrf')return '登录配置不完整，已停止登录。';
-  if(protocol!=='https:')return '请从已配置的 HTTPS 内测入口打开。';
+  if(protocol!=='https:')return '请从已配置的 HTTPS 入口打开。';
   if(!/DingTalk/i.test(userAgent))return '请在钉钉内打开此应用。';
   return '';
 }

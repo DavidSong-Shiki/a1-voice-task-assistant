@@ -147,6 +147,29 @@ def ro_db(path):
  db.execute('PRAGMA query_only=ON')
  return db
 
+GRANT_REQUIRED_KEYS=frozenset({'source_kind','synthetic','enabled','actor_id','name','review_ref'})
+GRANT_OPTIONAL_KEYS=frozenset({'visibility_pending','visibility_pending_at','visibility_pending_code','visibility_synced_at','visibility_superseded_at','visibility_result'})
+
+def grant_timestamp(value):
+ if not isinstance(value,str) or not 1<=len(value)<=64:return False
+ try:at=datetime.fromisoformat(value.replace('Z','+00:00'))
+ except ValueError:return False
+ return at.tzinfo is not None and at.utcoffset() is not None
+
+def grant_metadata(data):
+ # Optional admin-center/app-visibility markers; the six semantic keys stay required.
+ if not GRANT_REQUIRED_KEYS<=set(data) or set(data)-GRANT_REQUIRED_KEYS-GRANT_OPTIONAL_KEYS:return False
+ if 'visibility_pending' in data and data['visibility_pending'] is not True:return False
+ if 'visibility_pending_at' in data and not grant_timestamp(data['visibility_pending_at']):return False
+ if 'visibility_pending_code' in data and (not isinstance(data['visibility_pending_code'],str) or not re.fullmatch(r'[A-Z_]{1,64}',data['visibility_pending_code'])):return False
+ for key in ('visibility_synced_at','visibility_superseded_at'):
+  if key in data and not grant_timestamp(data[key]):return False
+ if 'visibility_result' in data:
+  result=data['visibility_result']
+  if (not isinstance(result,dict) or set(result)!={'changed','added','removed'} or type(result['changed']) is not bool
+      or type(result['added']) is not int or result['added']<0 or type(result['removed']) is not int or result['removed']<0):return False
+ return True
+
 def validate_db(path,*,instance_id=None,legacy=False,sessionless=False):
  try:
   with closing(ro_db(path)) as db:
@@ -205,7 +228,7 @@ def validate_db(path,*,instance_id=None,legacy=False,sessionless=False):
     if kind==PERSONAL_LEADER_GRANT:
      if sessionless and data.get('enabled') is True:raise StateError('ACTIVE_LEADER_GRANT_IN_BACKUP')
      if (dedup in grant_keys or dedup not in (personal['owner_scope_sha256'],personal['owner_scope_sha256']+':peer2') or type(revision) is not int or revision<1
-         or set(data)!={'source_kind','synthetic','enabled','actor_id','name','review_ref'}
+         or not grant_metadata(data)
          or type(data['enabled']) is not bool
          or not isinstance(data['actor_id'],str) or not re.fullmatch(r'pilot-delegate-[a-f0-9]{64}',data['actor_id'])
          or not isinstance(data['name'],str) or not 1<=len(data['name'])<=80

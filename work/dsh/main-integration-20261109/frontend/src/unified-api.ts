@@ -10,39 +10,18 @@ function received(value:RawTask,api:FormalApi):Task {
   return {...value,attention,kind:value.request_kind??'execution',status:value.request_kind&&value.status==='open'?'pending_reply':value.status,relationship:'received',sent_by_me:value.created_by?.id===api.leaderId};
 }
 function sentTask(value:Task):Task {return {...value,status:value.kind!=='execution'&&value.status==='open'?'pending_reply':value.status,relationship:'sent'};}
+function unifiedSnapshot(value:{contract_version:string;complete:boolean;revision:string;items:Task[];total:number}):Task[] {
+  if(value?.contract_version!=='tasks.v1'||value.complete!==true||typeof value.revision!=='string'||!Array.isArray(value.items)||value.total!==value.items.length||value.items.some(t=>!t||!t.id||!Number.isSafeInteger(t.version)||!['sent','received'].includes(t.relationship??''))||new Set(value.items.map(t=>t.id)).size!==value.items.length)throw Error('任务快照无法核对');
+  return value.items;
+}
 export async function allUnifiedTasks(api:FormalApi,signal?:AbortSignal):Promise<Task[]> {
-  const value=await api.api<{contract_version:string;revision:string;complete:boolean;outgoing:Task[];tasks:RawTask[];requests:RawTask[];totals:Record<string,number>}>(leader+'/workbench-snapshot',undefined,{signal});
-  if(value.contract_version!=='workbench.snapshot.v1'||value.complete!==true||typeof value.revision!=='string')throw Error('任务快照无法核对');
-  for(const key of ['outgoing','tasks','requests'] as const){
-    const rows=value[key];
-    if(!Array.isArray(rows)||value.totals?.[key]!==rows.length||new Set(rows.map(t=>t.id)).size!==rows.length||rows.some(t=>!t.id||!Number.isSafeInteger(t.version)))throw Error('任务快照不完整');
-  }
-  const outgoing=value.outgoing.map(sentTask),incoming=[...value.tasks,...value.requests].map(t=>received(t,api));
-  const unique=new Map(outgoing.map(t=>[t.id,t]));
-  for(const item of incoming)unique.set(item.id,item);
-  return [...unique.values()];
+  return unifiedSnapshot(await api.api('/api/v1/tasks',undefined,{signal}));
 }
 export async function listUnifiedTasks(api:FormalApi,params:URLSearchParams,signal?:AbortSignal):Promise<Page<Task>> {
   return filterUnifiedTasks(await allUnifiedTasks(api,signal),params);
 }
-async function leaderScope(api:FormalApi,scope:'active'|'history',signal?:AbortSignal):Promise<Task[]> {
-  const items:Task[]=[];
-  for(let page=1;;page++){
-    const value=await api.api<Page<Task>>(leader+'/tasks?scope='+scope+'&page_size=100&page='+page,undefined,{signal});
-    items.push(...value.items.map(sentTask));
-    if(!value.items.length||items.length>=value.total)break;
-  }
-  return items;
-}
 export async function listUnifiedScope(api:FormalApi,scope:'active'|'history',signal?:AbortSignal):Promise<Task[]> {
-  const [tasks,requests,outgoing]=await Promise.all([
-    api.api<List<RawTask>>(employee+'/tasks?scope='+scope,undefined,{signal}),
-    api.api<List<RawTask>>(employee+'/requests?scope='+scope,undefined,{signal}),
-    leaderScope(api,scope,signal),
-  ]);
-  const unique=new Map(outgoing.map(t=>[t.id,t]));
-  for(const item of [...tasks.items,...requests.items]){const value=received(item,api);unique.set(value.id,value);}
-  return [...unique.values()];
+  return unifiedSnapshot(await api.api('/api/v1/tasks?scope='+scope,undefined,{signal}));
 }
 export type ArchivePrompt={id:string;title:string;version:number;issuer?:string;issuer_id?:string;accepted_at?:string;completed_at?:string};
 export type ArchivePromptPage={items:ArchivePrompt[];total:number;has_more:boolean;next_created?:string|null;next_id?:string|null};
@@ -130,19 +109,12 @@ export function filterUnifiedTasks(all:Task[],params:URLSearchParams):Page<Task>
   return {items:items.slice((page-1)*size,page*size),total:items.length,page,page_size:size};
 }
 export async function readUnifiedTask(api:FormalApi,id:string,signal?:AbortSignal,hint?:TaskHint):Promise<Task> {
-  const order:('tasks'|'requests'|'leader')[]=[];
-  const add=(resource:'tasks'|'requests'|'leader')=>{if(!order.includes(resource))order.push(resource);};
-  if(hint?.sent_by_me||hint?.relationship==='sent')add('leader');
-  else if(hint?.relationship==='received'){
-    if(hint.kind==='execution')add('tasks');
-    else if(hint.kind&&['report','confirmation','query'].includes(hint.kind))add('requests');
+  try{
+    const value=await api.api<{contract_version:string;item:Task}>('/api/v1/tasks/'+idPath(id),undefined,{signal});
+    if(value?.contract_version!=='tasks.v1'||value.item?.id!==id||!Number.isSafeInteger(value.item.version))throw Error('任务记录无法读取');
+    return value.item;
+  }catch(error){
+    if(error instanceof ApiError&&error.status===404)throw Error('任务记录无法读取');
+    throw error;
   }
-  add('tasks');add('requests');add('leader');
-  for(const resource of order){
-    try{
-      if(resource==='leader')return sentTask(await api.api<Task>(leader+'/tasks/'+idPath(id),undefined,{signal}));
-      return received(await api.api<RawTask>(employee+'/'+resource+'/'+idPath(id),undefined,{signal}),api);
-    }catch(error){if(!(error instanceof ApiError&&error.status===404))throw error;}
-  }
-  throw Error('任务记录无法读取');
 }

@@ -440,7 +440,7 @@ function PersonEditor({ person, members, onClose, onSave, onRevoke, onGrant, bus
           <div className="review-box">
             <p><span>角色</span><b>{labels.role(person.role)}</b></p>
             <p><span>数据范围</span><b>仅本人</b></p>
-            <p><span>工作台登录</span><b>{person.is_owner ? '所有者' : (person.login_enabled ? '可登录（负责人）' : '不可登录')}</b></p>
+            <p><span>工作台登录</span><b>{person.is_owner ? '所有者' : (person.login_enabled ? (person.is_delegate ? '可登录（负责人）' : '可登录（企业成员）') : '不可登录')}</b></p>
             <p><span>接收任务</span><b>{person.assignable ? '允许' : '不允许'}</b></p>
             <p><span>负责人席位</span><b>{person.delegate_slots_used} / 2 已使用</b></p>
             <p><span>未完成任务</span><b>{person.open_tasks} 项</b></p>
@@ -475,7 +475,7 @@ function PersonEditor({ person, members, onClose, onSave, onRevoke, onGrant, bus
                   <option value="active">已启用任务权限</option>
                   <option value="disabled">已停用</option>
                 </select>
-                <small>此设置仅控制任务权限（能否被指派任务），不会开通工作台登录；工作台登录仅限所有者与负责人。历史记录保留。</small>
+                <small>此设置同时控制工作台登录与任务权限：停用后该成员不能登录，也不能被指派新任务。历史记录保留，所有者不能停用。</small>
               </label>
               <label className="field">角色
                 <select aria-label="角色" value={draft.role} onChange={(event) => setDraft({ ...draft, role: event.target.value })}>
@@ -1143,18 +1143,18 @@ export default function App() {
                     ))}
                     {!(overview?.departments || []).length && <p className="muted">目录中还没有部门信息。</p>}
                   </div>
-                  <div className="panel-note"><Info size={15} />工作台登录仅限所有者与负责人；任务权限只决定能否被指派任务。</div>
+                  <div className="panel-note"><Info size={15} />在职且任务权限开通的企业成员可登录；管理员停用后不可登录。</div>
                 </section>
               </div>
               <div className="overview-grid lower">
                 <section className="panel">
-                  <Section title="待启用任务权限" subtitle="来自公司组织目录 · 启用后可被指派任务，不等于开通工作台登录" action="管理全部" onClick={() => { setPeopleStatus('pending'); go('people'); }} />
+                  <Section title="待启用任务权限" subtitle="来自公司组织目录 · 开通后可登录并被指派任务" action="管理全部" onClick={() => { setPeopleStatus('pending'); go('people'); }} />
                   {members.items.filter((item) => item.status === 'pending').slice(0, 3).map((item) => (
                     <div className="compact-person" key={item.id}>
                       <Avatar person={item} />
                       <div><strong>{item.name}</strong><small>{item.is_owner ? '管理空间' : (item.department || '未分配部门')}</small></div>
                       <Badge>待启用</Badge>
-                      <button className="button small" onClick={() => setModal({ kind: 'person', id: item.id })}>启用任务权限</button>
+                      <button className="button small" onClick={() => setModal({ kind: 'person', id: item.id })}>开通任务权限</button>
                     </div>
                   ))}
                   {!members.items.some((item) => item.status === 'pending') && <Empty title="人员均已处理" text="新发现且需要启用任务权限的成员会出现在这里。" />}
@@ -1169,7 +1169,7 @@ export default function App() {
 
           {page === 'people' && (
             <>
-              <div className="people-summary"><ShieldCheck size={18} /><span>公司目录 <b>{counts.all}</b> 人</span><span className="muted">可登录 {counts.login_enabled ?? 0} 人（仅所有者与负责人） · 可接收任务 {counts.assignable ?? 0} 人 · 历史记录保留</span></div>
+              <div className="people-summary"><ShieldCheck size={18} /><span>公司目录 <b>{counts.all}</b> 人</span><span className="muted">可登录 {counts.login_enabled ?? 0} 人 · 可接收任务 {counts.assignable ?? 0} 人 · 历史记录保留</span></div>
               <section className="panel people-panel">
                 <div className="tabs" aria-label="人员状态筛选">
                   {STATUS_TABS.map(([value, label]) => (
@@ -1309,10 +1309,10 @@ export default function App() {
                   {!settingsDraft && <section className="panel" aria-live="polite"><p>{settingsError || '正在读取管理设置…'}</p>{settingsError && <button className="button" onClick={() => setSettingsRetry(value => value + 1)}>重试读取设置</button>}</section>}
                   <div>
                     <section className="panel">
-                      <Section title="任务权限启用规则" subtitle="通讯录同步不等于开通登录" />
+                      <Section title="任务权限启用规则" subtitle="通讯录成员默认开通，停用可收回登录" />
                       <fieldset disabled={!settingsDraft || saveBusy} style={{border:0,padding:0,margin:0,minWidth:0}}>
                       <label className="switch-row">
-                        <span><strong>未授权人员需管理员启用任务权限</strong><small>开启后，没有明确任务授权的成员均待审批，包括现有目录人员；不会自动开通登录。</small></span>
+                        <span><strong>未授权人员需管理员启用任务权限</strong><small>开启后，未明确开通任务权限的成员不能登录、不能被指派，包括现有目录人员。关闭时按通讯录在职成员自动开通。</small></span>
                         <input role="switch" aria-label="未授权人员需管理员启用任务权限" type="checkbox" checked={settingsDraft?.require_approval || false} onChange={(event) => setSettingsDraft({ ...settingsDraft, require_approval: event.target.checked })} />
                       </label>
                       <label className="field">新成员默认角色
@@ -1478,7 +1478,7 @@ function BulkDialog({ modal, people, busy, onClose, onConfirm }) {
   return (
     <Dialog
       title={modal.action === 'enable' ? `启用 ${selected.length} 位成员的任务权限` : `停用 ${selected.length} 位成员的任务权限`}
-      subtitle={modal.action === 'enable' ? '仅允许被指派任务，不会开通工作台登录' : '停用后不能被指派新任务，历史记录保留，不会改变工作台登录'}
+      subtitle={modal.action === 'enable' ? '开通后可登录工作台并被指派任务' : '停用后不能登录，也不能被指派新任务；历史记录保留'}
       onClose={onClose}
       footer={<><button className="button" onClick={onClose}>取消</button><button className="primary" disabled={busy || (modal.action === 'disable' && open > 0 && mode === 'reassign' && !target)} onClick={() => onConfirm(mode, target)}>{busy && <Loader2 size={16} className="spin" />}确认{modal.action === 'enable' ? '启用' : '停用'}</button></>}
     >

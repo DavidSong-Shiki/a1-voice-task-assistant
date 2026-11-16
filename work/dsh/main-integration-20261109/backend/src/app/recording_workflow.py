@@ -325,7 +325,7 @@ def apply_instruction(db,user,row,body,*,origin,commit=True,model_plan=None,prep
         observe_outcome(db,row,rv,state='succeeded',code=None,manual=origin in ('owner_text','owner_selection'),source=origin,phase='complete')
     except Exception:pass
     recording=recording_view(row,db,user,detail=True)
-    result={'recording':recording,'instruction':recording['instruction'],'operation':operation,'resources':recording['instruction']['resources'],'simulation':True,'external_notifications_sent':False}
+    result={'recording':recording,'instruction':recording['instruction'],'operation':operation,'resources':recording['instruction']['resources'],'external_notifications_sent':False}
     if origin!='owner_text':
         assert_authorization(flow)
         if flow.get('deadline_epoch',float('inf'))<=time.time():m.fail('PROCESSING_DEADLINE_EXCEEDED',409)

@@ -565,7 +565,7 @@ def register(app, *, auth):
 
     @app.post('/api/v1/leader/assignments')
     def create_assignment(body: AssignmentCreate, user=Depends(auth), db=Depends(m.dbdep)):
-        m._leader(user)
+        m._workspace(user)
         db.execute(text('BEGIN IMMEDIATE'))
         key, signature, replay = m._request(db, user, 'assignment', body)
         if replay is not None:
@@ -584,8 +584,8 @@ def register(app, *, auth):
                 m.fail(str(error), 409)
             db.info['directory_guard'] = {'roster_revision': snapshot['roster_revision'],
                                           'authorization_revision': cv['authorization_revision']}
-        person = m.member(db, body.assignee_id)
-        if assigned_scope(db) is not None:
+        person = m.member(db, body.assignee_id, member_scope=user.get('role') == 'member')
+        if assigned_scope(db) is not None and user.get('role') != 'member':
             from app.delegate_grant import check_assignee
             check_assignee(db, body.assignee_id)
         due_at = body.due_at
@@ -610,7 +610,7 @@ def register(app, *, auth):
                 'assignee': person, 'created_by': m.actor(user), 'due_at': due_at,
                 'no_due': body.no_due, 'status': 'open', 'input_id': None,
                 'action_id': action_id}
-        if assigned_scope(db) is not None:
+        if assigned_scope(db) is not None and user.get('role') != 'member':
             markers = task_marker(user['id'], body.assignee_id, context()[3])
             if len(markers) == 1:
                 data['two_person_actor'] = markers[0]
@@ -645,12 +645,12 @@ def register(app, *, auth):
     @app.get('/api/v1/leader/assignments')
     def list_assignments(user=Depends(auth), db=Depends(m.dbdep)):
         from app.leader_console import own_rows
-        m._leader(user)
+        m._workspace(user)
         return {'items': [assignment_view(r, db, user)
                           for r in own_rows(db, user, ('assignment',))],
                 'scope': 'workbench_only'}
 
     @app.get('/api/v1/leader/assignments/{identifier}')
     def get_assignment(identifier: str, user=Depends(auth), db=Depends(m.dbdep)):
-        m._leader(user)
+        m._workspace(user)
         return assignment_view(m._get(db, identifier, 'assignment', user, creator_only=True), db, user)

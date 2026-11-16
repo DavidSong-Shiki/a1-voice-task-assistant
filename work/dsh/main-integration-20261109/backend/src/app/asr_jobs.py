@@ -29,7 +29,7 @@ def root(state=None):return asr_protocol.root(state or settings.state_dir)
 def configuration(state=None,instance=None):return asr_protocol.configuration(state or settings.state_dir,instance or settings.instance_id)
 
 def capability():
-    if settings.mode=='personal_pilot':return {'provider':'not_configured','mode':'disabled','configured':False,'verified':False,'enabled':False,'notice':'本人内测首版仅保存录音并人工核对文字；未启用外部音频或自动转写','per_recording_consent_required':False,'external_upload_enabled':False}
+    if settings.mode=='personal_pilot':return {'provider':'not_configured','mode':'disabled','configured':False,'verified':False,'enabled':False,'notice':'当前版本仅保存录音并人工核对文字；未启用外部音频或自动转写','per_recording_consent_required':False,'external_upload_enabled':False}
     try:_,cfg=configuration()
     except (BridgeError,OSError,ValueError):
         return {'provider':'not_configured','mode':'disabled','configured':False,'verified':False,'enabled':False,'notice':'真实自动转写未配置，可保留音频并人工提供文字','per_recording_consent_required':True,'external_upload_enabled':False}

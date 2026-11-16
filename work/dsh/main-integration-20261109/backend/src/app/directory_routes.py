@@ -54,15 +54,15 @@ def legacy_links(db,user):
 def register(app,*,auth):
     @app.get('/api/v1/leader/directory/status')
     def directory_status(user=Depends(auth),db=Depends(m.dbdep)):
-        m._leader(user);result=visible_status(db,user);result['legacy_links']={'pending_mapping_count':len(legacy_links(db,user))};return result
+        m._workspace(user);result=visible_status(db,user);result['legacy_links']={'pending_mapping_count':len(legacy_links(db,user))};return result
 
     @app.get('/api/v1/leader/directory/legacy-links')
     def directory_legacy_links(user=Depends(auth),db=Depends(m.dbdep)):
-        m._leader(user);d.context();return {'items':legacy_links(db,user),'scope':'created_by_current_owner','automatic_migration':False}
+        m._workspace(user);d.context();return {'items':legacy_links(db,user),'scope':'created_by_current_owner','automatic_migration':False}
 
     @app.get('/api/v1/leader/departments')
     def departments(user=Depends(auth),db=Depends(m.dbdep)):
-        m._leader(user)
+        m._workspace(user)
         if delegate_assignee(db) is not None:m.fail('FEATURE_DISABLED',403)
         try:
             _,_,cv,value=dataset(db,None,None);return {'items':department_items(value['payload']),**versions(cv,value),'simulation':value['synthetic']}
@@ -70,7 +70,7 @@ def register(app,*,auth):
 
     @app.get('/api/v1/leader/employees')
     def employees(q:str=Query('',max_length=100),department_id:str|None=Query(None,max_length=100),include_descendants:bool=True,page:int=Query(1,ge=1,le=10000),page_size:int=Query(50,ge=1,le=100),roster_revision:str|None=Query(None,max_length=128),authorization_revision:int|None=Query(None,ge=1),user=Depends(auth),db=Depends(m.dbdep)):
-        m._leader(user)
+        m._workspace(user)
         try:
             _,_,cv,value=dataset(db,roster_revision,authorization_revision);payload=value['payload']
             allowed=delegate_assignee(db)
@@ -78,12 +78,20 @@ def register(app,*,auth):
             departments=d.descendants(payload,department_id,include_descendants) if department_id else None
             people=[p for p in payload['employees'].values() if (allowed is None or p['id'] in allowed) and p['availability']=='present' and (not q.strip() or q.strip().casefold() in p['name'].casefold()) and (departments is None or departments.intersection(p['department_ids']))]
             people.sort(key=lambda p:(p['name'].casefold(),p['id']));start=(page-1)*page_size
-            return {'items':[d.public_employee(p,payload,synthetic=value['synthetic']) for p in people[start:start+page_size]],'total':len(people),'page':page,'page_size':page_size,'has_more':start+page_size<len(people),**versions(cv,value),'simulation':value['synthetic']}
+            from app.admin_center import assignable_map
+            page_items=people[start:start+page_size]
+            assignable=assignable_map(db,[person['id'] for person in page_items])
+            items=[]
+            for person in page_items:
+                item=d.public_employee(person,payload,synthetic=value['synthetic'])
+                item['assignable']=assignable.get(person['id'],False)
+                items.append(item)
+            return {'items':items,'total':len(people),'page':page,'page_size':page_size,'has_more':start+page_size<len(people),**versions(cv,value),'simulation':value['synthetic']}
         except DirectoryError as error:reject(error)
 
     @app.get('/api/v1/leader/employees/{identifier}')
     def employee_detail(identifier:str,roster_revision:str|None=Query(None,max_length=128),authorization_revision:int|None=Query(None,ge=1),user=Depends(auth),db=Depends(m.dbdep)):
-        m._leader(user)
+        m._workspace(user)
         from app.leader_console import own_rows,item
         try:
             cfg,_,cv,value=dataset(db,roster_revision,authorization_revision);employee=value['payload']['employees'].get(identifier)

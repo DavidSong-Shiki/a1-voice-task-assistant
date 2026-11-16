@@ -85,9 +85,9 @@ const server=createServer(async(req,res)=>{
   try{
     const url=new URL(req.url,'http://localhost');
     const path=url.pathname;
-    if(path==='/'){res.writeHead(302,{Location:'/leader/'});return res.end();}
+    if(path==='/'){res.writeHead(302,{Location:'/app/'});return res.end();}
     if(!path.startsWith('/api/')){
-      const file=path==='/leader/'?'index.html':path.replace(/^\/leader\//,'');
+      const file=path==='/app/'?'index.html':path.replace(/^\/app\//,'');
       if(!/^(index\.html|assets\/[\w.-]+\.(js|css))$/.test(file)){res.writeHead(404);return res.end();}
       const type={'.html':'text/html','.js':'text/javascript','.css':'text/css'}[extname(file)];
       res.writeHead(200,{'Content-Type':type,...(file==='index.html'&&{'Set-Cookie':'__Host-a1_personal_csrf=local-contract; Secure; SameSite=Strict; Path=/'})});return res.end(await readFile(join(dist,file)));
@@ -229,10 +229,10 @@ const server=createServer(async(req,res)=>{
 });
 const port=manual?Number(process.env.A1_MOCK_PORT??5198):0;
 await new Promise(resolve=>server.listen(port,'0.0.0.0',resolve));
-const url='http://127.0.0.1:'+server.address().port+'/leader/';
+const url='http://127.0.0.1:'+server.address().port+'/app/';
 if(manual){
   console.log('现有领导端增量合并预览 · 演示数据 · '+url);
-  console.log('录音入口 · '+url+' · 工作台内打开录音与指令');
+  console.log('录音入口 · '+url+' · 工作台内打开录音指令');
   await new Promise(resolve=>process.once('SIGINT',resolve));
   server.close();
   process.exit(0);

@@ -19,6 +19,7 @@ import {createDirectoryService} from './baseline/directory-service.js';
 import {createRecordingManagementState,renderRecordingManagement} from './baseline/recording-management.js';
 import {renderPersonSelection} from './baseline/person-selection.js';
 import {ApiError,scopedDirectory,FormalApi,csrf,idPath,leader,type Config,type Session} from './formal-api';
+import {MessagesInbox} from './formal-messages';
 import {Empty,Read,TaskRows,assertId,definitelyRejected,fmt,kinds,readTask,sameAudio,statuses,useLoad,useMutation,type List,type Page,type Person,type Target,type Task,type TaskHint} from './formal-data';
 
 const confirmationLabels:Record<string,string>={confirmed:'已确认',unconfirmed:'无法核实',exception:'核实有异常'};
@@ -117,7 +118,7 @@ export function TaskDetail({api,session,id,refresh,open,reviewOpen=false,supplem
         {task.reply?<><small>{fmt(task.reply.submitted_at)}</small><p>{task.reply.content}</p>{task.kind==='confirmation'?<p>{task.result_schema==='confirmation.v1'?(confirmationLabels[task.reply.confirmation_outcome??'']||'暂无可核对的确认结论'):`历史格式回复：${task.reply.result||task.reply.content||'未提供'}`}</p>:task.reply.result&&<p>{task.reply.result}</p>}</>:<Empty>暂无员工回复</Empty>}</section>}
       {task.kind==='execution'&&<section className="panel formal-panel"><h2>领导验收</h2>{task.reviews?.map((entry,i)=><div className="formal-entry" key={i}><p>{entry.decision==='accept'?'通过':'退回'} · {entry.reason}</p><LegacyHost mount={root=>renderAttachments(root,attachmentsForEvent(task.attachments,entry))}/></div>)}
         {showAttachments&&binding&&canReview&&!archived&&<Button className="review-entry-solid" color="primary" onClick={()=>open({kind:'review',id})}>验收处理</Button>}
-        {showAttachments&&binding&&reviewOpen&&!archived&&<ReviewSheet {...{api,task,binding,onClose,onSettled}} attachments={options('review')} reload={()=>{retry();refresh();}}/>}
+        {showAttachments&&binding&&canReview&&reviewOpen&&!archived&&<ReviewSheet {...{api,task,binding,onClose,onSettled}} member={session.user.role==='member'} attachments={options('review')} reload={()=>{retry();refresh();}}/>}
       </section>}
       </div><aside><section className="panel formal-panel trace"><h2>来源与附件</h2>{task.source?.text&&<p className="original-text">{task.source.text}</p>}{audio&&<audio controls src={audio} preload="none"/>}
         {(task.relationship!=='received'||task.sent_by_me)&&task.input_id&&<button onClick={()=>open({kind:'input',id:task.input_id!})}>查看原始指令</button>}
@@ -146,30 +147,23 @@ function TaskActions({api,task,binding,open,supplementOpen,onClose,onSettled,ref
     onEdit:setEdit,onFeedback:setFeedback,toast:refresh,
   })}/>{feedback&&<p role="status">{feedback}</p>}
     <Popup visible={supplementOpen} position="bottom" bodyClassName="sheet-popup" destroyOnClose onMaskClick={onClose}>
-      <div className="modal-shell"><div className="modal-head"><div><small>领导工作台</small><h2>提交补充指令</h2></div><button className="icon-button" aria-label="关闭补充指令" onClick={onClose}><X size={21}/></button></div>
+      <div className="modal-shell"><div className="modal-head"><div><small>工作台</small><h2>提交补充指令</h2></div><button className="icon-button" aria-label="关闭补充指令" onClick={onClose}><X size={21}/></button></div>
       <div className="workflow-host formal-legacy" ref={setInstructionRoot}/></div>
     </Popup>
   </>;
 }
-function ReviewSheet({api,task,binding,onClose,onSettled,attachments,reload}:{api:FormalApi;task:Task;binding:string;onClose?:()=>void;onSettled?:()=>void;attachments:unknown;reload:()=>void}) {
+function ReviewSheet({api,task,binding,onClose,onSettled,attachments,reload,member}:{api:FormalApi;task:Task;binding:string;onClose?:()=>void;onSettled?:()=>void;attachments:unknown;reload:()=>void;member:boolean}) {
   const [edit,setEdit]=useState({dirty:false,busy:false,error:false});
   useEditorState(edit);
   return <Popup visible position="bottom" bodyClassName="sheet-popup" destroyOnClose onMaskClick={onClose}>
-    <div className="modal-shell"><div className="modal-head"><div><small>领导工作台</small><h2>验收处理</h2></div><button className="icon-button" aria-label="关闭验收" onClick={onClose}><X size={21}/></button></div>
-      <LegacyHost className="workflow-host" mount={(root,current)=>mountReview({root,task,api:api.api,isCurrent:()=>api.current&&current(),scope:binding,storage:localStorage,attachments,onEdit:setEdit,onReload:async()=>reload(),onConfirmed:onSettled})}/>
+    <div className="modal-shell"><div className="modal-head"><div><small>工作台</small><h2>验收处理</h2></div><button className="icon-button" aria-label="关闭验收" onClick={onClose}><X size={21}/></button></div>
+      <LegacyHost className="workflow-host" mount={(root,current)=>mountReview({root,task,api:api.api,isCurrent:()=>api.current&&current(),scope:binding,storage:localStorage,attachments,onEdit:setEdit,onReload:async()=>reload(),onConfirmed:onSettled,reviewPath:member?'/api/v1/leader/tasks/'+encodeURIComponent(task.id)+'/review':undefined})}/>
     </div>
   </Popup>;
 }
-function MessageInbox({role,api,session,tick,open,query}:WithOpen & {role:'leader'|'employee';session:Session;tick:number;query:string}) {
- const inbox=useRef<{refresh:()=>void;setQuery:(query:string)=>void}>();
- useEffect(()=>{inbox.current?.setQuery(query);},[query]);
- useEffect(()=>{if(tick>0)inbox.current?.refresh();},[tick]);
- const binding=scope(session);
- if(!binding)return <Empty>当前账号范围无法核对。</Empty>;
- return <section><h2>{role==='employee'?'收到的安排与反馈':'发出事项的处理反馈'}</h2><LegacyHost mount={(root,current)=>{inbox.current=mountInbox({role,root,api:api.api,isCurrent:()=>api.current&&current(),binding,storage:localStorage,externalSearch:true,filter:{type:'',query},onOpen:(id:string)=>open({kind:'task',id}),onPush:null});}}/></section>;
-}
 export function Messages({api,session,tick,open,query,push,onBack}:WithOpen & {session:Session;tick:number;query:string;push:boolean;onBack:()=>void}) {
- return <section className="formal-messages">{push?<><button onClick={onBack}>返回任务消息</button>{((session.user.access_scope?['employee']:['leader','employee']) as ('leader'|'employee')[]).map(role=><LegacyHost key={role} revision={tick} mount={(root,current)=>void mountPush({root,role,api:api.api,isCurrent:()=>api.current&&current(),onOpen:(id:string)=>open({kind:'task',id})})}/>)}</>:<>{(['employee','leader'] as const).map(role=><MessageInbox key={role} {...{role,api,session,tick,open,query}}/>)}</>}</section>;
+ const binding=scope(session);
+ return <section className="formal-messages">{push&&session.user.access_scope!=='member'?<><button onClick={onBack}>返回任务消息</button>{((session.user.access_scope==='delegated_owner_recipient'?['employee']:['leader','employee']) as ('leader'|'employee')[]).map(role=><LegacyHost key={role} revision={tick} mount={(root,current)=>void mountPush({root,role,api:api.api,isCurrent:()=>api.current&&current(),onOpen:(id:string)=>open({kind:'task',id})})}/>)}</>:binding?<MessagesInbox {...{api,binding,tick,open,query}}/>:<Empty>当前账号范围无法核对。</Empty>}</section>;
 }
 
 type Notification = {id:string;task_id?:string;recording_id?:string;selection_id?:string;task_title:string;read:boolean;pinned_at?:string;reasons:string[];occurred_at?:string};
@@ -272,7 +266,7 @@ export function Directory({api,session,tick,refresh,onCompose,open,restricted,em
   const [descendants,setDescendants]=useState(true);
   const [query,setQuery]=useState('');
   const [cursor,setCursor]=useState<Cursor|null>(null);
-  const flat=Boolean(session.user.access_scope)||restricted;
+  const flat=session.user.access_scope==='delegated_owner_recipient'||restricted;
   const service=useMemo(()=>createDirectoryService(api.api,{flat}),[api,flat]);
   const treeRequest=useRef<{tick:number;promise:Promise<{items:Department[]}>}>();
   function loadTree(){
@@ -912,7 +906,7 @@ function ConfirmDraft({api,input,session,restricted,onChange}:{api:FormalApi;inp
   useEditorState({dirty:draft.error,busy:mutation.busy,error:draft.error});
   const [directoryRetry,setDirectoryRetry]=useState(0);
   const candidates=useLoad('assignable:'+directoryRetry,async signal=>{
-    const service=createDirectoryService(api.api,{flat:restricted||!!session.user.access_scope});
+    const service=createDirectoryService(api.api,{flat:restricted||session.user.access_scope==='delegated_owner_recipient'});
     await service.departments();
     const people:Candidate[]=[];
     let cursor:Cursor|null=null;

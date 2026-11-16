@@ -52,7 +52,7 @@ def prepare(user, role, *, scope='all', date_from=None, date_to=None):
     if role not in ROLE_LABELS:
         raise ValueError('task_export: unsupported role %r' % role)
     if role == 'leader':
-        m._leader(user)
+        m._workspace(user)
     archived = m.scope_archived(scope)
     lower = boundary(date_from)
     upper = boundary(date_to, True)

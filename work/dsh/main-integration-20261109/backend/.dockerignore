@@ -52,5 +52,8 @@ web/employee-mobile/**
 !web/employee-mobile/*.js
 !web/employee-mobile/*.css
 
+!web/app/
+!web/app/**
+
 !owner_push_admin.py
 !delegate_admin.py

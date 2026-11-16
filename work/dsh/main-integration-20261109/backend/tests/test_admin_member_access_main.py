@@ -4,8 +4,9 @@ from test_admin_center import admin, A, ok
 from test_personal_pilot import pilot
 from test_admin_policy_gate import prepare_directory
 
-def test_only_three_explicit_login_accounts_and_no_discovery_writes(admin):
+def test_approval_gate_keeps_directory_closed_until_explicit_enable(admin):
     pilot,c=admin
+    ok(c.put(A+'/settings',json={'version':0,'require_approval':True}))
     from app import demo_mvp as m
     from app.delegate_grant import KIND,key,actor_id
     from app.models import Session,Record
@@ -20,15 +21,15 @@ def test_only_three_explicit_login_accounts_and_no_discovery_writes(admin):
         assert assignable(db,ids['user1']) is False
         assert assignable(db,ids['peer1']) is True
     result=ok(c.get(A+'/members?page_size=100'))
-    assert result['counts']['login_enabled']==3
+    assert result['counts']['login_enabled']==1
     assert result['counts']['active']==3 and result['counts']['pending']==50
     assert result['counts']['assignable']==3
-    assert sum(x['login_enabled'] for x in result['items'])==3
+    assert sum(x['login_enabled'] for x in result['items'])==1
     with Session() as db:assert before==[(r.id,r.version,r.data) for r in db.scalars(select(Record).order_by(Record.id))]
     item=next(x for x in result['items'] if x['id']==ids['user1'])
     updated=ok(c.patch(A+'/members/'+item['id'],json={'version':0,'enabled':True}))['item']
     assert updated['assignable'] is True and updated['login_enabled'] is False
-    assert ok(c.get(A+'/members'))['counts']['login_enabled']==3
+    assert ok(c.get(A+'/members'))['counts']['login_enabled']==1
 
 def test_enabling_approval_does_not_grandfather_unapproved_directory(admin):
     pilot,c=admin

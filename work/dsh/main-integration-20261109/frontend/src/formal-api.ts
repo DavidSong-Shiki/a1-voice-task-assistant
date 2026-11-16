@@ -33,7 +33,12 @@ export interface Config {
 // Both legacy and current restricted assignment contracts use the scoped
 // employee endpoint. Never infer full-company browsing from the owner's role.
 export function scopedDirectory(config: Config, session: Session) {
-  return Boolean(session.user.access_scope || config.scope?.assignment);
+  // Ordinary members browse the company directory; only delegate sessions are
+  // pinned to the two-person grant.
+  return session.user.access_scope !== 'member' && (session.user.access_scope === 'delegated_owner_recipient' || Boolean(config.scope?.assignment));
+}
+export function isMember(session: Session) {
+  return session.user.access_scope === 'member';
 }
 export class ApiError extends Error {
   constructor(public status: number, public code: string, message: string) {super(message);}
@@ -122,12 +127,13 @@ export class FormalApi {
     });
   async enter(onSessionChecked?:()=>void) {
     const session = await this.api<Session>(auth + '/session');
-    if (session.mode !== 'personal_pilot' || session.user?.role !== 'leader' || !session.user.id) throw Error('请使用已获授权的钉钉领导账号');
+    if (session.mode !== 'personal_pilot' || !['leader','member'].includes(session.user?.role) || !session.user.id) throw Error('请使用已加入企业通讯录的钉钉账号');
     onSessionChecked?.();
     const [config,employee]=await Promise.all([this.api<Config>(leader+'/config'),this.api<{contract_version:string;scope:string;user:{id:string;role:string}}>('/api/v1/employee/session')]);
     if(employee.contract_version!=='employee.v1'||employee.scope!=='self'||employee.user?.role!=='employee'||!employee.user.id)throw Error('本人处理范围无法核对');
     this.leaderId=session.user.id;this.employeeId=employee.user.id;this.actorBinding=session.actor_binding_sha256??'';
-    if (config.contract_version !== 'leader.v2' || config.runtime_mode !== 'personal_pilot' || config.user?.id !== session.user.id || config.scope?.visibility !== 'created_by_current_leader') throw Error('领导工作台访问范围无法核对');
+    const visibility = isMember(session) ? 'created_by_current_member' : 'created_by_current_leader';
+    if (config.contract_version !== 'leader.v2' || config.runtime_mode !== 'personal_pilot' || config.user?.id !== session.user.id || config.scope?.visibility !== visibility) throw Error('工作台访问范围无法核对');
     return {session, config};
   }
 }

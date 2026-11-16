@@ -43,6 +43,19 @@ def prepare_directory(pilot, people):
             for userid, _name in people}
 
 
+class PresentDirectoryReader(DirectoryReader):
+    evidence_kind = 'dingtalk_readonly'
+
+
+def prepare_present_directory(pilot, people):
+    """Publish a present, non-synthetic roster for member/delegate login tests."""
+    from app.enterprise_directory import authorize_all, stable_id, sync
+    authorize_all(authorization_ref='synthetic:admin-policy-present', synthetic=False)
+    asyncio.run(sync(PresentDirectoryReader(pilot.cfg['organization_id'], people)))
+    return {userid: stable_id('user', pilot.cfg['organization_id'], userid)
+            for userid, _name in people}
+
+
 def counts():
     from app import demo_mvp as m
     from app.models import Record, Session
@@ -205,6 +218,7 @@ def test_delegate_session_cannot_open_admin(pilot):
     from app.delegate_grant import actor_id
     from app.personal_policy import scope_hash
     native = 'OTHER-SYNTHETIC-USER'
+    prepare_present_directory(pilot, [(pilot.cfg['owner_user_id'], '合成本人'), (native, '其他合成员工')])
     pilot.identity['user_id'] = native
     identifier = actor_id(pilot.cfg['organization_id'], native)
     with m.Session() as db:
@@ -219,9 +233,13 @@ def test_delegate_session_cannot_open_admin(pilot):
     assert delegate.get(A + '/session').status_code == 403
 
 
-def test_policy_cache_invalidates_after_policy_save(pilot):
+def test_policy_cache_invalidates_after_policy_save(admin):
+    pilot, client = admin
     from app.admin_center import _cfg_scope, _policy_row, _save_policy, assignable
     from app.models import Session
+    # Full open defaults require_approval to False; this test exercises cache
+    # invalidation while the approval baseline is still enabled.
+    ok(client.put(A + '/settings', json={'version': 0, 'require_approval': True}))
     with Session() as db:
         assert assignable(db, 'employee-a') is False
         cfg, _ctl, scope = _cfg_scope()

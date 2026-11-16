@@ -63,8 +63,11 @@ def test_self_assignment_access_and_progress_all_three(pilot,tmp_path):
 
 
 def test_weekday_and_unique_toned_name_full_workflow(pilot,tmp_path):
- lab=setup_live(pilot,tmp_path,extra_install_members=[{'userid':'synthetic-song','name':'宋政良'}],plan_factory=lambda text:plan(action('给我提交一份工作周报',text,person='宋正良',due='周五下班前')))
- clip=speak(lab,'让宋正良周五下班前给我提交一份工作周报。')
+ from datetime import datetime,timezone,timedelta
+ now=datetime.now(timezone(timedelta(hours=8)))
+ phrase='周五下班前' if now.weekday()<4 or (now.weekday()==4 and now.hour<17) else '下周五下班前'
+ lab=setup_live(pilot,tmp_path,extra_install_members=[{'userid':'synthetic-song','name':'宋政良'}],plan_factory=lambda text:plan(action('给我提交一份工作周报',text,person='宋正良',due=phrase)))
+ clip=speak(lab,f'让宋正良{phrase}给我提交一份工作周报。')
  assert clip['workflow']['state']=='succeeded',clip['workflow'].get('code')
  task=ok(lab['c'].get(L+'/tasks/'+clip['dispatch']['resource_ids'][0]))
  assert task['assignee']['name']=='宋政良'

@@ -170,7 +170,9 @@ def test_bootstrap_and_mock_login_hide_owner_secret_and_use_secure_host_cookies(
             assert 'HttpOnly' in header and 'Secure' in header and 'SameSite=strict' in header
             assert 'Path=/' in header and 'Domain=' not in header
     session = ok(client.get('/api/v1/auth/session'))
-    assert session['organization']['id'] == pilot.cfg['organization_id'] and session['simulation'] is True
+    assert session['organization']['id'] == pilot.cfg['organization_id']
+    assert session['organization']['name'] == '企业通讯录'
+    assert 'simulation' not in session and 'simulation' not in response.json()
 
 
 @pytest.mark.parametrize('identity', [
@@ -355,7 +357,7 @@ def test_manual_confirm_is_idempotent_simulation_and_notify_true_is_disabled(pil
     first = ok(pilot.confirm(client, draft, key=key))
     assert ok(pilot.confirm(client, draft, key=key))['results'] == first['results']
     assert ok(client.get(L + '/tasks'))['total'] == 1
-    assert ok(client.get(L + '/config'))['simulation'] is True
+    assert 'simulation' not in ok(client.get(L + '/config'))
 
 
 def test_logout_revokes_server_session_including_stolen_cookie_replay(pilot):

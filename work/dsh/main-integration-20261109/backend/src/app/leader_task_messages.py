@@ -31,7 +31,7 @@ class Send(m.TaskAttachmentFields):
 def visible_task(db, identifier, user):
     row = m._get(db, identifier, 'task', user, creator_only=True)
     value = unpack(row)
-    if value.get('acceptance_run_id') or (user['id'] != 'pilot-owner' and not user.get('access_scope')):
+    if value.get('acceptance_run_id') or user.get('role') not in ('leader', 'member'):
         m.fail('NOT_FOUND', 404)
     return row, value
 
@@ -113,6 +113,9 @@ def register(app, owner):
                     and body.kind in policy['allowed_events'] and target
                     and (not (task.get('two_person_actor') or task.get('trial_pair')) or grant_versions)):
                 outbox = owner_push.enqueue(db, event, ['employee'], target, ctl)
+            elif (not target and recipient != owner_id and owner_push.member_receiver_enabled(policy)
+                  and owner_push.member_receiver_target(db, cfg, task, 'employee') == recipient):
+                outbox = owner_push.enqueue(db, event, ['employee'], recipient, ctl)
 
         committed = {
             'contract_version': VERSION, 'state': 'committed', 'task_id': identifier,

@@ -27,7 +27,8 @@ def seed(pilot):
     from app import demo_mvp as m
     from app.delegate_grant import KIND, actor_id, key
     from app.models import Session
-    ids = prepare_directory(pilot, [(pilot.cfg['owner_user_id'], '合成所有者')] + PEOPLE)
+    from test_admin_delegate_grant import prepare_real_directory
+    ids = prepare_real_directory(pilot, [(pilot.cfg['owner_user_id'], '合成所有者')] + PEOPLE)
     with Session() as db:
         for slot, native in enumerate(('peer1', 'peer2'), 1):
             m._new(db, KIND, {
@@ -87,7 +88,7 @@ def outbox_count():
                    if unpack(row).get('owner_push_outbox') is True)
 
 
-def test_admin_revoke_delegate_blocks_session_login_and_audits(admin):
+def test_admin_revoke_delegate_keeps_member_login_and_audits(admin):
     pilot, client = admin
     ids = seed(pilot)
     enable(client, ids['employee-a'])
@@ -108,15 +109,18 @@ def test_admin_revoke_delegate_blocks_session_login_and_audits(admin):
     item = value['item']
     assert item['id'] == ids['peer1']
     assert item['is_delegate'] is False and item['role'] != 'delegate'
-    assert item['login_enabled'] is False and item['delegate_version'] is None
+    assert item['login_enabled'] is True and item['delegate_version'] is None
     assert delegate.get('/api/v1/employee/session').status_code == 401
 
     pilot.identity['user_id'] = 'peer1'
     fresh, boot = pilot.bootstrap()
-    denied = fresh.post('/api/v1/auth/dingtalk', json={
+    member_login = fresh.post('/api/v1/auth/dingtalk', json={
         'code': 'synthetic-revoked-login', 'login_nonce': boot['login_nonce']})
     pilot.identity['user_id'] = pilot.cfg['owner_user_id']
-    assert denied.status_code == 403 and denied.json()['error']['code'] == 'IDENTITY_NOT_ALLOWED'
+    assert member_login.status_code == 200
+    actor = member_login.json()['user']
+    assert actor['role'] == 'member' and actor['access_scope'] == 'member'
+    assert actor['id'] == ids['peer1']
 
     from app.delegate_grant import KIND, key as grant_key
     from app.models import Record, Session

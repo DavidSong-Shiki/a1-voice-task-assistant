@@ -74,8 +74,15 @@ def test_one_synthetic_end_to_end_unique_same_title_ambiguous_and_approximate(pi
  import os
  if os.getenv('A1_LIVE_DTO_OUTPUT'):Path(os.environ['A1_LIVE_DTO_OUTPUT']).write_text(json.dumps({'evidence_kind':'synthetic_asr_and_mock_http_only','config':ok(c.get(L+'/config')),'unique_recording':r,'ambiguous_recording':r2,'approximate_recording':r3,'budget':status,'actual_model_calls':0},ensure_ascii=False,indent=2)+'\n')
 
-def test_model_person_uncertainty_requires_choice_even_unique(pilot,tmp_path):
- lab=setup_live(pilot,tmp_path,attention=True);r=speak(lab,'请李晓峰完成合成检查，不设截止时间。');assert r['workflow']['code']=='PERSON_SELECTION_REQUIRED',r['workflow'];g,result=choose(lab,r);assert len(g['candidates'])==1 and len(lab['calls'])==1
+def test_model_person_uncertainty_does_not_block_unique_exact_name(pilot,tmp_path):
+ # 2026-11-15 user decision: the model's uncertainty flag never blocks a
+ # literal-name (exact_name) match; a company-unique literal name binds directly.
+ lab=setup_live(pilot,tmp_path,attention=True);r=speak(lab,'请李晓峰完成合成检查，不设截止时间。')
+ assert r['workflow']['state']=='succeeded',r['workflow']
+ assert 'person_selection' not in r['workflow']
+ assert r['instruction']['resources'][0]['assignee']['name']=='李晓峰'
+ assert len(lab['calls'])==1 and len(ok(lab['c'].get('/api/v1/demo-mvp/tasks'))['items'])==1
+ assert ok(lab['c'].get('/api/v1/demo-mvp/notifications'))['items']==[]
 
 @pytest.mark.parametrize('failure,usage,code',[('timeout',None,'MODEL_PROVIDER_RESULT_UNKNOWN'),(None,{'prompt_tokens':100,'completion_tokens':4097,'total_tokens':4197},'MODEL_USAGE_OUT_OF_BOUNDS')])
 def test_unknown_or_over_bound_retains_reserve_freezes_no_retry(pilot,tmp_path,failure,usage,code):

@@ -38,12 +38,15 @@ def current_account(db,identifier):
     if type(value.get('auth_version')) is not int or value['auth_version']<1 or type(value.get('subject_id')) is not str or not value['subject_id'] or type(value.get('name')) is not str:return None
     return row
 
-def member(db,subject):
+def member(db,subject,*,member_scope=False):
     from app.delegate_grant import assignee, check_assignee
     from app.admin_center import assignable
-    check_assignee(db,subject)
+    # Full open: an ordinary member may assign any present, enabled directory
+    # member. The owner/delegate pair restriction remains untouched everywhere
+    # except this explicit actor-scoped bypass.
+    if not member_scope:check_assignee(db,subject)
     if not assignable(db,subject):fail('ADMIN_MEMBER_NOT_ASSIGNABLE',409)
-    if assignee(db) is not None:
+    if not member_scope and assignee(db) is not None:
         from app.enterprise_directory import assignment_member
         from app.directory_provider import DirectoryError
         try:

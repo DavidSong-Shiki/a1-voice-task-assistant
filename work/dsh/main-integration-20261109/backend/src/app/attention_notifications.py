@@ -19,7 +19,7 @@ class SelectedBulk(Bulk):
     ids:list[Annotated[str,Field(pattern=r'^[a-f0-9-]{36}$')]]=Field(min_length=1,max_length=200)
 
 def scope(user):
-    m._leader(user)
+    m._workspace(user)
     if m.settings.mode!='personal_pilot':m.fail('FEATURE_DISABLED',403)
     from app.personal_auth import policy
     cfg,_=policy();return scope_hash(cfg)

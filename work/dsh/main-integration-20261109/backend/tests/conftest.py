@@ -41,3 +41,28 @@ def setup(state):
     yield app,login,credentials,state
     for c in clients:c.close()
 
+
+def pytest_runtest_call(item):
+    """Prune session state left for a superseded personal-policy generation.
+
+    Tests share one session state directory, and the pilot fixture publishes a new
+    random policy generation per test. A roster or owner-push grant created by an
+    earlier test is then stale by design: auth rejects the roster with
+    ROSTER_AUTHORIZATION_CHANGED (409), and owner_push rejects the grant with
+    POLICY_INVALID_OR_EXPIRED. This runs after fixtures (which publish the new
+    generation) and before the test body, so no test inherits state it did not
+    create itself.
+    """
+    root=os.environ.get('TRIAL_STATE_DIR')
+    if not root:return
+    from pathlib import Path
+    state=Path(root);roster=state/'config/local-employee-roster.json';grant=state/'config/owner-push-policy.json'
+    if not roster.exists() and not grant.exists():return
+    try:generation=json.loads((state/'config/personal-policy.json').read_text())['generation']
+    except (OSError,ValueError,KeyError):generation=None
+    for path in (roster,grant):
+        if not path.exists():continue
+        if generation is None:path.unlink(missing_ok=True);continue
+        try:value=json.loads(path.read_text())
+        except (OSError,ValueError):path.unlink(missing_ok=True);continue
+        if value.get('authorization_generation')!=generation:path.unlink(missing_ok=True)

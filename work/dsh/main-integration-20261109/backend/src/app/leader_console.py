@@ -50,7 +50,7 @@ def own_rows(db,user,kinds,*,indexed=True,archived=None):
     so its drift comparison does not read the index it is checking.
     archived=False/True adds an active/history filter; None keeps every row.
     """
-    m._leader(user)
+    m._workspace(user)
     if indexed and task_index.available(db,m.ORG) and set(kinds)<=set(task_index.TASK_KINDS):
         rows=task_index.load_records(db,task_index.select_ids(db,organization_id=m.ORG,kinds=kinds,
                                                              source_kind=m.SOURCE,creator_id=user['id'],
@@ -152,9 +152,12 @@ def register(app,*,auth):
     static=m.ROOT/'web/leader-mobile'
     if static.is_dir():app.mount('/leader',StaticFiles(directory=static,html=True),name='leader-mobile')
 
+    app_static=m.ROOT/'web/app'
+    if app_static.is_dir():app.mount('/app',StaticFiles(directory=app_static,html=True),name='app')
+
     @app.get(prefix+'/config')
     def config(user=Depends(auth),db=Depends(m.dbdep)):
-        m._leader(user)
+        m._workspace(user)
         from app.asr_jobs import capability
         cap=capability()
         from app.synthetic_validation import capability as validation_capability
@@ -182,12 +185,12 @@ def register(app,*,auth):
                 if directory.get('state')!='fresh' or directory.get('simulation') is not False:
                     workflow['automatic_recording_dispatch_enabled']=False
                     workflow['automatic_dispatch_blocked_code']=('LIVE_REAL_DIRECTORY_REQUIRED' if directory.get('state')=='fresh' else {'stale':'DIRECTORY_STALE','permission_unavailable':'DIRECTORY_PERMISSION_UNAVAILABLE','sync_failed':'DIRECTORY_SYNC_FAILED'}.get(directory.get('state'),'DIRECTORY_NOT_READY'))
-            if user.get('access_scope') and getattr(getattr(app.state,'recording_analyzer',None),'evidence_kind',None)!='live_model_transcript':
+            if user.get('access_scope')=='delegated_owner_recipient' and getattr(getattr(app.state,'recording_analyzer',None),'evidence_kind',None)!='live_model_transcript':
                 workflow.update(automatic_recording_dispatch_enabled=False,automatic_dispatch_blocked_code='DELEGATE_MANUAL_CONFIRMATION_REQUIRED')
             from app.delegate_grant import assignee
             from app.text_dispatch import capability as text_dispatch_capability
-            return {'contract_version':'leader.v2','validation':validation,'workflow':workflow,'notifications':notifications,'directory':directory,'people':people_capability(),'text_dispatch':text_dispatch_capability(getattr(app.state,'recording_analyzer',None)),'runtime_mode':'personal_pilot','user':user,'scope':{'visibility':'created_by_current_leader',**({'assignment':'authorized_people_including_self'} if assignee(db) is not None else {})},'features':FEATURES,'recording':{'max_bytes':MAX_BYTES,'allowed_mime_types':list(MIMES),'transcription_provider':cap['provider'],'external_upload_enabled':False,'transcription':cap},'simulation':True}
-        return {'contract_version':'leader.v2','validation':validation,'workflow':workflow,'notifications':notifications,'user':user,'scope':{'organization_id':m.ORG,'visibility':'created_by_current_leader'},'recording':{'max_bytes':MAX_BYTES,'allowed_mime_types':list(MIMES),'transcription_provider':cap['provider'],'external_upload_enabled':cap['external_upload_enabled'],'transcription':cap},'simulation':True}
+            return {'contract_version':'leader.v2','validation':validation,'workflow':workflow,'notifications':notifications,'directory':directory,'people':people_capability(),'text_dispatch':text_dispatch_capability(getattr(app.state,'recording_analyzer',None)),'runtime_mode':'personal_pilot','user':user,'scope':{'visibility':'created_by_current_member' if user.get('role')=='member' else 'created_by_current_leader',**({'assignment':'authorized_people_including_self'} if user.get('role')!='member' and assignee(db) is not None else {})},'features':FEATURES,'recording':{'max_bytes':MAX_BYTES,'allowed_mime_types':list(MIMES),'transcription_provider':cap['provider'],'external_upload_enabled':False,'transcription':cap}}
+        return {'contract_version':'leader.v2','validation':validation,'workflow':workflow,'notifications':notifications,'user':user,'scope':{'organization_id':m.ORG,'visibility':'created_by_current_leader'},'recording':{'max_bytes':MAX_BYTES,'allowed_mime_types':list(MIMES),'transcription_provider':cap['provider'],'external_upload_enabled':cap['external_upload_enabled'],'transcription':cap}}
 
     @app.get(prefix+'/tasks')
     def tasks(q:str=Query('',max_length=200),status:str='all',person_id:str|None=None,department:str|None=None,due_from:str|None=None,due_to:str|None=None,attention_filter:str=Query('all',alias='attention'),kind:str='all',scope:str='all',page:int=Query(1,ge=1),page_size:int=Query(50,ge=1,le=100),user=Depends(auth),db=Depends(m.dbdep)):
@@ -207,20 +210,20 @@ def register(app,*,auth):
 
     @app.get(prefix+'/overview')
     def overview(user=Depends(auth),db=Depends(m.dbdep)):
-        return {'counts':counts(db,user,scoped_items(db,user)),'scope':{'organization_id':m.ORG,'visibility':'created_by_current_leader'},'transcription_provider':'not_configured'}
+        return {'counts':counts(db,user,scoped_items(db,user)),'scope':{'organization_id':m.ORG,'visibility':'created_by_current_member' if user.get('role')=='member' else 'created_by_current_leader'},'transcription_provider':'not_configured'}
 
     @app.get(prefix+'/trend')
     def trend(user=Depends(auth),db=Depends(m.dbdep)):
         # The fixed range the leader screen shows is the current Monday-Sunday
         # week, so this endpoint takes no days parameter.
-        m._leader(user)
+        m._workspace(user)
         result=task_trend.leader(db,user)
         return {'contract_version':'leader.trend.v1','range':'current_week',
                 'days':result['trend'],
                 'stats':{'tasks_completed':result['tasks_completed'],
                          'tasks_completed_unknown':result['completed_unknown'],
                          'completion_basis':'completed_at'},
-                'scope':{'organization_id':m.ORG,'visibility':'created_by_current_leader'}}
+                'scope':{'organization_id':m.ORG,'visibility':'created_by_current_member' if user.get('role')=='member' else 'created_by_current_leader'}}
 
     @app.get(prefix+'/attention')
     def needs_attention(drafts_only:bool=Query(False),user=Depends(auth),db=Depends(m.dbdep)):
@@ -238,7 +241,7 @@ def register(app,*,auth):
 
     @app.get(prefix+'/tasks/{identifier}')
     def detail(identifier:str,user=Depends(auth),db=Depends(m.dbdep)):
-        m._leader(user);row=db.get(Record,identifier)
+        m._workspace(user);row=db.get(Record,identifier)
         if row is None or row.kind not in ('task','task_request'):m.fail('NOT_FOUND',404)
         row=m._get(db,identifier,row.kind,user,creator_only=True);value=item(db,user,row)
         value['timeline']=[v for v in history(db,user) if v['resource_id'] in (identifier,value.get('input_id'))]
@@ -247,9 +250,14 @@ def register(app,*,auth):
             value.update(task_detail(db,identifier,user))
         return value
 
+    @app.post(prefix+'/tasks/{identifier}/review')
+    def review_task(identifier:str,body:m.Review,req:Request,user=Depends(auth),db=Depends(m.dbdep)):
+        m._workspace(user)
+        return m.review_business(identifier,body,req,user,db,require_leader=False)
+
     @app.post(prefix+'/tasks/{identifier}/archive')
     def archive_task(identifier:str,body:m.KeyedVersion,user=Depends(auth),db=Depends(m.dbdep)):
-        m._leader(user)
+        m._workspace(user)
         replay,context=m.archive_apply(db,user,identifier,body,archived=True,creator_only=True,route_prefix='leader')
         if replay is not None:return replay
         key,signature,row=context
@@ -257,7 +265,7 @@ def register(app,*,auth):
 
     @app.post(prefix+'/tasks/{identifier}/restore')
     def restore_task(identifier:str,body:m.KeyedVersion,user=Depends(auth),db=Depends(m.dbdep)):
-        m._leader(user)
+        m._workspace(user)
         replay,context=m.archive_apply(db,user,identifier,body,archived=False,creator_only=True,route_prefix='leader')
         if replay is not None:return replay
         key,signature,row=context

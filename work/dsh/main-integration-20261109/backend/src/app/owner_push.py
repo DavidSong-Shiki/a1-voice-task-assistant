@@ -31,8 +31,8 @@ def policy():
   if p.get('version')==3:
    from app.owner_push_daily import decode_policy
    return cfg,ctl,decode_policy(p,raw,cfg,ctl,scope)
-  keys={'version','enabled','worker_enabled','grant_id','owner_scope_sha256','authorization_generation','authorization_configuration_sha256','agent_id','agent_binding_ref','authorization_ref','authorized_after','expires_at','allowed_events','max_attempts','per_role_limit','min_interval_seconds','max_event_age_seconds','accepted_receiver_delivery'}
-  if not keys-{'accepted_receiver_delivery'}<=set(p) or set(p)-keys or type(p['version']) is not int or p['version']!=2 or any(type(p[k]) is not bool for k in ('enabled','worker_enabled')) or type(p['agent_id']) is not int or not 0<p['agent_id']<2**63:raise ValueError()
+  keys={'version','enabled','worker_enabled','grant_id','owner_scope_sha256','authorization_generation','authorization_configuration_sha256','agent_id','agent_binding_ref','authorization_ref','authorized_after','expires_at','allowed_events','max_attempts','per_role_limit','min_interval_seconds','max_event_age_seconds','accepted_receiver_delivery','member_receiver_delivery'}
+  if not keys-{'accepted_receiver_delivery','member_receiver_delivery'}<=set(p) or set(p)-keys or type(p['version']) is not int or p['version']!=2 or any(type(p[k]) is not bool for k in ('enabled','worker_enabled')) or type(p['agent_id']) is not int or not 0<p['agent_id']<2**63:raise ValueError()
   if type(p['grant_id']) is not str or str(UUID(p['grant_id']))!=p['grant_id']:raise ValueError()
   if p['owner_scope_sha256']!=scope or p['authorization_generation']!=ctl['generation'] or p['authorization_configuration_sha256']!=ctl['configuration_sha256']:raise ValueError()
   for k in ('agent_binding_ref','authorization_ref'):
@@ -44,12 +44,40 @@ def policy():
    if type(p[k]) is not int or not lo<=p[k]<=hi:raise ValueError()
   start=datetime.fromisoformat(p['authorized_after']);end=datetime.fromisoformat(p['expires_at']);at=datetime.now(timezone.utc)
   if not timedelta(0)<end-start<=timedelta(hours=4) or not start<=at<end:raise ValueError()
-  settings={k:v for k,v in p.items() if k not in ('enabled','worker_enabled','accepted_receiver_delivery')}
+  settings={k:v for k,v in p.items() if k not in ('enabled','worker_enabled','accepted_receiver_delivery','member_receiver_delivery')}
   return cfg,ctl,{**p,'policy_sha256':hashlib.sha256(raw).hexdigest(),'grant_settings_sha256':hashlib.sha256(m.canonical(settings).encode()).hexdigest(),'code':None if p['enabled'] else 'SWITCH_DISABLED'}
  except (ValueError,KeyError,TypeError,OSError):return cfg,ctl,{'enabled':False,'mode':'owner_daily' if isinstance(locals().get('p'),dict) and p.get('mode')=='owner_daily' else 'short_window','code':'POLICY_INVALID_OR_EXPIRED'}
 
 def accepted_receiver_enabled(p):
  return p.get('accepted_receiver_delivery') is True
+
+def member_receiver_enabled(p):
+ return p.get('member_receiver_delivery') is True
+
+def member_receiver_identity(cfg,task,role):
+ assignee=task.get('assignee') or {};creator=(task.get('created_by') or {}).get('id')
+ if task.get('two_person_actor') or task.get('trial_pair'):return None
+ if role=='employee':
+  identifier=assignee.get('id')
+  if assignee.get('identity_evidence')!='dingtalk_readonly' or assignee.get('identity_organization_id')!=cfg['organization_id']:return None
+ else:
+  identifier=creator
+  if not isinstance(identifier,str) or not identifier.startswith('dt-user-'):return None
+ return identifier
+
+def member_receiver_target(db,cfg,task,role):
+ """Enqueue-time check for an ordinary member receiver (switch is checked by caller)."""
+ identifier=member_receiver_identity(cfg,task,role)
+ if not identifier:return None
+ from app.enterprise_directory import current,stable_id
+ from app.directory_provider import DirectoryError
+ from app.admin_center import login_allowed
+ try:
+  _,_,_,snapshot=current(db,require_fresh=False);person=snapshot['payload']['employees'][identifier];native=person['source_user_id']
+  if snapshot['synthetic'] or person['availability']!='present' or stable_id('user',cfg['organization_id'],native)!=identifier:return None
+ except (DirectoryError,ValueError,KeyError,TypeError):return None
+ if not login_allowed(db,identifier):return None
+ return identifier
 
 def accepted_receiver_identity(cfg,task):
  """Return the assignee stable id only when its own identity evidence is verified."""
@@ -63,10 +91,11 @@ def accepted_receiver_target(db,cfg,task):
  identifier=accepted_receiver_identity(cfg,task)
  if not identifier:return None
  from app.enterprise_directory import current,stable_id
+ from app.directory_provider import DirectoryError
  try:
-  _,_,_,snapshot=current(db);person=snapshot['payload']['employees'][identifier];native=person['source_user_id']
+  _,_,_,snapshot=current(db,require_fresh=False);person=snapshot['payload']['employees'][identifier];native=person['source_user_id']
   if snapshot['synthetic'] or person['availability']!='present' or stable_id('user',cfg['organization_id'],native)!=identifier:return None
- except (ValueError,KeyError,TypeError):return None
+ except (DirectoryError,ValueError,KeyError,TypeError):return None
  return identifier
 
 def reject_receiver_outbox(db,row,code='RECEIVER_DELIVERY_DISABLED'):
@@ -127,7 +156,7 @@ def status(db,role,*,recipient=None,actor_binding=None):
   state,_=projection(db,r,role);counts[state]=counts.get(state,0)+1
  from app.owner_push_worker import status as worker_status
  from app.owner_push_daily import summary
- return {'mode':p.get('mode','short_window'),'daily':None if recipient else summary(db,p),'worker':None if recipient else worker_status(db),'contract_version':'owner-push.v2','scope':'self','role':role,'owner_only':True,'actor_binding_sha256':actor_binding or binding(),**({'audience':'verified_pair_self'} if recipient else {}),'leader_push_enabled':effective_role_enabled(p,'leader',db),'owner_employee_push_enabled':effective_role_enabled(p,'employee',db),'other_employee_delivery_enabled':False,'accepted_receiver_delivery_enabled':accepted_receiver_enabled(p),'transport_status':'configured_not_verified' if p['enabled'] else 'not_configured','blocked_code':p.get('code'),'delivery_semantics':'platform_accepted_not_delivery','counts':counts}
+ return {'mode':p.get('mode','short_window'),'daily':None if recipient else summary(db,p),'worker':None if recipient else worker_status(db),'contract_version':'owner-push.v2','scope':'self','role':role,'owner_only':True,'actor_binding_sha256':actor_binding or binding(),**({'audience':'verified_pair_self'} if recipient else {}),'leader_push_enabled':effective_role_enabled(p,'leader',db),'owner_employee_push_enabled':effective_role_enabled(p,'employee',db),'other_employee_delivery_enabled':False,'accepted_receiver_delivery_enabled':accepted_receiver_enabled(p),'member_receiver_delivery_enabled':member_receiver_enabled(p),'transport_status':'configured_not_verified' if p['enabled'] else 'not_configured','blocked_code':p.get('code'),'delivery_semantics':'platform_accepted_not_delivery','counts':counts}
 
 def receipts(db,role,*,recipient=None):
  items=[]
@@ -161,13 +190,24 @@ def eligible(db,row,*,for_send=True):
     raise Rejected('DELEGATE_GRANT_REVOKED')
    actor=tv['created_by']['id'] if role=='employee' else tv['assignee']['id']
    if ev.get('actor',{}).get('id')!=actor:raise Rejected('EVENT_SCOPE_MISMATCH')
- elif ev.get('type')=='accepted' and role=='employee':
+ elif ev.get('type')=='accepted' and role=='employee' and accepted_receiver_enabled(p):
   # Explicit, default-off operator switch: the accepted completion event alone may
   # address the task assignee, and only with re-verified identity and directory.
-  if not accepted_receiver_enabled(p):raise Rejected('RECEIVER_DELIVERY_DISABLED')
+  # A member inbox may already name that receiver; an older event may not.
   receiver=accepted_receiver_identity(cfg,tv)
-  if not receiver or v.get('recipient_stable_id')!=receiver or ev.get('recipient_id') is not None or ev.get('owner_recipient_eligible') is not False:
+  if not receiver or v.get('recipient_stable_id')!=receiver or ev.get('recipient_id') not in (None,receiver):
    raise Rejected('TASK_SCOPE_MISMATCH')
+  delivery=receiver
+ elif v.get('recipient_stable_id')!=owner:
+  # Ordinary member receiver. The switch is default off and is re-read on every
+  # send; the task creator/assignee relationship, directory and member policy are
+  # re-verified now, never trusted from enqueue time.
+  if not member_receiver_enabled(p):raise Rejected('RECEIVER_DELIVERY_DISABLED')
+  receiver=member_receiver_identity(cfg,tv,role)
+  if not receiver or v.get('recipient_stable_id')!=receiver or ev.get('recipient_id')!=receiver:
+   raise Rejected('TASK_SCOPE_MISMATCH')
+  from app.admin_center import login_allowed
+  if not login_allowed(db,receiver):raise Rejected('RECEIVER_DELIVERY_DISABLED')
   delivery=receiver
  else:
   raise Rejected('TASK_SCOPE_MISMATCH')
@@ -177,13 +217,14 @@ def eligible(db,row,*,for_send=True):
   if for_send and tv.get('status') not in ACTIVE:raise Rejected('TASK_NOT_ACTIVE')
  if ev['type'] not in p['allowed_events'] or not role_enabled(p,role):raise Rejected('EVENT_NOT_APPROVED')
  from app.enterprise_directory import current, stable_id
+ from app.directory_provider import DirectoryError
  try:
   _,_,_,snapshot=current(db)
   person=snapshot['payload']['employees'][delivery]
   native=person['source_user_id']
   if snapshot['synthetic'] or person['availability']!='present' or stable_id('user',cfg['organization_id'],native)!=delivery:
    raise ValueError()
- except (ValueError,KeyError,TypeError):raise Rejected('OWNER_DIRECTORY_NOT_CURRENT') from None
+ except (DirectoryError,ValueError,KeyError,TypeError):raise Rejected('OWNER_DIRECTORY_NOT_CURRENT') from None
  if target==owner and native!=cfg['owner_user_id']:raise Rejected('OWNER_DIRECTORY_NOT_VERIFIED')
  p={**p,'recipient_user_id':native}
  if for_send:

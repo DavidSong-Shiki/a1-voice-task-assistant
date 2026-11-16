@@ -1,6 +1,7 @@
 """Non-TEST titles are allowed by product policy, only signed synthetic events."""
 import copy
 import time
+from datetime import datetime,timedelta,timezone
 import pytest
 from test_dws_import import bridge,records
 
@@ -39,7 +40,8 @@ def process(b,policy_id,proof):
 
 def test_all_new_bound_source_not_limited_to_test_titles(bridge):
     policy=setup_policy(bridge)
-    job=complete_draft(bridge,'请安装部王志明在2026-10-27下午3点前完成合成设备检查。')
+    due=datetime.now(timezone(timedelta(hours=8)))+timedelta(days=30)
+    job=complete_draft(bridge,f'请安装部王志明在{due.year}-{due.month:02d}-{due.day:02d}下午3点前完成合成设备检查。')
     result=process(bridge,policy,event(bridge,job))
     assert result['state']=='confirmed' and result['confirmation_method']=='source_policy_auto_confirm'
     from app.service import unpack

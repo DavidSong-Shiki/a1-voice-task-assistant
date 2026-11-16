@@ -58,11 +58,13 @@ def test_switch_off_keeps_non_owner_receiver_in_app_only(employee):
  c=employee['c'];sender_id=employee['other'];t=task_for(employee,sender_id)
  result=review(employee,t);assert result['status']=='completed'
  assert receiver_boxes(sender_id)==[]
- items=legacy_review_notices(sender_id);assert len(items)==1
+ # The member inbox is always written for a verified receiver; the switch only
+ # controls the external push. The legacy receipt notice is replaced by it.
+ assert legacy_review_notices(sender_id)==[]
+ items=inbox_messages(sender_id);assert len(items)==1
  leader=result['reviews'][-1]['author']['name']
  assert items[0]['title']=='任务已验收完成'
  assert items[0]['message']==leader+'已确认「'+t['title']+'」完成，任务已正式结束。可在 A1 中归档。'
- assert inbox_messages(sender_id)==[]
  assert ok(c.get(L+'/push/status'))['accepted_receiver_delivery_enabled'] is False
 
 def test_switch_on_enqueues_exactly_one_and_sends_to_verified_receiver(employee):
@@ -100,7 +102,7 @@ def test_unverified_absent_and_synthetic_directory_never_enqueue(employee,monkey
  with m.Session() as db:
   person=d.assignment_member(db,employee['other']);absent={**person,'id':'dt-user-'+'0'*64}
  t=task_for(employee,employee['other'],title='合成目录缺失任务',assignee=absent)
- review(employee,t);assert receiver_boxes(absent['id'])==[];assert len(review_notices_for(absent['id'],t['title']))==1
+ review(employee,t);assert receiver_boxes(absent['id'])==[];assert len(inbox_messages(absent['id']))==1
  # Synthetic directory snapshot is never accepted.
  real=d.current
  def synthetic(db,*,require_fresh=True):
@@ -134,7 +136,7 @@ def test_returned_and_non_accept_events_never_push_non_owner(employee):
  t=task_for(employee,employee['other'],title='合成退回任务')
  result=review(employee,t,decision='return',reason='请补充合成材料');assert result['status']=='returned'
  assert receiver_boxes(employee['other'])==[]
- items=legacy_review_notices(employee['other']);assert len(items)==1
+ items=inbox_messages(employee['other']);assert len(items)==1
  leader=result['reviews'][-1]['author']['name']
  assert items[0]['title']=='任务已退回补充'
  assert items[0]['message']==leader+'已退回「'+t['title']+'」，请补充后重新提交。退回说明：请补充合成材料'

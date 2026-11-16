@@ -14,7 +14,7 @@ VERSION='employee.v1';LIMIT=2000
 
 def owned(value,user):
  a=value.get('assignee',{})
- if user.get('access_scope'):
+ if user.get('leader_actor'):
   from app.delegate_grant import task_delegates
   from app.task_events import context
   if user['leader_actor'] not in task_delegates(value,context()[3]):return False
@@ -208,9 +208,12 @@ def register(application,*,profile_provider=None):
  def employee(req:Request,db=Depends(m.dbdep)):
   authenticated=personal_auth.authenticate(db,req,m.settings.instance_id)
   cfg,ctl=personal_auth.policy()
-  delegated=authenticated.get('access_scope')
+  delegated=authenticated.get('access_scope')=='delegated_owner_recipient'
+  member=authenticated.get('access_scope')=='member'
   from app.delegate_grant import employee_for_actor
-  identifier=employee_for_actor(authenticated['id']) if delegated else stable_id('user',cfg['organization_id'],cfg['owner_user_id'])
+  if delegated:identifier=employee_for_actor(authenticated['id'])
+  elif member:identifier=authenticated['member_id']
+  else:identifier=stable_id('user',cfg['organization_id'],cfg['owner_user_id'])
   db.info.pop('delegate_assignee',None)
   from app.admin_center import member_access
   access=member_access(db,identifier)
@@ -218,13 +221,15 @@ def register(application,*,profile_provider=None):
   if access['role']=='viewer' and req.method not in ('GET','HEAD','OPTIONS'):m.fail('MEMBER_READ_ONLY',403)
   name=authenticated['name'];department=None
   from app.enterprise_directory import current,public_employee
+  from app.directory_provider import DirectoryError
   try:
-   _,_,_,snapshot=current(db);p=snapshot['payload']['employees'].get(identifier)
+   _,_,_,snapshot=current(db,require_fresh=False);p=snapshot['payload']['employees'].get(identifier)
    if p and p['availability']=='present' and not snapshot['synthetic']:
     name=p['name'];deps=public_employee(p,snapshot['payload'])['departments'];department=deps[0]['name'] if len(deps)==1 else None
-  except ValueError:pass
+  except (ValueError,DirectoryError):pass
   user={'id':identifier,'role':'employee','name':name,'department':department,'identity_kind':'dingtalk_personal_pilot','organization_id':m.ORG,'identity_organization_id':cfg['organization_id'],'owner_scope_sha256':scope_hash(cfg)}
-  if delegated:user.update(access_scope=delegated,leader_actor=authenticated['id'],actor_binding_sha256=authenticated['actor_binding_sha256'])
+  if delegated:user.update(access_scope='delegated_owner_recipient',leader_actor=authenticated['id'],actor_binding_sha256=authenticated['actor_binding_sha256'])
+  elif member:user.update(access_scope='member',member_id=identifier,actor_binding_sha256=authenticated['actor_binding_sha256'])
   expected={'generation':ctl['generation'],'configuration_sha256':ctl['configuration_sha256']}
   def session_guard():
    # Re-read the actual session after async/profile work or transactional writes.
@@ -249,7 +254,7 @@ def register(application,*,profile_provider=None):
  def session(user=Depends(employee)):
   from app.owner_push import policy,effective_role_enabled
   enabled=effective_role_enabled(policy()[2],'employee')
-  return {'contract_version':VERSION,'mode':'personal_pilot','scope':'self','organization':{'id':user['identity_organization_id']},'user':{k:user[k] for k in ('id','role','name','department','identity_kind','access_scope','actor_binding_sha256') if k in user},'can_switch_to_leader':True,'external_notifications_enabled':enabled,'notification_scope':'verified_two_person_self' if user.get('access_scope') else 'verified_owner_only','other_employee_delivery_enabled':False,'capabilities':{'tasks':True,'progress':True,'messages':True,'profile':True,'ack':True},'csrf_cookie':personal_auth.CSRF}
+  return {'contract_version':VERSION,'mode':'personal_pilot','scope':'self','organization':{'id':user['identity_organization_id']},'user':{k:user[k] for k in ('id','role','name','department','identity_kind','access_scope','actor_binding_sha256') if k in user},'can_switch_to_leader':True,'external_notifications_enabled':enabled,'notification_scope':('verified_member_self' if user.get('access_scope')=='member' else ('verified_two_person_self' if user.get('access_scope') else 'verified_owner_only')),'other_employee_delivery_enabled':False,'capabilities':{'tasks':True,'progress':True,'messages':True,'profile':True,'ack':True},'csrf_cookie':personal_auth.CSRF}
  @application.get(prefix+'/tasks')
  def listing(q:str=Query('',max_length=200),status:str='all',attention:str='all',scope:str='all',limit:int|None=Query(None,ge=1,le=200),after_created:str|None=None,after_id:str|None=None,user=Depends(employee),db=Depends(m.dbdep)):
   if status not in ('all','open','in_progress','returned','awaiting_acceptance','completed') or attention not in ('all','needs_attention'):m.fail('INVALID_TASK_FILTER')

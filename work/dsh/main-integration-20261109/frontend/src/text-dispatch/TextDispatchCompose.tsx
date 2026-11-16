@@ -21,6 +21,8 @@ export interface TextDispatchComposeProps {
   binding: string;
   onOpen?: (kind: 'task', id: string) => void;
   onClose?: () => void;
+  /** Ordinary member: precise assignment only, no text-command parsing. */
+  member?: boolean;
   /** Demo-only scenario control (mock). Omitted in production. */
   scenario?: { current: string; set: (s: string) => void };
 }
@@ -119,9 +121,9 @@ export function TextDispatchCompose(props: TextDispatchComposeProps) {
   return <ActorCompose key={props.binding} {...props} />;
 }
 
-function ActorCompose({ client, capability, binding, onOpen, onClose, scenario }: TextDispatchComposeProps) {
+function ActorCompose({ client, capability, binding, onOpen, onClose, scenario, member }: TextDispatchComposeProps) {
   const store = useMemo(() => new DraftStore(binding), [binding]);
-  const [mode, setMode] = useState<Mode>('natural');
+  const [mode, setMode] = useState<Mode>(member ? 'precise' : 'natural');
   const [drafts, setDrafts] = useState(() => store.loadDrafts());
   const [pending, setPending] = useState<PendingWrite | null>(() => store.loadPending());
 
@@ -162,7 +164,7 @@ function ActorCompose({ client, capability, binding, onOpen, onClose, scenario }
 
   useEffect(() => { store.saveDrafts({ ...drafts, preciseFields: { assigneeId, dueAt, noDue } }); }, [store, drafts, assigneeId, dueAt, noDue]);
 
-  const naturalEnabled = capability?.text_command_dispatch_enabled === true;
+  const naturalEnabled = !member && capability?.text_command_dispatch_enabled === true;
 
   const persistDrafts = (next: { natural: string; precise: string }) => {
     setDrafts(next);
@@ -241,7 +243,7 @@ function ActorCompose({ client, capability, binding, onOpen, onClose, scenario }
 
   // ---- Resume an interrupted write on mount ----
   useEffect(() => {
-    if (!pending) return;
+    if (!pending || (member && pending.mode !== 'precise')) return;
     setMode(pending.mode);
     void reconcileOriginal();
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -523,6 +525,7 @@ function ActorCompose({ client, capability, binding, onOpen, onClose, scenario }
   }
 
   function switchMode(next: Mode, preciseText?: string) {
+    if (member && next !== 'precise') return;
     // Never hide an in-flight or unresolved write behind a mode switch.
     if (pending || flow === 'processing' || flow === 'submitting') return;
     if (flow === 'unknown' && pending) return;
@@ -540,9 +543,9 @@ function ActorCompose({ client, capability, binding, onOpen, onClose, scenario }
   return (
     <div className="text-dispatch">
       <div className="td-tabs" role="tablist" aria-label="下派模式">
-        <button role="tab" disabled={!!pending || flow==='processing' || busy} aria-selected={mode === 'natural'} className={mode === 'natural' ? 'active' : ''} onClick={() => switchMode('natural')}>
+        {!member && <button role="tab" disabled={!!pending || flow==='processing' || busy} aria-selected={mode === 'natural'} className={mode === 'natural' ? 'active' : ''} onClick={() => switchMode('natural')}>
           <Keyboard size={15} aria-hidden="true" /><span className="td-tab-title">自然语言</span>
-        </button>
+        </button>}
         <button role="tab" disabled={!!pending || flow==='processing' || busy} aria-selected={mode === 'precise'} className={mode === 'precise' ? 'active' : ''} onClick={() => switchMode('precise')}>
           <Users size={15} aria-hidden="true" /><span className="td-tab-title">精确下派</span>
         </button>

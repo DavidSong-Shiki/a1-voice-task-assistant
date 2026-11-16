@@ -85,7 +85,7 @@ const server=createServer(async(req,res)=>{
     const url=new URL(req.url,'http://localhost');
     const path=url.pathname;
     if(!path.startsWith('/api/')){
-      const file=path==='/leader/'?'index.html':path.replace(/^\/leader\//,'');
+      const file=path==='/app/'?'index.html':path.replace(/^\/app\//,'');
       if(!/^(index\.html|assets\/[\w.-]+\.(js|css))$/.test(file)){res.writeHead(404);return res.end();}
       const type={'.html':'text/html','.js':'text/javascript','.css':'text/css'}[extname(file)];
       res.writeHead(200,{'Content-Type':type,...(file==='index.html'&&{'Set-Cookie':'__Host-a1_personal_csrf=local-contract; Secure; SameSite=Strict; Path=/'})});return res.end(await readFile(join(dist,file)));
@@ -226,10 +226,10 @@ const server=createServer(async(req,res)=>{
 });
 const port=manual?Number(process.env.A1_MOCK_PORT??5198):0;
 await new Promise(resolve=>server.listen(port,'127.0.0.1',resolve));
-const url='http://127.0.0.1:'+server.address().port+'/leader/';
+const url='http://127.0.0.1:'+server.address().port+'/app/';
 if(manual){
   console.log('本机独立验收 · 模拟 HTTP · '+url+'?task_id='+taskId);
-  console.log('录音入口 · '+url+' · 工作台内打开录音与指令');
+  console.log('录音入口 · '+url+' · 工作台内打开录音指令');
   await new Promise(resolve=>process.once('SIGINT',resolve));
   server.close();
   process.exit(0);
@@ -665,10 +665,10 @@ try {
     await page.getByRole('link',{name:'更多',exact:true}).click();
     await page.reload();
     await page.getByRole('heading',{name:'更多',exact:true}).waitFor();
-    await page.getByRole('button',{name:'录音与指令',exact:true}).click();
+    await page.getByRole('button',{name:'录音指令',exact:true}).click();
     assert.equal(new URL(page.url()).hash,'#page=records');
     await page.reload();
-    await page.getByRole('heading',{name:/^录音与指令/}).waitFor();
+    await page.getByRole('heading',{name:/^录音指令/}).waitFor();
     assert.equal(await page.evaluate(()=>matchMedia('(prefers-reduced-motion: reduce)').matches),true);
     assert.deepEqual(failures,[]);
     const writes=requests.filter(call=>call.method!=='GET');
@@ -756,11 +756,11 @@ try {
     const help=page.getByRole('dialog',{name:'录音使用说明',exact:true});
     await help.getByText(/松开后保存原始音频/).waitFor();
     await help.getByRole('button',{name:'关闭录音说明'}).click();
-    await page.getByRole('button',{name:'录音与指令',exact:true}).click();
+    await page.getByRole('button',{name:'录音指令',exact:true}).click();
     const recordSearch=page.getByRole('textbox',{name:'搜索录音、提醒'});
     await recordSearch.fill('不存在的录音');
     await page.getByText('没有符合搜索条件的录音',{exact:true}).waitFor();
-    assert.equal(await page.getByRole('heading',{name:/^录音与指令/}).count(),1);
+    assert.equal(await page.getByRole('heading',{name:/^录音指令/}).count(),1);
     await recordSearch.fill('同名');
     await page.getByText('同名人员核对录音',{exact:true}).waitFor();
     await page.getByRole('button',{name:'清除搜索'}).click();
@@ -821,7 +821,7 @@ try {
     assert.equal(await link.evaluate(node=>{const event=new MouseEvent('click',{bubbles:true,cancelable:true,ctrlKey:true});node.dispatchEvent(event);return event.defaultPrevented;}),false);
     const [newPage]=await Promise.all([desktop.waitForEvent('page',{timeout:5000}),link.click({modifiers:['ControlOrMeta']})]);
     await newPage.getByRole('heading',{name:'团队成员',exact:true}).waitFor();
-    await desk.getByRole('heading',{name:'今日工作',exact:true}).waitFor();
+    await desk.getByRole('heading',{name:'工作概览',exact:true}).waitFor();
     await desktop.close();
     assert.deepEqual(failures,[]);
     assert.equal(requests.filter(call=>call.method!=='GET').length,0);
@@ -875,7 +875,7 @@ try {
     await page.screenshot({path:join(evidence,'390-prototype-recordings.png'),animations:'disabled'});
     await page.goto(url);
     await page.getByRole('link',{name:'更多',exact:true}).click();
-    await page.getByRole('button',{name:'录音与指令',exact:true}).click();
+    await page.getByRole('button',{name:'录音指令',exact:true}).click();
     await page.locator('.record-list .record-row').first().waitFor();
     await page.screenshot({path:join(evidence,'390-formal-recordings.png'),animations:'disabled'});
     await page.locator('.record-line-title').first().click();
@@ -925,7 +925,7 @@ try {
   } else if(recordingPolish){
     await page.goto(url);
     await page.locator('.mobile-tabs').getByRole('link',{name:'更多',exact:true}).click();
-    await page.getByRole('button',{name:'录音与指令',exact:true}).click();
+    await page.getByRole('button',{name:'录音指令',exact:true}).click();
     const entry=page.getByRole('button',{name:/^同名人员核对录音，/});
     await entry.waitFor();
     assert.equal(await entry.count(),1);
@@ -990,7 +990,7 @@ try {
     await page.goForward();
     await page.getByRole('heading',{name:task.title}).waitFor();
     await page.locator('.mobile-tabs').getByRole('link',{name:'更多',exact:true}).click();
-    await page.getByRole('button',{name:'录音与指令',exact:true}).click();
+    await page.getByRole('button',{name:'录音指令',exact:true}).click();
     await page.getByRole('button',{name:/原转写录音/}).click();
     const resume=page.getByRole('button',{name:'继续查询同一远端对象（不重传）'});
     await resume.click();
@@ -1109,7 +1109,7 @@ try {
   await page.getByRole('heading',{name:'更多',exact:true}).waitFor();
   await page.getByRole('button',{name:'退出登录'}).filter({visible:true}).click();
   await page.getByText('已退出登录，点击按钮可重新登录。').waitFor();
-  assert.equal(await page.getByRole('heading',{name:'今日工作'}).count(),0);
+  assert.equal(await page.getByRole('heading',{name:'工作概览'}).count(),0);
   assert.deepEqual(failures,[]);
   assert.equal(requests.filter(call=>call.path.includes('/demo-login')).length,0);
   await context.close();

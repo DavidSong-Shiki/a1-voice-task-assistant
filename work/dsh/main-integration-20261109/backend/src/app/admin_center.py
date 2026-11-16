@@ -250,40 +250,40 @@ def _policy_defaults(db):
     return result
 
 
+def _policy_from_row(defaults, member_id, row):
+    if member_id == defaults['owner']:
+        # The owner can never be stopped, even by a stray policy row.
+        return {**DEFAULT_POLICY, 'version': 0, 'source': 'identity',
+                'origin': 'owner', 'invalid': False}
+    if row is None:
+        if member_id in defaults['delegates']:
+            return {**DEFAULT_POLICY, 'version': 0, 'source': 'identity',
+                    'origin': 'delegate', 'invalid': False}
+        return dict(defaults['policy'])
+    value = unpack(row)
+    valid = (type(value.get('enabled')) is bool
+             and value.get('role') in ('employee', 'viewer')
+             and value.get('view_scope') == 'self'
+             and value.get('dispatch_scope') in ('assigned', 'none'))
+    if not valid:
+        # Fail closed: a corrupted policy must never silently re-enable.
+        return {'enabled': False, 'role': 'viewer', 'view_scope': 'self',
+                'dispatch_scope': 'none', 'note': None, 'version': row.version,
+                'source': 'invalid', 'origin': None, 'invalid': True}
+    return {'enabled': value['enabled'], 'role': value['role'],
+            'view_scope': value['view_scope'],
+            'dispatch_scope': value['dispatch_scope'],
+            'note': value.get('note'), 'origin': value.get('origin'),
+            'version': row.version,
+            'source': 'policy', 'invalid': False}
+
 def _policy(db, member_id):
     cache = db.info.setdefault('admin_policy_cache', {})
     if member_id in cache:
         return cache[member_id]
     defaults = _policy_defaults(db)
-    row = None
-    if member_id == defaults['owner']:
-        result = {**DEFAULT_POLICY, 'version': 0, 'source': 'identity',
-                  'origin': 'owner', 'invalid': False}
-    elif member_id in defaults['delegates']:
-        result = {**DEFAULT_POLICY, 'version': 0, 'source': 'identity',
-                  'origin': 'delegate', 'invalid': False}
-    else:
-        row = _policy_row(db, member_id)
-        if row is None:
-            result = dict(defaults['policy'])
-        else:
-            value = unpack(row)
-            valid = (type(value.get('enabled')) is bool
-                     and value.get('role') in ('employee', 'viewer')
-                     and value.get('view_scope') == 'self'
-                     and value.get('dispatch_scope') in ('assigned', 'none'))
-            if not valid:
-                # Fail closed: a corrupted policy must never silently re-enable.
-                result = {'enabled': False, 'role': 'viewer', 'view_scope': 'self',
-                          'dispatch_scope': 'none', 'note': None, 'version': row.version,
-                          'source': 'invalid', 'origin': None, 'invalid': True}
-            else:
-                result = {'enabled': value['enabled'], 'role': value['role'],
-                          'view_scope': value['view_scope'],
-                          'dispatch_scope': value['dispatch_scope'],
-                          'note': value.get('note'), 'origin': value.get('origin'),
-                          'version': row.version,
-                          'source': 'policy', 'invalid': False}
+    row = None if member_id == defaults['owner'] else _policy_row(db, member_id)
+    result = _policy_from_row(defaults, member_id, row)
     cache[member_id] = result
     return result
 
@@ -295,8 +295,49 @@ def assignable(db, member_id):
             and policy['dispatch_scope'] == 'assigned' and not policy['invalid'])
 
 
+def assignable_map(db, member_ids):
+    """Batch form of assignable(): one policy query for a directory page."""
+    ids = [member_id for member_id in member_ids if isinstance(member_id, str)]
+    if not ids:
+        return {}
+    defaults = _policy_defaults(db)
+    rows = {row.dedup: row for row in db.scalars(select(Record).where(
+        Record.organization_id == ORG, Record.kind == POLICY,
+        Record.dedup.in_(ids))).all()}
+    cache = db.info.setdefault('admin_policy_cache', {})
+    result = {}
+    for member_id in ids:
+        policy = cache.get(member_id)
+        if policy is None:
+            policy = _policy_from_row(defaults, member_id, rows.get(member_id))
+            cache[member_id] = policy
+        result[member_id] = (policy['enabled'] and policy['role'] == 'employee'
+                             and policy['dispatch_scope'] == 'assigned'
+                             and not policy['invalid'])
+    return result
+
+
 def member_access(db, member_id):
     return _policy(db, member_id)
+
+
+def login_allowed(db, member_id):
+    """May this directory member open a workbench session?
+
+    Owner is always allowed. Everyone else, including a delegate, must have a
+    present directory record (checked by the caller) and an enabled, non-invalid
+    task-permission policy; an explicit disabled row always wins.
+    """
+    if not isinstance(member_id, str):
+        return False
+    try:
+        cfg, _, _ = _cfg_scope()
+    except Exception:
+        return False
+    if member_id == _owner_id(cfg):
+        return True
+    policy = _policy(db, member_id)
+    return policy['enabled'] is True and policy.get('invalid') is not True
 
 
 def _save_policy(db, cfg, scope, user, member_id, data, row):
@@ -470,13 +511,13 @@ def _settings(db):
     row = _settings_row(db)
     value = unpack(row) if row else {}
     defaults = {
-        'require_approval': True, 'new_member_role': 'employee',
+        'require_approval': False, 'new_member_role': 'employee',
         'new_member_view_scope': 'self', 'new_member_dispatch_scope': 'assigned',
         'approval_baseline_at': None, 'note': None, 'auto_archive_days': 90,
         'auto_archive_effective_at': None,
     }
-    if value.get('require_approval') is False:
-        defaults['require_approval'] = False
+    if value.get('require_approval') is True:
+        defaults['require_approval'] = True
     if value.get('new_member_role') in ('employee', 'viewer'):
         defaults['new_member_role'] = value['new_member_role']
     if value.get('new_member_view_scope') == 'self':
@@ -615,7 +656,12 @@ def _member_views(db, cfg, candidates):
         if is_owner:
             status, role = 'active', 'admin'
         elif item['id'] in delegates:
-            status, role = 'active', 'delegate'
+            # A delegate is still a directory member: an explicit disabled row or
+            # an absent directory entry wins over the grant.
+            if not policy['enabled'] or policy.get('invalid') or item['availability'] != 'present':
+                status, role = 'disabled', 'delegate'
+            else:
+                status, role = 'active', 'delegate'
         elif not policy['enabled']:
             status = 'pending' if policy.get('origin') == 'approval_required' else 'disabled'
             role = 'viewer' if policy['role'] == 'viewer' else 'employee'
@@ -647,7 +693,9 @@ def _member_views(db, cfg, candidates):
             'role_label': {'admin': '管理员', 'delegate': '负责人', 'viewer': '只读', 'employee': '员工'}[role],
             'view_scope': policy['view_scope'], 'dispatch_scope': policy['dispatch_scope'],
             'assignable': can_assign,
-            'login_enabled': is_owner or item['id'] in delegates,
+            'login_enabled': is_owner or (
+                policy['enabled'] and not policy['invalid']
+                and item['availability'] == 'present' and not item.get('synthetic', False)),
             'availability': item['availability'],
             'account_activated': item.get('account_activated'),
             'identity_source': item.get('identity_source'),

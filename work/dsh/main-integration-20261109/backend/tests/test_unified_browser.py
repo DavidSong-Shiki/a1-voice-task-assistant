@@ -9,7 +9,7 @@ from test_unified_workbench import request
 
 
 def test_unified_browser(employee,tmp_path):
- root=Path(__file__).resolve().parents[4]
+ root=Path(__file__).resolve().parents[5]
  frontend=root/'work/leader-v2-unified-production-20261109'
  c=employee['c'];task=employee['seed']();report=request(employee);confirmation=request(employee,kind='confirmation');legacy=request(employee,kind='confirmation',schema='free_text.v1')
  lock=Lock()

@@ -69,7 +69,7 @@ def visible_revision(db,user,role):
 
 def register(app,employee_auth):
  def owner(req:Request,db=Depends(m.dbdep)):
-  user=personal_auth.authenticate(db,req,m.settings.instance_id);m._leader(user)
+  user=personal_auth.authenticate(db,req,m.settings.instance_id);m._workspace(user)
   from app.personal_policy import scope_hash
   cfg,_=personal_auth.policy();user['owner_scope_sha256']=scope_hash(cfg)
   expected,guard=review_fence(db,req);db.info['employee_expected_authorization']=expected;db.info['employee_commit_guard']=guard
@@ -167,3 +167,6 @@ def register(app,employee_auth):
    return receipt_list
   app.add_api_route('/api/v1/'+role+'/push/status',make_status(role,employee_auth if role=='employee' else owner),methods=['GET'])
   app.add_api_route('/api/v1/'+role+'/push/receipts',make_receipts(role,employee_auth if role=='employee' else owner),methods=['GET'])
+
+ from app import unified_tasks
+ unified_tasks.register(app,snapshot_owner,employee_auth)

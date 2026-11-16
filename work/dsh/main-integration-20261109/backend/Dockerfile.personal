@@ -9,6 +9,7 @@ COPY tools/state_cli.py tools/database_gate.py tools/directory_validation.py ./t
 COPY src/app/*.py src/app/*.json ./src/app/
 COPY web/leader-mobile/*.html web/leader-mobile/*.js web/leader-mobile/*.css ./web/leader-mobile/
 COPY web/employee-mobile/*.html web/employee-mobile/*.js web/employee-mobile/*.css ./web/employee-mobile/
+COPY web/app/ ./web/app/
 COPY web/admin/ ./web/admin/
 COPY vendor/dingtalk.open.js vendor/dingtalk-sdk-manifest.json ./vendor/
 USER 10001:10001

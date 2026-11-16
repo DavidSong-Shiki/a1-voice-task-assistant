@@ -271,6 +271,16 @@ def uploader(user):
 
 def scoped_task(db,identifier,user):
     candidate=db.get(Record,identifier)
+    if user['role']=='member':
+        if candidate is None or candidate.organization_id!=m.ORG or candidate.kind not in ('task','task_request'):
+            m.fail('NOT_FOUND',404)
+        value=unpack(candidate)
+        if (value.get('source_kind')!=m.SOURCE
+                or value.get('acceptance_run_id')
+                or (value.get('created_by',{}).get('id')!=user['id']
+                    and value.get('assignee',{}).get('id')!=user['id'])):
+            m.fail('NOT_FOUND',404)
+        return candidate
     if candidate is not None and candidate.kind=='task_request':
         row=m._get(db,identifier,'task_request',user,creator_only=user['role']=='leader')
         value=unpack(row)

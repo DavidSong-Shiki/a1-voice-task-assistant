@@ -9,19 +9,26 @@ L='/api/v1/leader'
 class ApprovedDirectory(Reader):
  async def children(self,parent):return [{'dept_id':2,'parent_id':1,'name':'安装部'},{'dept_id':3,'parent_id':1,'name':'采购部'}] if parent=='1' else []
  async def members(self,department,cursor):return {'list':[{'userid':'synthetic-a' if department=='2' else 'synthetic-b','name':'王志明'}] if department in ('2','3') else [],'has_more':False}
+def deadline(days=3,hour=3):
+ from datetime import datetime,timedelta,timezone
+ d=datetime.now(timezone(timedelta(hours=8)))+timedelta(days=days)
+ return f'{d.year}年{d.month}月{d.day}日下午{hour}点前'
+
 def initial(pilot):
  from app.enterprise_directory import sync
  grant(pilot);asyncio.run(sync(ApprovedDirectory(pilot.cfg['organization_id'])))
- text='请安装部王志明在2026年10月30日下午3点前完成合成设备检查。'
- c,r,calls,_=flow(pilot,text,'王志明',department_mention='安装部',task_text='完成合成设备检查',due_text='2026年10月30日下午3点前',no_due=False)
+ due=deadline()
+ text=f'请安装部王志明在{due}完成合成设备检查。'
+ c,r,calls,_=flow(pilot,text,'王志明',department_mention='安装部',task_text='完成合成设备检查',due_text=due,no_due=False)
  assert r['workflow']['state']=='succeeded';return c,r
 
 def test_same_title_without_stable_reference_must_not_disambiguate(pilot):
  from app.models import Session,Record
  from app.service import unpack
  c,first=initial(pilot)
- text='请王志明在2026年10月30日下午3点前完成合成设备检查。'
- c,second,calls,_=flow(pilot,text,'王志明',task_text='完成合成设备检查',due_text='2026年10月30日下午3点前',no_due=False)
+ due=deadline()
+ text=f'请王志明在{due}完成合成设备检查。'
+ c,second,calls,_=flow(pilot,text,'王志明',task_text='完成合成设备检查',due_text=due,no_due=False)
  with Session() as db:
   v=unpack(db.get(Record,second['id']));e=v['workflow'].get('person_binding_evidence',{})
  proof={'evidence_kind':'synthetic_provider_replay_only','first_task_id':first['instruction']['resources'][0]['resource_id'],'second_workflow':second['workflow'],'second_binding_status':e.get('status'),'second_context_task_ids':e.get('context_task_ids',[]),'second_candidate_count':len(e.get('candidates',[])),'task_count':len(ok(c.get('/api/v1/demo-mvp/tasks'))['items'])}
@@ -45,5 +52,5 @@ def test_explicit_stable_task_reference_and_same_recording_update_remain_valid(p
  with Session() as db:
   ambiguous=resolve(db,owner,'请王志明完成合成设备检查。');assert ambiguous['status']=='ambiguous' and ambiguous['context_task_ids']==[]
   explicit=resolve(db,owner,'请王志明继续处理任务'+task+'。');assert explicit['status']=='unique' and explicit['selected_id']==employee and explicit['context_task_ids']==[task]
- result=ok(c.post(L+'/recordings/'+r['id']+'/instruction',json=edit_body(r,'请安装部王志明在2026年10月31日下午4点前完成合成设备复查。')))
+ result=ok(c.post(L+'/recordings/'+r['id']+'/instruction',json=edit_body(r,f'请安装部王志明在{deadline(4,4)}完成合成设备复查。')))
  assert result['operation']=='updated' and result['resources'][0]['resource_id']==task and len(ok(c.get('/api/v1/demo-mvp/tasks'))['items'])==1

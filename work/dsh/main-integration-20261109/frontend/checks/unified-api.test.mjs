@@ -1,62 +1,62 @@
 import {build} from 'esbuild';
 import assert from 'node:assert/strict';
 const code=await build({stdin:{contents:"export * from './src/unified-api.ts';\nexport {ApiError} from './src/formal-api.ts';",resolveDir:process.cwd(),sourcefile:'check.ts',loader:'ts'},bundle:true,write:false,platform:'node',format:'esm'});
-const {allUnifiedTasks,filterUnifiedTasks,readUnifiedTask,listUnifiedHistoryPage,mergeUnifiedTasks,listArchivePrompts,archiveEmployeeTask,dismissArchivePrompt,ApiError}=await import('data:text/javascript;base64,'+Buffer.from(code.outputFiles[0].text).toString('base64'));
+const {allUnifiedTasks,listUnifiedScope,filterUnifiedTasks,readUnifiedTask,listUnifiedHistoryPage,mergeUnifiedTasks,listArchivePrompts,archiveEmployeeTask,dismissArchivePrompt,ApiError}=await import('data:text/javascript;base64,'+Buffer.from(code.outputFiles[0].text).toString('base64'));
 
 const sent={id:'sent-1',version:1,title:'发出任务',status:'open',kind:'execution',assignee:{id:'other'},sent_by_me:true,no_due:true};
 const received={id:'received-1',version:2,title:'收到任务',status:'in_progress',assignee:{id:'self'},progress_percent:12};
 const report={id:'report-1',version:1,title:'汇报',due_at:'2020-01-01T00:00:00Z',status:'open',request_kind:'report',assignee:{id:'self'}};
-const snapshot={contract_version:'workbench.snapshot.v1',complete:true,revision:'stable',outgoing:[sent],tasks:[received],requests:[report],totals:{outgoing:1,tasks:1,requests:1}};
+const snapshot={contract_version:'tasks.v1',complete:true,revision:'stable',items:[{...sent,relationship:'sent'},{...received,relationship:'received'},{...report,kind:'report',status:'pending_reply',relationship:'received'}],total:3};
 
 function mock(paths,handler){
   const api={employeeId:'self',leaderId:'leader-self',api:async (path)=>{paths.push(path);return handler(path);}};
   return api;
 }
 {
-  const paths=[];const api=mock(paths,async path=>{if(path==='/api/v1/leader/workbench-snapshot')return snapshot;throw Error(path);});
+  const paths=[];const api=mock(paths,async path=>{assert.equal(path,'/api/v1/tasks');return snapshot;});
   const all=await allUnifiedTasks(api);
+  assert.deepEqual(paths,['/api/v1/tasks']);
   assert.deepEqual(all.map(t=>t.id).sort(),['received-1','report-1','sent-1']);
-  assert.equal(all.find(t=>t.id==='sent-1').relationship,'sent');
-  assert.equal(all.find(t=>t.id==='report-1').status,'pending_reply');
+  assert.deepEqual(all.map(t=>t.relationship),['sent','received','received']);
+  assert.deepEqual(all.map(t=>t.status),['open','in_progress','pending_reply']);
   assert.equal(filterUnifiedTasks(all,new URLSearchParams({relationship:'received'})).total,2);
   assert.equal(filterUnifiedTasks(all,new URLSearchParams({relationship:'sent'})).total,1);
-  for(const bad of [{...snapshot,complete:false},{...snapshot,totals:{...snapshot.totals,tasks:2}},{...snapshot,revision:1}]){
-    await assert.rejects(()=>allUnifiedTasks(mock([],async()=>bad)),/无法核对|不完整/);
+  for(const bad of [{...snapshot,complete:false},{...snapshot,total:4},{...snapshot,revision:1},{...snapshot,items:[snapshot.items[0],snapshot.items[0],snapshot.items[2]]},{...snapshot,items:[{...snapshot.items[0],relationship:'other'},...snapshot.items.slice(1)]}]){
+    await assert.rejects(()=>allUnifiedTasks(mock([],async()=>bad)),/任务快照无法核对/);
   }
 }
-{
-  const paths=[];const api=mock(paths,async path=>{assert.equal(path,'/api/v1/leader/tasks/sent-1');return sent;});
-  const value=await readUnifiedTask(api,'sent-1',undefined,{relationship:'sent',sent_by_me:true});
-  assert.equal(value.id,'sent-1');assert.equal(paths.length,1);assert.equal(value.relationship,'sent');
+for(const scope of ['active','history']){
+  const paths=[];
+  const items=await listUnifiedScope(mock(paths,async()=>snapshot),scope);
+  assert.deepEqual(paths,['/api/v1/tasks?scope='+scope]);
+  assert.deepEqual(items,snapshot.items);
 }
 {
-  const paths=[];const api=mock(paths,async path=>{assert.equal(path,'/api/v1/employee/tasks/received-1');return received;});
-  const value=await readUnifiedTask(api,'received-1',undefined,{relationship:'received',kind:'execution'});
-  assert.equal(value.id,'received-1');assert.equal(paths.length,1);assert.equal(value.relationship,'received');
+  const paths=[];const api=mock(paths,async()=>({contract_version:'tasks.v1',item:snapshot.items[0]}));
+  const value=await readUnifiedTask(api,'sent-1');
+  assert.deepEqual(paths,['/api/v1/tasks/sent-1']);
+  assert.deepEqual(value,snapshot.items[0]);
+}
+for(const hint of [{relationship:'sent',sent_by_me:true},{relationship:'received',kind:'execution'},{relationship:'received',kind:'report'},{relationship:'received',kind:'confirmation'},{relationship:'received',kind:'query'}]){
+  const paths=[];const api=mock(paths,async()=>({contract_version:'tasks.v1',item:snapshot.items[0]}));
+  await readUnifiedTask(api,'sent-1',undefined,hint);
+  assert.deepEqual(paths,['/api/v1/tasks/sent-1']);
 }
 {
-  const paths=[];const api=mock(paths,async path=>{assert.equal(path,'/api/v1/employee/requests/report-1');return report;});
-  const value=await readUnifiedTask(api,'report-1',undefined,{relationship:'received',kind:'report'});
-  assert.equal(value.id,'report-1');assert.equal(paths.length,1);
-}
-{
-  const paths=[];const api=mock(paths,async path=>{
-    if(path==='/api/v1/leader/tasks/unknown-1')return {...sent,id:'unknown-1'};
-    throw new ApiError(404,'NOT_FOUND','not found');
-  });
-  const value=await readUnifiedTask(api,'unknown-1');
-  assert.equal(value.id,'unknown-1');
-  assert.deepEqual(paths,['/api/v1/employee/tasks/unknown-1','/api/v1/employee/requests/unknown-1','/api/v1/leader/tasks/unknown-1']);
-}
-{
-  const paths=[];const api=mock(paths,async()=>{throw new ApiError(401,'UNAUTHORIZED','unauthorized');});
-  await assert.rejects(()=>readUnifiedTask(api,'received-1',undefined,{relationship:'received',kind:'execution'}),error=>error instanceof ApiError&&error.status===401);
-  assert.deepEqual(paths,['/api/v1/employee/tasks/received-1']);
+  const paths=[];const failure=new ApiError(401,'UNAUTHORIZED','unauthorized');
+  const api=mock(paths,async()=>{throw failure;});
+  await assert.rejects(()=>readUnifiedTask(api,'received-1'),error=>error===failure);
+  assert.deepEqual(paths,['/api/v1/tasks/received-1']);
 }
 {
   const paths=[];const api=mock(paths,async()=>{throw new ApiError(404,'NOT_FOUND','not found');});
   await assert.rejects(()=>readUnifiedTask(api,'missing'),/任务记录无法读取/);
-  assert.equal(paths.length,3);
+  assert.deepEqual(paths,['/api/v1/tasks/missing']);
+}
+{
+  const paths=[];const api=mock(paths,async()=>({contract_version:'tasks.v1',item:sent}));
+  await assert.rejects(()=>readUnifiedTask(api,'other'),/任务记录无法读取/);
+  assert.deepEqual(paths,['/api/v1/tasks/other']);
 }
 {
   const paths=[];

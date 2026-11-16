@@ -40,7 +40,10 @@ def test_delegate_isolation_assignment_receipt_and_revoke(employee, monkeypatch)
         monkeypatch.setattr(sys,'argv',arguments)
         delegate_admin.main()
 
-    assert sign_in('before-grant')[1].status_code == 403
+    before, response = sign_in('before-grant')
+    assert response.status_code == 200
+    before_session = ok(before.get('/api/v1/auth/session'))
+    assert before_session['user']['role'] == 'member' and before_session['user']['access_scope'] == 'member'
     operator('grant',0)
     from test_owner_dual_push import grant as allow_notice
     allow_notice(employee)
@@ -115,12 +118,16 @@ def test_delegate_isolation_assignment_receipt_and_revoke(employee, monkeypatch)
     assert asyncio.run(owner_push.dispatch_one(box_id,box_version,sender=sender))['state']=='failed'
     assert len(calls)==1 and calls[0].url.path.endswith('/accessToken')
     assert delegate.get(L+'/tasks/'+task_id).status_code == 401
-    assert sign_in('after-revoke')[1].status_code == 403
+    after_revoke, response = sign_in('after-revoke')
+    assert response.status_code == 200
+    assert ok(after_revoke.get('/api/v1/auth/session'))['user']['role'] == 'member'
     latest=ok(owner.get(E+'/tasks/'+task_id))
     assert ok(owner.post(E+'/tasks/'+task_id+'/progress',json=body(latest,progress_percent=30)))['progress_percent']==30
     operator('grant',2)
     assert delegate.get(L+'/tasks/'+task_id).status_code == 401
-    assert sign_in('after-regrant')[1].status_code == 200
+    regranted, response = sign_in('after-regrant')
+    assert response.status_code == 200
+    assert ok(regranted.get('/api/v1/auth/session'))['user']['access_scope'] == 'delegated_owner_recipient'
 
 
 def test_delegate_recording_runs_local_asr_without_model_and_rechecks_revoke(employee):

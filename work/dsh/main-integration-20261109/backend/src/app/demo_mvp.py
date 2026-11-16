@@ -103,7 +103,7 @@ def nonblank(value):
     if not value or not value.strip():fail('TEXT_REQUIRED')
     return value.strip()
 def canonical(value):return json.dumps(value,sort_keys=True,separators=(',',':'),ensure_ascii=False)
-def member(db,value):return trial_auth.member(db,value)
+def member(db,value,*,member_scope=False):return trial_auth.member(db,value,member_scope=member_scope)
 def actor(user):return {k:user[k] for k in ('id','name')}
 def dbdep():
     with Session() as db:yield db
@@ -236,6 +236,14 @@ def _input_view(db,user,row):
 
 def _leader(user):
     if user['role']!='leader':fail('LEADER_REQUIRED',403)
+
+def _workspace(user):
+    """Leader OR ordinary enterprise member: only the whitelisted workbench paths.
+
+    This is never a replacement for _leader on admin, recording, text-dispatch or
+    other owner-only surfaces; every caller pair must be reviewed with the route.
+    """
+    if user.get('role') not in ('leader','member') or user.get('role') is None:fail('LEADER_REQUIRED',403)
 def _employee_task(row,user):
     if user['role']!='employee' or unpack(row).get('assignee',{}).get('id')!=user['id']:fail('ASSIGNEE_REQUIRED',403)
 
@@ -656,7 +664,7 @@ def build_app(*,instance_id:str,personal_code_resolver=None,recording_transcribe
     if not isinstance(instance_id,str) or not instance_id:raise ValueError('INSTANCE_REQUIRED')
     if instance_id!=settings.instance_id:raise ValueError('TRIAL_INSTANCE_MISMATCH')
     # Account initialization, schema creation and migrations are explicit CLI work.
-    app=FastAPI(title='本人内测 · 模拟业务' if settings.mode=='personal_pilot' else '本地工作台 · 受控读取与模拟业务',docs_url=None,redoc_url=None,openapi_url=None,lifespan=workflow_lifespan if settings.mode=='personal_pilot' else app_lifespan)
+    app=FastAPI(title='A1 任务工作台' if settings.mode=='personal_pilot' else '本地工作台 · 受控读取与模拟业务',docs_url=None,redoc_url=None,openapi_url=None,lifespan=workflow_lifespan if settings.mode=='personal_pilot' else app_lifespan)
     prefix='/api/v1/demo-mvp'
     @app.exception_handler(HTTPException)
     async def http_error(req,exc):
@@ -884,42 +892,7 @@ def build_app(*,instance_id:str,personal_code_resolver=None,recording_transcribe
         return _finish(db,key,signature,_view(row),expected_authorization=db.info.get('employee_expected_authorization'))
     @app.post(prefix+'/tasks/{identifier}/review')
     def review(identifier:str,body:Review,req:Request,user=Depends(auth),db=Depends(dbdep)):
-        expected=None
-        if settings.mode=='personal_pilot':
-            from app.employee_api import review_fence
-            expected,db.info['employee_commit_guard']=review_fence(db,req)
-        _leader(user);row=_get(db,identifier,'task',user,creator_only=True)
-        key,signature,replay=_request(db,user,'review:'+identifier,body)
-        if replay is not None:return replay
-        value=unpack(row);reject_archived(value,user);nonblank(body.reason)
-        if value['status']!='awaiting_acceptance':fail('TASK_NOT_AWAITING_ACCEPTANCE',409)
-        timestamp=now()
-        entry={**body.model_dump(exclude={'version','idempotency_key','attachment_ids'}),'author':actor(user),'updated_at':timestamp}
-        if body.attachment_ids:entry['attachment_ids']=body.attachment_ids
-        value['reviews'].append(entry)
-        if body.decision=='accept':terminal_task(value,'completed',timestamp)
-        else:value['status']='returned';value['returned_at']=timestamp
-        _cas(db,row,body.version,value)
-        rec=_receipt(db,kind='review',creator=actor(user),author=actor(user),content=body.reason,task_id=identifier,result={'decision':body.decision},event_id=uid())
-        leader=str((entry.get('author') or {}).get('name') or '领导')
-        if body.decision=='accept':
-            notice_title='任务已验收完成'
-            notice_message=leader+'已确认「'+value['title']+'」完成，任务已正式结束。可在 A1 中归档。'
-        else:
-            notice_title='任务已退回补充'
-            notice_message=leader+'已退回「'+value['title']+'」，请补充后重新提交。退回说明：'+body.reason
-        # Owner and approved delegate pairs already receive the transactional
-        # task_events inbox notice; keep exactly one in-app notice per receiver.
-        duplicate_inbox=False
-        if settings.mode=='personal_pilot':
-            from app.task_events import context,route
-            task_cfg,_,_,task_owner=context()
-            duplicate_inbox=route(db,task_cfg,task_owner,value,'employee')[0] is not None
-        if not duplicate_inbox:_notice(db,rec,value['assignee']['id'],notice_message,rec.id,title=notice_title)
-        from app.task_events import queue
-        queue(db,row,'accepted' if body.decision=='accept' else 'returned',user,attachment_ids=body.attachment_ids)
-        _audit(db,'task_review',user,identifier)
-        return _finish(db,key,signature,_view(row),expected_authorization=expected)
+        return review_business(identifier,body,req,user,db,require_leader=True)
     @app.post(prefix+'/requests/{identifier}/reply')
     def reply(identifier:str,body:Reply,user=Depends(auth),db=Depends(dbdep)):
         row=_get(db,identifier,'task_request',user);_employee_task(row,user)
@@ -993,3 +966,50 @@ def build_app(*,instance_id:str,personal_code_resolver=None,recording_transcribe
         from app.personal_auth import install
         install(app,identity_resolver=personal_code_resolver)
     return app
+
+
+def review_business(identifier,body,req,user,db,*,require_leader):
+    """Accept or return an awaiting task through the caller's creator scope.
+
+    The owner/delegate route keeps its original _leader gate; the member route
+    calls this with require_leader=False after _workspace and gets the same
+    creator-only lookup, CAS, receipts and task_events behaviour.
+    """
+    expected=None
+    if settings.mode=='personal_pilot':
+        from app.employee_api import review_fence
+        expected,db.info['employee_commit_guard']=review_fence(db,req)
+    if require_leader:_leader(user)
+    else:_workspace(user)
+    row=_get(db,identifier,'task',user,creator_only=True)
+    key,signature,replay=_request(db,user,'review:'+identifier,body)
+    if replay is not None:return replay
+    value=unpack(row);reject_archived(value,user);nonblank(body.reason)
+    if value['status']!='awaiting_acceptance':fail('TASK_NOT_AWAITING_ACCEPTANCE',409)
+    timestamp=now()
+    entry={**body.model_dump(exclude={'version','idempotency_key','attachment_ids'}),'author':actor(user),'updated_at':timestamp}
+    if body.attachment_ids:entry['attachment_ids']=body.attachment_ids
+    value['reviews'].append(entry)
+    if body.decision=='accept':terminal_task(value,'completed',timestamp)
+    else:value['status']='returned';value['returned_at']=timestamp
+    _cas(db,row,body.version,value)
+    rec=_receipt(db,kind='review',creator=actor(user),author=actor(user),content=body.reason,task_id=identifier,result={'decision':body.decision},event_id=uid())
+    leader=str((entry.get('author') or {}).get('name') or '领导')
+    if body.decision=='accept':
+        notice_title='任务已验收完成'
+        notice_message=leader+'已确认「'+value['title']+'」完成，任务已正式结束。可在 A1 中归档。'
+    else:
+        notice_title='任务已退回补充'
+        notice_message=leader+'已退回「'+value['title']+'」，请补充后重新提交。退回说明：'+body.reason
+    # Owner and approved delegate pairs already receive the transactional
+    # task_events inbox notice; keep exactly one in-app notice per receiver.
+    duplicate_inbox=False
+    if settings.mode=='personal_pilot':
+        from app.task_events import context,route
+        task_cfg,_,_,task_owner=context()
+        duplicate_inbox=route(db,task_cfg,task_owner,value,'employee')[0] is not None
+    if not duplicate_inbox:_notice(db,rec,value['assignee']['id'],notice_message,rec.id,title=notice_title)
+    from app.task_events import queue
+    queue(db,row,'accepted' if body.decision=='accept' else 'returned',user,attachment_ids=body.attachment_ids)
+    _audit(db,'task_review',user,identifier)
+    return _finish(db,key,signature,_view(row),expected_authorization=expected)
