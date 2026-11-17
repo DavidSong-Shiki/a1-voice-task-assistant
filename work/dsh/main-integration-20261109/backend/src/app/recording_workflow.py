@@ -572,7 +572,7 @@ async def _run_queued(identifier,user,adapter,analyzer):
                     state='blocked' if category in ('local_validation','service_rejection') else 'unknown'
                     saved_flow.update(asr_failure_category=category,asr_finished_at=now(),
                                       asr_elapsed_ms=round((time.monotonic()-asr_started)*1000))
-                if code=='MODEL_ATTENTION_REQUIRED':
+                if code in ('MODEL_ATTENTION_REQUIRED','MULTI_ACTION_REVIEW_REQUIRED') and saved_flow.get('model_result',{}).get('plan',{}).get('actions'):
                     saved_flow['attention']=getattr(error,'attention',None) or model_attention(saved_flow['model_result']['plan'])
                 saved_flow.update(state=state,code=code)
                 try:

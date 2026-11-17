@@ -166,7 +166,15 @@ def parse_demo_text(text, *, entered_at: str, tz='Asia/Shanghai') -> dict:
             match = mentions[0]
             title = title[:match.start()] + title[match.end():]
         if parsed['due_text'] and parsed['due_text'] != segment:
-            title = re.sub(re.escape(parsed['due_text']) + r'(?:之前|前)?', '', title, count=1)
+            from app.work_time import PHRASE
+            title_due = parsed['due_text']
+            # Date-only parsing leaves work-time words for the recording deadline
+            # resolver; remove that complete phrase from the title as well.
+            for match in PHRASE.finditer(segment):
+                if match.group().startswith(title_due):
+                    title_due = match.group()
+                    break
+            title = re.sub(re.escape(title_due) + r'(?:之前|前)?', '', title, count=1)
         no_due=bool(due_marker and not parsed['due_text'] and category=='execution')
         if due_marker and parsed['due_text']:issues.append('同时出现期限和不设期限，请明确最终要求')
         if no_due:title=EXPLICIT_NO_DUE.sub('',title).rstrip(' ，,。')

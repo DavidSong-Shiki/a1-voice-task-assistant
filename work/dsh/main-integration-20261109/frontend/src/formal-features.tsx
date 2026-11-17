@@ -418,7 +418,7 @@ function RecordingBody({row,stale,readError,api,config,refresh,open,binding,canM
   const selected=row.workflow?.person_selection;
   const code=row.workflow?.code;
   const guidance=code?recordingGuidance[code]:undefined;
-  const attention=row.workflow?.state==='needs_attention'&&code==='MODEL_ATTENTION_REQUIRED'?row.workflow.attention:undefined;
+  const attention=row.workflow?.state==='needs_attention'&&['MODEL_ATTENTION_REQUIRED','MULTI_ACTION_REVIEW_REQUIRED'].includes(code??'')?row.workflow.attention:undefined;
   const instructionField=useRef<HTMLTextAreaElement>(null);
   function focusInstruction(){instructionField.current?.focus();instructionField.current?.scrollIntoView({block:'center',behavior:'auto'});}
   const sourceProvider=row.transcript?.provider;
@@ -427,8 +427,11 @@ function RecordingBody({row,stale,readError,api,config,refresh,open,binding,canM
   const completeness=row.transcript?.completeness;
   const evidence=row.transcript?.evidence_kind;
   const disabled=stale||mutation.busy||!!cancellation.attempt||!!cancellation.error||!!deletion.attempt||!!deletion.error||row.deleted||!audio||row.workflow?.state==='processing'||row.workflow?.state==='unknown'||config.workflow?.instruction_update_enabled!==true;
-  async function save(event:FormEvent) {
-    event.preventDefault();
+  async function save(event?:FormEvent,confirmedText?:string) {
+    event?.preventDefault();
+    if(confirmedText!==undefined){
+      try{if(JSON.parse(localStorage.getItem('a1-v2-record-edit:'+binding+':'+row.id)??'null')?.text!==confirmedText)return;}catch{return;}
+    }
     if(disabled||pending.error||draft.error||draftStale&&!pending.attempt)return;
     await mutation.run(async()=>{
       const resources=row.instruction?.resources??[];
@@ -438,7 +441,7 @@ function RecordingBody({row,stale,readError,api,config,refresh,open,binding,canM
         throw Error('已读取当前录音。原提交回执仍待核对，未再次提交。');
       }
       const body={version:row.version,input_version:row.instruction?.version??null,
-        resource_versions:Object.fromEntries(resources.map(resource=>[resource.resource_id,resource.version])),idempotency_key:crypto.randomUUID(),text:(edited??currentText).trim()};
+        resource_versions:Object.fromEntries(resources.map(resource=>[resource.resource_id,resource.version])),idempotency_key:crypto.randomUUID(),text:(confirmedText??edited??currentText).trim()};
       pending.save({path:recordPath(row.id)+'/instruction',body});
       try{
         const response=await api.api<{recording:Recording;instruction?:Recording['instruction'];external_notifications_sent:boolean}>(recordPath(row.id)+'/instruction',body);
@@ -468,7 +471,7 @@ function RecordingBody({row,stale,readError,api,config,refresh,open,binding,canM
         {evidence&&<p>来源标识 <code>{evidence}</code></p>}
       </details>}
       {row.instruction?.input_id&&<button onClick={()=>open({kind:'input',id:row.instruction!.input_id})}>查看任务拆分和结果</button>}
-      {attention&&<RecordingAttention attention={attention} disabled={disabled||!!pending.attempt||!!pending.error||!!draft.error||draftStale} onDeadline={suffix=>{draft.write({version:row.version,text:(edited??currentText)+suffix});focusInstruction();}}/>}
+      {attention&&<RecordingAttention recordingId={row.id} open={open} key={row.id+':'+row.version} attention={attention} transcript={row.transcript?.text??currentText} request={api.api} disabled={disabled||!!pending.attempt||!!pending.error||!!draft.error||draftStale} onEdit={focusInstruction} onConfirm={text=>{draft.write({version:row.version,text});void save(undefined,text);}}/>}
       {!attention&&(guidance||['needs_attention','blocked','failed','unknown'].includes(row.workflow?.state??''))&&<div className="ambiguity recording-guidance" role="status" aria-live="polite"><strong>{guidance?.title||'请核对处理结果'}</strong><p>{guidance?.text||'当前处理未能确认完成。请刷新状态、查看关联结果；若仍未恢复，请保留录音并反馈。'}</p><div className="formal-controls">{selected?.state==='pending'&&<button type="button" onClick={()=>open({kind:'person',id:selected.id})}>核对指令中的人员</button>}{guidance?.edit&&!disabled&&!pending.attempt&&!draftStale&&<button type="button" onClick={focusInstruction}>修改指令正文</button>}<button type="button" disabled={mutation.busy||stale} onClick={refresh}>刷新处理状态</button></div></div>}
       <details className="record-deadline-rules"><summary>常用时间默认规则</summary><p>上午／早上／早晨 12:00；下午／下班／收工 17:00；晚上／今晚 20:00；今天内／当天完成 23:59。</p><p>上班 09:00；中午 12:00；午饭前 11:30；午饭后完成 13:00；午休前 11:30，午休期间完成／结束前 12:30。</p><p>明确钟点优先。未说日期按录音当天；时间已过不会自动顺延。任务下方会显示实际截止时间。</p></details>
       <form className="formal-form" onSubmit={save}><label>指令正文<textarea ref={instructionField} aria-describedby="record-instruction-help" maxLength={10000} required value={String(pending.attempt?.body.text??edited??currentText)} readOnly={disabled||!!pending.attempt||draftStale} onChange={event=>draft.write({version:row.version,text:event.target.value})}/></label>
