@@ -30,8 +30,8 @@ def test_stale_or_ambiguous_edit_preserves_task(pilot):
 def test_unknown_provider_never_reinvoked_by_upload_replay(pilot):
  calls=[]
  async def fail(v):calls.append(v);raise TimeoutError('synthetic-only')
- c=client(pilot,fail);original=recording(c);key=uuid4().hex;r=details(c,ok(upload(c,original,key=key)));assert r['workflow']['state']=='unknown' and len(calls)==1
- assert ok(upload(c,original,key=key))['workflow']['state']=='unknown' and len(calls)==1;assert ok(c.get('/api/v1/demo-mvp/tasks'))['items']==[]
+ c=client(pilot,fail);original=recording(c);key=uuid4().hex;r=details(c,ok(upload(c,original,key=key)));assert r['workflow']['state']=='unknown' and len(calls)==2
+ assert ok(upload(c,original,key=key))['workflow']['state']=='unknown' and len(calls)==2;assert ok(c.get('/api/v1/demo-mvp/tasks'))['items']==[]
 
 import copy,json
 from pathlib import Path
@@ -96,10 +96,10 @@ def test_restart_unknown_claim_never_transcribes_again(pilot):
  from app.recording_workflow import recover
  calls=[]
  async def fail(v):calls.append(v);raise TimeoutError('synthetic-only')
- c=client(pilot,fail);r=details(c,ok(upload(c,recording(c))));assert len(calls)==1
+ c=client(pilot,fail);r=details(c,ok(upload(c,recording(c))));assert len(calls)==2
  with Session() as db:
   row=m._get(db,r['id'],'leader_recording',{'id':'pilot-owner','role':'leader'},creator_only=True);v=unpack(row);v['workflow']['state']='processing';row.data=dump(v);row.version+=1;db.commit()
- asyncio.run(recover(pilot.app));assert len(calls)==1
+ asyncio.run(recover(pilot.app));assert len(calls)==2
  r=details(c,r);assert r['workflow']['state']=='unknown' and r['dispatch']['resource_ids']==[]
 
 def test_restart_after_asr_checkpoint_only_runs_unclaimed_model(pilot):
@@ -135,7 +135,7 @@ def test_processing_deadline_after_known_model_result_never_writes_task(pilot,mo
  clock=[workflow.time.time()]
  monkeypatch.setattr(workflow.time,'time',lambda:clock[0])
  async def analysis(v):
-  result=await fixture_analysis(v);clock[0]+=121;return result
+  result=await fixture_analysis(v);clock[0]+=181;return result
  pilot.app=m.build_app(instance_id=m.settings.instance_id,personal_code_resolver=pilot.resolver,recording_transcriber=fixture_asr,recording_analyzer=analysis)
  c=pilot.login()[0];r=details(c,ok(upload(c,recording(c))))
  assert r['workflow']['state']=='failed' and r['workflow']['code']=='PROCESSING_DEADLINE_EXCEEDED'

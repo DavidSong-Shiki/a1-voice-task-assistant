@@ -1,0 +1,8 @@
+.record-attention{margin:18px 0;padding:16px;border:1px solid var(--ui-strong-border);border-radius:12px;background:var(--ui-surface);color:var(--ui-text);overflow-wrap:anywhere}
+.record-attention h3{margin:0 0 10px;font-size:16px}.record-attention p,.record-attention>small{color:var(--ui-secondary);line-height:1.7}
+.record-attention-action{padding:14px 0;border-top:1px solid var(--ui-border)}.record-attention-action>strong{font-size:13px}
+.record-attention dl{margin:10px 0}.record-attention dl>div{display:grid;grid-template-columns:56px minmax(0,1fr);gap:12px;margin:8px 0}.record-attention dt{color:var(--ui-muted)}.record-attention dd{margin:0;white-space:pre-wrap}.record-attention dd.is-missing{color:var(--adm-color-danger)}
+.record-attention-shortcuts{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0}.record-attention-shortcuts>button{min-height:44px;padding:10px 14px;border:1px solid var(--ui-strong-border);border-radius:10px;background:var(--ui-inset);color:var(--ui-text)}
+.record-attention-shortcuts>button:focus-visible{outline:2px solid var(--blue);outline-offset:2px}.record-attention-shortcuts>button:active{background:var(--ui-raised)}.record-attention-shortcuts>button:disabled{opacity:.5;cursor:not-allowed}
+@media(hover:hover){.record-attention-shortcuts>button:enabled:hover{background:var(--ui-hover)}}
+.record-retry{display:block;margin:8px 0;color:var(--ui-muted)}

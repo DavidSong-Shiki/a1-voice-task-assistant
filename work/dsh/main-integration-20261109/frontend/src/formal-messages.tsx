@@ -138,9 +138,13 @@ export function MessagesInbox({api,binding,tick,open,query}:{api:FormalApi;bindi
     if(!row.item.task_id){Toast.show({content:'这条消息没有关联任务。',duration:1600});return;}
     open({kind:'task',id:row.item.task_id});
   };
+  const markViewed=(row:Row)=>{
+    if(!row.item.read&&!selecting)void inbox.write(row.role,'read',[row.item.id],{silent:true});
+  };
   const onRowClick=(row:Row)=>{
     if(selecting){toggleSelect(row.key);return;}
-    if(wide){setSelectedKey(row.key);return;}
+    if(wide){setSelectedKey(row.key);markViewed(row);return;}
+    markViewed(row);
     openRow(row);
   };
   const removeRows=async(targets:Row[])=>{
@@ -362,7 +366,7 @@ export function MessagesInbox({api,binding,tick,open,query}:{api:FormalApi;bindi
           <strong>正在读取消息…</strong>
           <p>读取完成后，点按左侧任意一条即可在这里查看全文与操作。</p>
         </div>
-        :selected?<MessageDetail row={selected} locked={locked} onOpen={()=>openRow(selected)}
+        :selected?<MessageDetail row={selected} locked={locked} onOpen={()=>{markViewed(selected);openRow(selected);}}
           onRead={()=>void inbox.write(selected.role,'read',[selected.item.id])}
           onPin={()=>void inbox.write(selected.role,selected.item.pinned_at?'unpin':'pin',[selected.item.id])}
           onDelete={()=>void removeRows([selected])}/>:
@@ -581,7 +585,7 @@ function useInbox(api:FormalApi,binding:string){
     }
   };
   const refreshAll=()=>Promise.all(ROLES.map(role=>refreshRole(role))).then(()=>undefined);
-  const write=async(role:Role,action:Action,ids:string[])=>{
+  const write=async(role:Role,action:Action,ids:string[],options?:{silent?:boolean})=>{
     const current=channelOf(role);
     if(current.busy||current.blocked||current.pending||!api.current||!current.data)return false;
     if(!ids.length||ids.length>200)return false;
@@ -590,7 +594,7 @@ function useInbox(api:FormalApi,binding:string){
     try{
       window.localStorage.setItem(slotFor(role,binding),JSON.stringify(record));
     }catch{
-      patch(role,{blocked:true,actionError:'本机原消息证据不可读，仅可查询，不能写入。'});
+      patch(role,{blocked:true,actionError:options?.silent?'':'本机原消息证据不可读，仅可查询，不能写入。'});
       return false;
     }
     patch(role,{busy:true,actionError:'',notice:''});
@@ -599,16 +603,16 @@ function useInbox(api:FormalApi,binding:string){
       if(!api.current)return false;
       try{window.localStorage.removeItem(slotFor(role,binding));}catch{/* 已确认提交成功，保留记录只会反复待核对 */}
       patch(role,{data:value,busy:false,pending:null,notice:''});
-      Toast.show({content:SUCCESS[action],duration:1800});
+      if(!options?.silent)Toast.show({content:SUCCESS[action],duration:1800});
       return true;
     }catch(error){
       if(!api.current)return false;
       const status=(error as {status?:number}).status;
       if(typeof status==='number'&&Number.isInteger(status)&&status<500){
         try{window.localStorage.removeItem(slotFor(role,binding));}catch{patch(role,{blocked:true});}
-        patch(role,{busy:false,pending:null,actionError:errorText(error)});
+        patch(role,{busy:false,pending:null,actionError:options?.silent?'':errorText(error)});
       }else{
-        patch(role,{busy:false,actionError:errorText(error)});
+        patch(role,{busy:false,actionError:options?.silent?'':errorText(error)});
       }
       if(status===409)void refreshRole(role);
       return false;

@@ -122,6 +122,14 @@ def recording_view(row,db=None,user=None,*,detail=False):
     if db is not None:
         from app.recording_workflow import extend
         value=extend(value,db,user,detail=detail)
+        if value['workflow']['state']=='processing' and value['workflow'].get('phase')=='queued':
+            queued=[]
+            for candidate in db.scalars(select(Record).where(Record.kind=='leader_recording',Record.organization_id==row.organization_id)):
+                saved=unpack(candidate);flow=saved.get('workflow') or {}
+                if not saved.get('deleted') and flow.get('state')=='processing' and flow.get('phase')=='queued':
+                    queued.append((flow.get('queued_at',''),candidate.id))
+            queued.sort()
+            value['workflow']['queue_position']=next(index for index,(_,identifier) in enumerate(queued) if identifier==row.id)
     return value
 
 def audio_dir():return private_dir(Path(settings.state_dir)/'media',create=True)

@@ -86,7 +86,7 @@ def resolve_entries(db,user,content,entries,*,saved=None,mention=None,speech_act
     if raw_mention and content.count(raw_mention)==1 and resolution['status']!='conflict':
         from app.person_resolution import department_names
         from app.local_person_candidates import distance
-        from app.person_phonetics import identity_basis,near_basis,suggestion_basis,unique_people,RULE_VERSION
+        from app.person_phonetics import identity_basis,near_basis,fuzzy_basis,suggestion_basis,unique_people,RULE_VERSION
         roster=current_roster(db)
         try:people=unique_people(roster['people'])
         except ValueError:m.fail('DIRECTORY_IDENTITY_CONFLICT',409)
@@ -151,15 +151,26 @@ def resolve_entries(db,user,content,entries,*,saved=None,mention=None,speech_act
                                   basis=['near_nasal_retroflex_toned'],
                                   match_rule='near_nasal_retroflex_unique_id_auto' if automatic else 'multiple_compatible_ids_manual')
             else:
-                choices=[];bases=[]
-                for person in people:
-                    if departments and not departments.intersection(department_names(person)):continue
-                    basis='exact_name_reading_unverified_manual' if person['name']==raw_mention else suggestion_basis(raw_mention,person['name'])
-                    if re.fullmatch(r'[小老][\u4e00-\u9fff]',raw_mention) and person['name'].startswith(raw_mention[1]):
-                        basis='surname_requires_explicit_owner_selection'
-                    if not basis and distance(raw_mention,person['name'])<=1:basis='approximate_name_requires_explicit_owner_selection'
-                    if basis:choices.append(person);bases.append(basis)
-                if choices:resolution.update(status='needs_selection',matched_name=raw_mention,selected_id=None,candidates=choices,basis=sorted(set(bases)),match_rule='near_or_edit_or_unverified_reading_manual')
+                fuzzy=[(p,fuzzy_basis(raw_mention,p['name'])) for p in people]
+                fuzzy=[pair for pair in fuzzy if pair[1]]
+                if fuzzy:
+                    in_department=[pair for pair in fuzzy if not departments or departments.intersection(department_names(pair[0]))]
+                    matches=in_department+[pair for pair in fuzzy if pair not in in_department]
+                    automatic=len(fuzzy)==1 and bool(in_department)
+                    resolution.update(status='unique' if automatic else 'needs_selection',matched_name=raw_mention,
+                                      selected_id=matches[0][0]['id'] if automatic else None,candidates=[p for p,_ in matches],
+                                      basis=sorted({basis for _,basis in matches}),
+                                      match_rule={'fuzzy_tone_unique':'fuzzy_tone_unique_id_auto','fuzzy_fh':'fuzzy_fh_unique_id_auto'}[matches[0][1]] if automatic else 'multiple_compatible_ids_manual')
+                else:
+                    choices=[];bases=[]
+                    for person in people:
+                        if departments and not departments.intersection(department_names(person)):continue
+                        basis='exact_name_reading_unverified_manual' if person['name']==raw_mention else suggestion_basis(raw_mention,person['name'])
+                        if re.fullmatch(r'[小老][\u4e00-\u9fff]',raw_mention) and person['name'].startswith(raw_mention[1]):
+                            basis='surname_requires_explicit_owner_selection'
+                        if not basis and distance(raw_mention,person['name'])<=1:basis='approximate_name_requires_explicit_owner_selection'
+                        if basis:choices.append(person);bases.append(basis)
+                    if choices:resolution.update(status='needs_selection',matched_name=raw_mention,selected_id=None,candidates=choices,basis=sorted(set(bases)),match_rule='near_or_edit_or_unverified_reading_manual')
         resolution.update(rule_version=RULE_VERSION,original_mention=raw_mention,full_identity_candidate_count=len(identity),directory_revision=roster['revision'],authorization_revision=roster['authorization_revision'],organization_id=roster['organization_id'])
     # A model mention must match the source and the full-source resolver.
     if mention and (content.count(mention)!=1 or resolution.get('matched_name')!=mention):
@@ -341,6 +352,19 @@ def result_antecedent(title):
     return all(re.fullmatch(r'(?:记录异常|反馈结果|汇报结果|提交记录)',part) for part in parts[1:])
 
 
+def relax_soft_due(plan):
+    actions=[]
+    changed=False
+    for candidate in plan['actions']:
+        missing=set(candidate['missing_fields'])
+        if 'due_vague' in missing and missing<=DUE_MISSING|{'due_vague'} and re.fullmatch(SOFT_TIMING,candidate['due_text'] or ''):
+            candidate={**candidate,'missing_fields':[]}
+            changed=True
+        actions.append(candidate)
+    if not changed:return plan
+    return {**plan,'actions':actions,'needs_attention':plan['needs_attention'] if any(candidate['missing_fields'] for candidate in actions) else False}
+
+
 def plan_entries(db,user,row,content,plan,recipient):
     from app.recording_workflow import compile_model
     from app.person_selections import apply_resolution
@@ -351,6 +375,7 @@ def plan_entries(db,user,row,content,plan,recipient):
     if SCHEDULE_HINT.search(content):m.fail('RECORDING_SCHEDULE_UNSUPPORTED',409)
     if re.search(r'(?:上午|下午|晚上|早上|点)\s*不\s*(?:改成|改为)',content):
         m.fail('NON_DIRECT_OR_UNCERTAIN_ACTION',409)
+    plan=relax_soft_due(plan)
     plan={**plan,'actions':[
         {**candidate,'due_text':None}
         if re.fullmatch(SOFT_TIMING,candidate['due_text'] or '') or

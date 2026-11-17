@@ -14,6 +14,18 @@ from app import live_model_budget as budget
 STAGE='a1-live-real-transcript-20261028'
 KEYS={'version','enabled','mode','stage_id','authorization_ref','account_ref','owner_scope_sha256','authorized_after','pricing_verified_at','pricing_valid_until','pricing_ref','asr_socket','api_key_file','budget_state_dir'}
 
+def directory_context(db,user,anchor):
+ from app.enterprise_directory import current
+ try:
+  _,_,_,snapshot=current(db)
+  employees=snapshot['payload']['employees']
+  names=sorted({p['name'].strip() for p in employees.values() if p.get('availability')=='present' and p.get('name','').strip()})
+ except Exception:raise ModelError('DIRECTORY_REVIEW_REQUIRED') from None
+ at=anchor if isinstance(anchor,datetime) else datetime.fromisoformat(anchor)
+ if at.tzinfo is None:at=at.replace(tzinfo=timezone.utc)
+ at=at.astimezone(timezone(timedelta(hours=8)))
+ return {'recorded_at':at.strftime('%Y-%m-%d')+' 周'+'一二三四五六日'[at.weekday()]+at.strftime(' %H:%M'),'speaker_role':'负责人' if user.get('role')!='member' else '成员','directory_names':names}
+
 def aware(value):
  try:
   d=datetime.fromisoformat(value)
@@ -150,8 +162,7 @@ class LiveAnalyzer:
   from app.recording_workflow import assert_authorization,bind_delegated_workflow
   from app.service import unpack
   if type(request) is not dict or set(request)!={'text','input_sha256','text_command_id'} or hashlib.sha256(request['text'].encode()).hexdigest()!=request['input_sha256']:raise ModelError('LIVE_CHECKPOINT_MISMATCH')
-  _,wire,_=request_payload(request['text'],max_tokens=budget.OUTPUT_CAP)
-  payload=json.loads(wire);payload['user_id']='a1-'+self.cfg['owner_scope_sha256'];wire=json.dumps(payload,ensure_ascii=False,separators=(',',':')).encode()
+  request_payload(request['text'],max_tokens=budget.OUTPUT_CAP)
   try:key=private_bytes(self.cfg['api_key_file'],4096).decode().strip()
   except Exception:raise ModelError('MODEL_KEY_NOT_CONFIGURED') from None
   if not re.fullmatch('[!-~]{8,512}',key):raise ModelError('MODEL_KEY_NOT_CONFIGURED')
@@ -178,6 +189,8 @@ class LiveAnalyzer:
    bind_delegated_workflow(db,flow,user)
    self.preflight_text(row,user,db,value['entered_at']);assert_authorization(flow)
    if flow.get('live_stage_id')!=self.cfg['stage_id'] or flow.get('live_profile_sha256')!=self.sha or flow.get('model_result') or flow.get('model_claim',{}).get('attempts')!=1 or value.get('text')!=request['text'] or value.get('text_sha256')!=request['input_sha256']:raise ModelError('LIVE_CHECKPOINT_MISMATCH')
+   _,wire,_=request_payload(request['text'],max_tokens=budget.OUTPUT_CAP,context=directory_context(db,user,value['entered_at']))
+   payload=json.loads(wire);payload['user_id']='a1-'+self.cfg['owner_scope_sha256'];wire=json.dumps(payload,ensure_ascii=False,separators=(',',':')).encode()
   budget_request=budget.text_command_identity(request['text_command_id'],request['input_sha256'])
   claim=budget.reserve(budget.path(self.budget_state),self.cfg,budget_request,wire);settled=False;usage=None
   try:
@@ -211,8 +224,7 @@ class LiveAnalyzer:
   from app.recording_workflow import assert_authorization,bind_delegated_workflow
   from app.service import unpack
   if type(request) is not dict or set(request)!={'text','input_sha256','recording_id','audio_sha256'} or hashlib.sha256(request['text'].encode()).hexdigest()!=request['input_sha256']:raise ModelError('LIVE_CHECKPOINT_MISMATCH')
-  _,wire,_=request_payload(request['text'],max_tokens=budget.OUTPUT_CAP)
-  payload=json.loads(wire);payload['user_id']='a1-'+self.cfg['owner_scope_sha256'];wire=json.dumps(payload,ensure_ascii=False,separators=(',',':')).encode()
+  request_payload(request['text'],max_tokens=budget.OUTPUT_CAP)
   try:key=private_bytes(self.cfg['api_key_file'],4096).decode().strip()
   except Exception:raise ModelError('MODEL_KEY_NOT_CONFIGURED') from None
   if not re.fullmatch('[!-~]{8,512}',key):raise ModelError('MODEL_KEY_NOT_CONFIGURED')
@@ -239,8 +251,12 @@ class LiveAnalyzer:
    bind_delegated_workflow(db,flow,user)
    self.preflight(row,user,db);assert_authorization(flow)
    saved=flow.get('asr_result',{})
-   if flow.get('live_stage_id')!=self.cfg['stage_id'] or flow.get('live_profile_sha256')!=self.sha or flow.get('model_result') or flow.get('model_claim',{}).get('attempts')!=1 or value.get('sha256')!=request['audio_sha256'] or saved.get('audio_sha256')!=request['audio_sha256'] or saved.get('text')!=request['text'] or saved.get('evidence_kind')!='local_asr' or saved.get('completeness')!='full':raise ModelError('LIVE_CHECKPOINT_MISMATCH')
-  claim=budget.reserve(budget.path(self.budget_state),self.cfg,request,wire);settled=False;usage=None
+   if flow.get('live_stage_id')!=self.cfg['stage_id'] or flow.get('live_profile_sha256')!=self.sha or flow.get('model_result') or (flow.get('model_claim',{}).get('attempts') not in (1,2) or flow.get('model_claim',{}).get('attempts')==2 and flow.get('retry',{}).get('count')!=1) or value.get('sha256')!=request['audio_sha256'] or saved.get('audio_sha256')!=request['audio_sha256'] or saved.get('text')!=request['text'] or saved.get('evidence_kind')!='local_asr' or saved.get('completeness')!='full':raise ModelError('LIVE_CHECKPOINT_MISMATCH')
+   _,wire,_=request_payload(request['text'],max_tokens=budget.OUTPUT_CAP,context=directory_context(db,user,row.created_at))
+   payload=json.loads(wire);payload['user_id']='a1-'+self.cfg['owner_scope_sha256'];wire=json.dumps(payload,ensure_ascii=False,separators=(',',':')).encode()
+  budget_request=dict(request)
+  if flow['model_claim']['attempts']==2:budget_request['recording_id']+=':retry1'
+  claim=budget.reserve(budget.path(self.budget_state),self.cfg,budget_request,wire);settled=False;usage=None
   try:
    async with httpx.AsyncClient(timeout=45,follow_redirects=False,trust_env=False,transport=self.transport or httpx.AsyncHTTPTransport(retries=0)) as client:
     async with client.stream('POST','https://api.deepseek.com/chat/completions',headers={'Authorization':'Bearer '+key,'Content-Type':'application/json'},content=wire) as r:

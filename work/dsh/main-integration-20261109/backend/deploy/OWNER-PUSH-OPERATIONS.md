@@ -88,6 +88,8 @@ unknown无task_id永不dispatch/retry，不列举猜归属、不换key补造。a
 
 事件白名单须沿用0核实的用户授权，不自动扩大；其他员工恒false，两个角色都必须是owner实际负责的任务。日额度固定总10尝试/各5，上海时区自然日，预留时冻结日期；token失败、确定拒绝、unknown都计数、不退款。新一天只在首次尝试时创建新日账，不删除旧账，不改全局熔断或启用截点。已有日账/控制记录缺失或损坏拒发，不当作0；时间倒退拒发。授权更新、开关、重复批准及重启不重置已耗日额度。
 
+2026-11-16 v3 校验更新（以上固定 10/各 5 为原始示例）：`daily_total_limit` 允许 10、50、1000，对应 `daily_role_limits` 的 employee/leader 必须分别为 5/5、50/50、1000/1000；两个角色仍共用总额度。可选 `member_receiver_delivery` 仅 JSON 布尔值 `true` 开启普通成员接收人推送，缺省、`false`、字符串 `"true"` 均关闭。该键与 accepted_receiver_delivery 一样不参与 settings 哈希，切换它不要求重新审批；额度或时间参数变更仍须显式 approve-daily/daily-enable，并保留当天已耗额度。v3 的 `min_interval_seconds` 范围改为 1–3600，`max_event_age_seconds` 改为 30–900（下文 300 秒上限为旧值）；例如 30 秒间隔、120 秒窗口在短时积压时会导致事件过期，应按已批准容量选择参数。v2 校验不变。本次只更新解码器与说明，不修改线上策略、启用状态或发送真实消息。
+
 首次迁移：先停旧worker（保留线上网页服务），写经核对的日常策略，然后显式approve-daily。批准只初始化或重绑本人控制，默认disabled；它检查历史unknown并恢复遗留sending，任何未知都阻断批准。重复相同批准不清零也不改截点。把两个文件开关设true后，显式daily-enable，才持久保存activation_id/activated_at。再用日常Compose模板启动同一run-worker。
 
 启停业务开关只使用daily-disable/daily-enable。disable可以在worker持锁时执行，POST前会再查控制开关；正在外部执行的请求保留结果，不假称取消。重新enable只有从disabled到enabled才创建新截点；已enabled时调用是幂等，不丢待发送事件。普通worker/容器重启不修改截点。出箱在事件生成事务中绑定当时的activation_id，关闭期间无此绑定；关闭前旧pending、关闭期间事件，均不能在新enable周期补发。同一事件也不会因新周期重新生成出箱。

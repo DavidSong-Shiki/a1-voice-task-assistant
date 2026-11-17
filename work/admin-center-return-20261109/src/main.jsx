@@ -3,10 +3,10 @@ import { createRoot } from 'react-dom/client';
 import {
   Activity, ArrowLeft, ArrowUpRight, Building2, ChartNoAxesCombined, Check, CheckCheck, CheckCircle2, ChevronRight,
   ClipboardList, Clock3, Download, History, Inbox, Info, LayoutDashboard, Loader2, LogOut,
-  Moon, RefreshCw, Search, Settings2, ShieldCheck, Sun, TriangleAlert, UserCheck, Users, UserX, X,
+  Cpu, Eye, EyeOff, Moon, RefreshCw, Search, Settings2, ShieldCheck, Sun, TriangleAlert, UserCheck, Users, UserX, X,
 } from 'lucide-react';
 import { api, ApiError, download } from './api';
-import { loginWithDingTalk } from './auth';
+import { loginWithPassword } from './auth';
 import { bytes, clockLabel, labels, timeLabel, tone } from './format';
 import Operations from './Operations';
 import './style.css';
@@ -16,6 +16,7 @@ const PAGES = [
   ['people', '人员与权限', Users],
   ['data', '任务与数据', ChartNoAxesCombined],
   ['runs', '运行状态', Activity],
+  ['model', '模型与密钥', Cpu],
   ['settings', '设置与记录', Settings2],
 ];
 const STATUS_TABS = [['all', '全部'], ['active', '已启用'], ['pending', '待启用'], ['disabled', '已停用']];
@@ -138,9 +139,12 @@ function LogList({ logs }) {
 }
 
 function Gate({ phase, message, onLogin, onRetry, busy }) {
+  const [username, setUsername] = useState('');
+  const [password, setPassword] = useState('');
+  const [visible, setVisible] = useState(false);
   const title = phase === 'login' ? '管理中心' : phase === 'disabled' ? '管理中心未启用' : '管理中心暂时无法打开';
   const text = phase === 'login'
-    ? '请使用本人钉钉身份进入。管理权限由服务端校验，浏览器不能自行声明。'
+    ? '使用管理员账号登录。'
     : phase === 'disabled'
       ? message || '当前账号没有管理中心权限。'
       : message || '请稍后重试。';
@@ -150,16 +154,106 @@ function Gate({ phase, message, onLogin, onRetry, busy }) {
         <div className="gate-brand"><b>A1<span>·</span></b><h1>{title}</h1></div>
         <p className="body-copy">{text}</p>
         {phase === 'login' ? (
-          <button className="primary" disabled={busy} onClick={onLogin}>
-            {busy ? <Loader2 size={18} className="spin" /> : <ShieldCheck size={18} />}使用钉钉身份登录
-          </button>
+          <form className="admin-login" onSubmit={async (event) => { event.preventDefault(); await onLogin(username, password); setPassword(''); }}>
+            {message && <div className="notice error" role="alert">{message}</div>}
+            <label className="field">用户名<input name="username" spellCheck={false} autoComplete="username" required value={username} onChange={event => setUsername(event.target.value)} /></label>
+            <label className="field">密码<span className="secret-input"><input type={visible ? 'text' : 'password'} name="password" autoComplete="current-password" required value={password} onChange={event => setPassword(event.target.value)} /><button type="button" className="icon-btn" aria-label={visible ? '隐藏密码' : '显示密码'} onClick={() => setVisible(!visible)}>{visible ? <EyeOff size={18} /> : <Eye size={18} />}</button></span></label>
+            <button className="primary" disabled={busy} type="submit">{busy && <Loader2 size={18} className="spin" />}登录</button>
+          </form>
         ) : (
           <button className="primary" onClick={onRetry}><RefreshCw size={18} />重新检查</button>
         )}
-        <div className="gate-note"><ShieldCheck size={15} />管理中心与工作台共用同一登录会话，不另建账号。</div>
+        <div className="gate-note"><ShieldCheck size={15} />仅限管理员。登录状态保持 12 小时，可随时退出。</div>
       </div>
     </div>
   );
+}
+
+function ModelSettings({ onToast, onAuthError }) {
+  const [data, setData] = useState(null);
+  const [form, setForm] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+  const [key, setKey] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [keyDialog, setKeyDialog] = useState(null);
+  const [password, setPassword] = useState('');
+  const [fullKey, setFullKey] = useState('');
+  const [dialogError, setDialogError] = useState('');
+  const [dialogBusy, setDialogBusy] = useState(false);
+  const dialogSession = useRef(0);
+  const closeKeyDialog = () => { dialogSession.current++; setKeyDialog(null); setPassword(''); setFullKey(''); setDialogError(''); setDialogBusy(false); };
+  useEffect(() => {
+    if (!fullKey) return;
+    const timer = setTimeout(() => { setFullKey(''); setPassword(''); }, 30000);
+    return () => clearTimeout(timer);
+  }, [fullKey]);
+  useEffect(() => () => { dialogSession.current++; }, []);
+  const reveal = async event => {
+    event.preventDefault();
+    const session = dialogSession.current;
+    setDialogBusy(true); setDialogError('');
+    try { const value = await api.revealApiKey(keyDialog.provider.id, password); if (session === dialogSession.current) { setFullKey(value.api_key); setPassword(''); } }
+    catch (problem) { if (session === dialogSession.current) { if (problem.code === 'ADMIN_PASSWORD_INVALID') setDialogError('密码不正确'); else { onAuthError(problem); setDialogError(problem.message); } } }
+    finally { if (session === dialogSession.current) setDialogBusy(false); }
+  };
+  const removeKey = async () => {
+    setDialogBusy(true); setDialogError('');
+    try { await api.deleteApiKey(keyDialog.provider.id, data.version); closeKeyDialog(); await load(); onToast('已删除'); }
+    catch (problem) { onAuthError(problem); if (problem.status === 409) { closeKeyDialog(); await load(); setError('设置已被他人修改，已重新读取。'); } else setDialogError(problem.message); }
+    finally { setDialogBusy(false); }
+  };
+  const load = useCallback(async () => {
+    setLoading(true);
+    try { const value = await api.model(); setData(value); setForm({ provider: value.active.provider, model: value.active.model }); }
+    catch (problem) { onAuthError(problem); setError(problem.message); }
+    finally { setLoading(false); }
+  }, [onAuthError]);
+  useEffect(() => { load(); }, [load]);
+  const save = async () => {
+    setBusy(true); setError('');
+    try {
+      const value = await api.activateModel({ version: data.version, provider: form.provider, model: form.model, ...(key.trim() ? { api_key: key.trim() } : {}) });
+      setData(value); setForm({ provider: value.active.provider, model: value.active.model }); setKey('');
+      onToast(`已切换到 ${value.providers.find(item => item.id === value.active.provider)?.label} · 模型 ${value.active.model}，连接正常`);
+    } catch (problem) {
+      onAuthError(problem);
+      if (problem.status === 409) { await load(); setKey(''); setError('设置已被他人修改，已重新读取。'); }
+      else setError(problem.message);
+    } finally { setBusy(false); }
+  };
+  if (loading) return <section className="panel"><p role="status">正在读取…</p></section>;
+  if (!data) return <section className="panel"><p role="alert">{error}</p><button className="button" onClick={() => { setError(''); load(); }}>重试</button></section>;
+  const provider = data.providers.find(item => item.id === form.provider);
+  const status = { ok: ['green', '可用'], unverified: ['amber', '未验证'], error: ['red', '不可用'] }[data.status] || ['amber', '未验证'];
+  return <div className="settings-grid model-settings">
+    <div>
+      <section className="panel"><Section title="当前使用" />
+        <div className="review-box"><p>服务商<b>{data.providers.find(item => item.id === data.active.provider)?.label}</b></p><p>模型<b>{data.active.model}</b></p><p>状态<span className={'badge ' + status[0]}><i />{status[1]}</span></p><p>最近检测<b>{data.checked_at ? clockLabel(data.checked_at) : '尚未检测'}</b></p></div>
+      </section>
+      <section className="panel"><Section title="① 选服务商" /><fieldset className="provider-grid" disabled={busy}><legend>选择服务商</legend>{data.providers.map(item => <label key={item.id} className={'provider-card' + (form.provider === item.id ? ' selected' : '')}><input type="radio" name="provider" value={item.id} checked={form.provider === item.id} onChange={() => { setForm({ provider: item.id, model: item.models[0].id }); setKey(''); setError(''); }} /><span><strong>{item.label}</strong><small className={item.api_key.configured ? 'provider-configured' : ''}>{item.api_key.configured ? `已配置 Key · 尾号 ${item.api_key.last4}` : '未配置'}</small>{data.active.provider === item.id && <em className="badge">使用中</em>}</span></label>)}</fieldset></section>
+      <section className="panel provider-form">
+        <Section title="② 选模型" />
+        <label className="field">模型<select name="model" value={form.model} disabled={busy} onChange={event => { setForm({ ...form, model: event.target.value }); setError(''); }}>{provider.models.map(item => <option key={item.id} value={item.id}>{item.label}</option>)}</select></label>
+        <Section title="③ 填 API Key" />
+        <label className="field">API Key<input name="api_key" autoComplete="off" spellCheck={false} type="password" value={key} disabled={busy} aria-describedby="key-help" onChange={event => { setKey(event.target.value); setError(''); }} /><small id="key-help">{provider.api_key.configured ? `已配置 · 尾号 ${provider.api_key.last4}，留空沿用` : '请填写 API Key'}</small></label>
+        {error && <div className="notice error" role="alert">{error}</div>}
+        <div className="savebar"><span>{!provider.api_key.configured && !key.trim() ? '请填写 API Key' : '保存时自动检测连接，成功后启用。'}</span><button className="primary" disabled={busy || (!provider.api_key.configured && !key.trim())} onClick={save}>{busy && <Loader2 className="spin" size={18} aria-hidden="true" />}{busy ? '正在检测连接…' : '保存并启用'}</button></div>
+      </section>
+      <section className="panel stored-keys"><Section title="已存储的密钥" />
+        {data.providers.filter(item => item.api_key.configured).length ? <div className="stored-key-list">{data.providers.filter(item => item.api_key.configured).map(item => <div className="stored-key-row" key={item.id} data-provider={item.id}>
+          <div className="stored-key-info"><strong>{item.label}</strong>{data.active.provider === item.id && <span className="badge">使用中</span>}<code>{item.api_key.masked}</code><small>更新时间：{clockLabel(item.api_key.updated_at)}</small></div>
+          <div className="stored-key-actions"><button className="button" onClick={() => { setKeyDialog({ type: 'reveal', provider: item }); setDialogError(''); }}>显示</button><button className="button" disabled={data.active.provider === item.id} aria-describedby={data.active.provider === item.id ? 'active-key-help' : undefined} onClick={() => { setKeyDialog({ type: 'delete', provider: item }); setDialogError(''); }}>删除</button></div>
+          {data.active.provider === item.id && <small id="active-key-help" className="stored-key-help">使用中的密钥不能删除，请先切换服务商</small>}
+        </div>)}</div> : <Empty title="还没有保存任何 API Key" text="保存并启用服务商后，密钥会显示在这里。" />}
+      </section>
+      {keyDialog && <Dialog title={keyDialog.type === 'reveal' ? '显示 API Key' : '删除 API Key'} subtitle={keyDialog.provider.label} onClose={closeKeyDialog} footer={keyDialog.type === 'delete' && <><button className="button" disabled={dialogBusy} onClick={closeKeyDialog}>取消</button><button className="primary" disabled={dialogBusy} onClick={removeKey}>{dialogBusy ? '正在删除…' : '确认删除'}</button></>}>
+        {keyDialog.type === 'reveal' ? fullKey ? <><p>30 秒后自动隐藏，关闭对话框后立即清除。</p><code className="revealed-key">{fullKey}</code><button className="button" onClick={async () => { try { await navigator.clipboard.writeText(fullKey); onToast('已复制'); } catch { setDialogError('复制失败，请手动选择密钥复制'); } }}>复制</button></> : <form onSubmit={reveal}><label className="field">管理员密码<input type="password" name="admin_password" autoComplete="current-password" value={password} onChange={event => setPassword(event.target.value)} disabled={dialogBusy} /></label><button className="primary" disabled={dialogBusy || !password}>{dialogBusy ? '正在验证…' : '确认显示'}</button></form> : <p>确定删除此服务商已保存的 API Key？删除后需要重新填写才能启用。</p>}
+        {dialogError && <div className="notice error" role="alert">{dialogError}</div>}
+      </Dialog>}
+    </div>
+    <aside className="panel scope-guide"><Section title="说明" /><ul><li>只有管理员能修改</li><li>每次修改都会记入「设置与记录 › 操作记录」</li><li>Key 无效时录音会转为人工确认，不会丢失</li><li>保存时会自动检测连接，失败不会切换</li></ul></aside>
+  </div>;
 }
 
 const memberLoader = (params) => api.members({ ...params, page_size: 50 });
@@ -775,17 +869,22 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [auditCategory, auditQuery]);
 
-  const login = async () => {
+  const login = async (username, password) => {
     setBusy(true);
     setMessage('');
     try {
-      await loginWithDingTalk();
+      await loginWithPassword(username, password);
       await loadSession();
     } catch (problem) {
-      setMessage(problem.message || '登录未完成，请重试。');
+      setMessage(problem.status === 401 ? '用户名或密码不正确。' : problem.status === 429 ? `尝试次数过多，请 ${Math.ceil((problem.retry_after_seconds || 900) / 60)} 分钟后再试。` : problem.message || '登录服务暂不可用，请稍后重试。');
     } finally {
       setBusy(false);
     }
+  };
+
+  const logout = async () => {
+    try { await api.logout(); setSession(null); setMessage(''); setPhase('login'); }
+    catch (problem) { tell(problem.message || '退出失败，请重试。'); }
   };
 
   const refresh = async () => {
@@ -1054,7 +1153,7 @@ export default function App() {
           <div className="admin-person">
             <span className="avatar dark">{(session?.user?.name || '管').slice(-1)}</span>
             <div>{session?.user?.name || '管理员'}<small>管理权限 · 服务端校验</small></div>
-            <ShieldCheck size={18} />
+            <button className="icon-btn logout-button" aria-label="退出登录" onClick={logout}><LogOut size={18} /></button>
           </div>
         </div>
       </aside>
@@ -1063,6 +1162,7 @@ export default function App() {
         <header className="topbar">
           <div className="crumb"><span className="mobile-brand">A1</span><span>公司管理</span><ChevronRight size={14} /><strong>{PAGES.find(([id]) => id === page)?.[1] || '管理概览'}</strong></div>
           <div className="top-actions">
+            <button className="icon-btn logout-button mobile-logout" aria-label="退出登录" onClick={logout}><LogOut size={18} /></button>
             <a className="workbench-return" href="/leader/#page=more" aria-label="返回工作台更多页"><ArrowLeft size={17} /><span>返回工作台</span></a>
             <span className="preview-chip">内部管理</span>
             <button className="icon-btn" aria-label={theme === 'light' ? '切换深色' : '切换浅色'} onClick={() => setTheme(theme === 'light' ? 'dark' : 'light')}>{theme === 'light' ? <Moon size={19} /> : <Sun size={19} />}</button>
@@ -1079,6 +1179,7 @@ export default function App() {
                 people: '人员与权限',
                 data: '任务与数据',
                 runs: '运行状态',
+                model: '模型与密钥',
                 settings: '设置与操作记录',
               })[page]}</h1>
               <p>{({
@@ -1086,6 +1187,7 @@ export default function App() {
                 people: '决定谁能使用、能做什么，以及能看到哪些数据。',
                 data: '查看任务进展，找到需要关注的人和事。',
                 runs: '区分任务处理与消息通知，及时发现异常。',
+                model: '录音整理和自然语言下派使用的大模型。修改后立即对新请求生效。',
                 settings: '统一公司使用规则，让每一次调整都有记录。',
               })[page]}</p>
             </div>
@@ -1102,6 +1204,7 @@ export default function App() {
             </div>
           </div>
 
+          {page === 'model' && <ModelSettings onToast={tell} onAuthError={authError} />}
           {page === 'overview' && (overviewLoad.loading || overviewLoad.error || !overview) && <section className="panel" aria-live="polite">
             <Section title={overviewLoad.error ? '管理数据暂未加载' : '正在读取管理数据'} />
             {overviewLoad.error ? <><p role="alert">{overviewLoad.error}</p><button className="button" onClick={() => setOverviewRetry(value => value + 1)}><RefreshCw size={17} />重试加载概览</button></> : <p><Loader2 size={18} className="spin" />正在读取所选时段的数据…</p>}
@@ -1267,6 +1370,31 @@ export default function App() {
           )}
 
           {page === 'runs' && (
+            <>
+            <section className="panel dispatch-summary" aria-label="录音下派统计" aria-live="polite" aria-busy={quality.loading}>
+              <Section title="录音下派统计" subtitle={`近 ${days} 天 · 按录音提交日期`} />
+              {quality.error ? <div role="alert"><p>统计加载失败，请重试。</p><button className="button" onClick={quality.reload}>重试统计</button></div>
+                : quality.loading || !quality.meta || quality.meta.window_days !== days ? <p>正在读取录音统计…</p>
+                : !quality.meta.metrics?.denominator && !quality.meta.metrics?.processing && !quality.meta.metrics?.cancelled ? <Empty title="暂无录音" text="所选时段内没有录音记录。" />
+                : <div className="dispatch-summary-grid">
+                  <div>
+                    <div className="chart-summary"><strong>{quality.meta.metrics.rate ?? '—'}{quality.meta.metrics.rate == null ? null : <small>%</small>}</strong><div>直接下派成功率</div></div>
+                    <dl className="dispatch-counts">
+                      <div><dt>直接</dt><dd>{quality.meta.metrics.direct}</dd></div>
+                      <div><dt>补充后</dt><dd>{quality.meta.metrics.supplemented}</dd></div>
+                      <div><dt>未完成</dt><dd>{quality.meta.metrics.denominator - quality.meta.metrics.direct - quality.meta.metrics.supplemented}</dd></div>
+                    </dl>
+                    <p className="panel-note">直接成功 ÷ 已结束首次处理的录音；处理中 {quality.meta.metrics.processing} 条、已取消 {quality.meta.metrics.cancelled} 条不计入。</p>
+                  </div>
+                  <div className="dispatch-reasons">
+                    <h3>失败原因分布 · 前 6 项</h3><p className="panel-note">未直接成功的首次原因，含补充后已下派。</p>
+                    {quality.meta.metrics.by_code?.length ? <ul>{quality.meta.metrics.by_code.slice(0, 6).map(item => <li key={item.code}>
+                      <div><span>{item.label}</span><b>{item.count} 条</b></div>
+                      <div className="capacity-track" aria-hidden="true"><i style={{ width: `${item.count / quality.meta.metrics.by_code[0].count * 100}%` }} /></div>
+                    </li>)}</ul> : <p className="muted">暂无失败原因</p>}
+                  </div>
+                </div>}
+            </section>
             <Operations
               quality={quality}
               storage={storage}
@@ -1278,6 +1406,7 @@ export default function App() {
               days={days}
               onUnauthorized={authError}
             />
+            </>
           )}
 
           {page === 'settings' && (

@@ -31,7 +31,7 @@ def test_merges_grounded_deliverable_despite_broad_attention_flag(pilot, tmp_pat
     created, = tasks(lab, item)
     assert created['title'] == '到东区检查设备电源并提交记录'
     assert created['due_at'] and not created['no_due']
-    assert len(lab['calls']) == 1
+    assert len(lab['calls']) == 2
 
 
 def test_independent_commands_are_atomic_and_upload_replay_does_not_duplicate(pilot, tmp_path):
@@ -409,7 +409,7 @@ def test_result_followup_links_to_unique_preceding_task_and_replay_is_atomic(
     assert context['antecedent_source']==first and context['followup_source']==second
     ok(upload(c,row,key=key))
     assert len(ok(c.get('/api/v1/demo-mvp/tasks'))['items'])==2
-    assert len(lab['calls'])==len(lab['asr_calls'])==1
+    assert len(lab['calls'])==1 and len(lab['asr_calls'])==1
     assert outboxes()==[]
 
 

@@ -68,9 +68,9 @@ def test_prompt_preserves_work_words_as_source_evidence():
  from app.voice_model import request_payload
  payload,wire,upper=request_payload('请测试账号2明天下班前检查设备电源。')
  system=payload['messages'][0]['content']
- assert '上班09:00、下班17:00、中午12:00、午休11:30至12:30' in system
- assert 'due_text仍逐字保留完整原话' in system
- assert upper<=16000
+ assert '上班前、下班前' in system
+ assert 'due_text照抄原文' in system
+ assert upper<=64000
 
 
 def test_multiple_tasks_keep_their_own_work_deadlines(pilot,tmp_path):

@@ -13,13 +13,15 @@ export const recordingGuidance:Record<string,{title:string;text:string;edit?:boo
   RESTORED_RECORDING_MANUAL_REVIEW_REQUIRED:{title:'录音已恢复',text:'系统不会自动重新下派。请核对原有任务和指令，需要修正时再编辑。',edit:true},
   OWNER_CANCELLED_DISPATCH:{title:'已取消下派',text:'录音仍保留，本次自动处理已停止。已存在的任务不会被撤回。'},
   ASR_NOT_CONFIGURED:{title:'转写暂不可用',text:'录音已保留，请稍后查看，或在允许编辑时手动填写完整指令。',edit:true},
-  QUEUE_TIMEOUT:{title:'排队超时',text:'本次没有完成处理。请先刷新状态并检查关联结果，不要反复提交或重新录音。'},
+  TRANSCRIPT_TOO_SHORT:{title:'录音太短',text:'没有听清完整的指令。请按住按钮完整说出“谁、做什么、什么时候”。',edit:true},
+  QUEUE_TIMEOUT:{title:'排队超时',text:'排队超过 5 分钟，本次没有处理。请先刷新状态并检查关联结果，不要反复提交或重新录音。'},
   PROCESSING_INTERRUPTED_OR_DEADLINE:{title:'处理结果待核对',text:'处理超过预期时间，暂时不能确定结果。请刷新状态、查看关联任务，避免重复下派。'},
   PROVIDER_RESULT_UNKNOWN:{title:'处理结果待核对',text:'服务未返回可核对的结果。请先刷新状态并查看关联任务，不要重复提交。'},
   LEGACY_RECORDING_NOT_QUEUED:{title:'历史录音未自动处理',text:'这条录音没有进入自动处理流程。请先检查关联结果，再决定是否编辑指令。',edit:true},
 };
 export const recordingPhases:Record<string,string>={queued:'等待处理',transcribing:'正在转写录音',extracting:'正在识别人员、事项和时间',applying:'正在校验并处理指令',complete:'处理完成'};
-export function recordingStatus(flow?:{state:string;phase?:string}) {
+export function recordingStatus(flow?:{state:string;phase?:string|null;queue_position?:number}) {
+  if(flow?.state==='processing'&&flow.phase==='queued'&&typeof flow.queue_position==='number'&&Number.isInteger(flow.queue_position)&&flow.queue_position>=0)return flow.queue_position===0?'即将开始处理':`排队中，前面还有 ${flow.queue_position} 条`;
   if(flow?.state==='processing')return recordingPhases[flow.phase??'']||'正在处理';
   return ({awaiting_audio:'等待音频上传',succeeded:'处理完成',needs_attention:'需要你核对',blocked:'暂时无法处理',failed:'本次处理失败',unknown:'处理结果待核对',cancelled:'已取消下派'} as Record<string,string>)[flow?.state??'']||'状态待核对';
 }

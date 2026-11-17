@@ -66,7 +66,7 @@ def test_asr_failure_persists_safe_code_without_replay(pilot, tmp_path, scenario
     assert 'DO-NOT-EXPOSE' not in str(item)
     with Session() as db:
         saved = unpack(db.get(Record, r['id']))['workflow']
-        assert saved['asr_claim']['attempts'] == 1 and saved['asr_finished_at'] >= saved['asr_claim']['at']
+        assert saved['asr_claim']['attempts'] == (2 if expected_state == 'unknown' else 1) and saved['asr_finished_at'] >= saved['asr_claim']['at']
         assert 'model_claim' not in saved and 'asr_result' not in saved
     asyncio.run(recover(pilot.app))
-    assert len(calls) == (0 if scenario == 'file' else 1) and not lab['calls']
+    assert len(calls) == (0 if scenario == 'file' else 2 if expected_state == 'unknown' else 1) and not lab['calls']

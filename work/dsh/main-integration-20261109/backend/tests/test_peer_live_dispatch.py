@@ -62,7 +62,7 @@ def test_peer_live_dispatch_bound_to_grant_and_exact_recipient(pilot,tmp_path,ca
     if case=='unknown':
         assert detail['workflow']['state']=='unknown'
         ok(upload(peer,clip,key='synthetic-fixed-upload-key'))
-        assert len(lab['calls'])==len(lab['asr_calls'])==1 and not tasks
+        assert len(lab['calls'])==2 and len(lab['asr_calls'])==1 and not tasks
     elif case=='legacy':
         assert detail['workflow']['code']=='DELEGATE_MANUAL_CONFIRMATION_REQUIRED'
         request={'recording_id':clip['id'],'audio_sha256':detail['sha256'],'text':text,

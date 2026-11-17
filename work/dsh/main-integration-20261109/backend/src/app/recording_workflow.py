@@ -1,5 +1,5 @@
 """Owner-scoped internal automation and atomic updates. No provider by default."""
-import asyncio,copy,re,time,threading
+import asyncio,copy,re,time,threading,unicodedata
 from datetime import datetime,timezone
 from fastapi import Depends
 from pydantic import Field
@@ -28,7 +28,7 @@ def capability(adapter=None,analyzer=None):
     return {'instruction_update_enabled':True,'scope':'workbench_only','notifications_enabled':False,
             'asr_configured':adapter is not None,'model_configured':analyzer is not None,'automatic_recording_dispatch_enabled':adapter is not None and analyzer is not None and (not live or budget_status['live_model_requests_enabled']),
             'provider_evidence':('local_asr_with_live_text_model' if live else 'local_asr_with_approved_model_replay' if getattr(adapter,'evidence_kind',None)=='local_asr' and getattr(analyzer,'evidence_kind',None)=='approved_result_replay' else ('synthetic_fixture' if adapter is not None else 'not_configured')),
-            'live_model_requests_enabled':bool(live and budget_status['live_model_requests_enabled']),'model_budget':budget_status,'queue_seconds':30,'processing_seconds':120,'asr_timeout_seconds':60,'model_timeout_seconds':45,
+            'live_model_requests_enabled':bool(live and budget_status['live_model_requests_enabled']),'model_budget':budget_status,'queue_seconds':300,'processing_seconds':180,'asr_timeout_seconds':60,'model_timeout_seconds':45,
             'automatic_dispatch_blocked_code':budget_status.get('code') if live else None,
             'polling_budget':{'interval_ms':1500,'max_reads':120,'max_seconds':180}}
 
@@ -180,15 +180,35 @@ def model_deadline(due_text,entered_at,*,source=None,allow_correction=False):
     if m.aware(due)<=m.aware(entered_at):m.fail('DEADLINE_IN_PAST')
     return due
 
+def model_attention(plan):
+    allowed={'assignee','task','due_vague','target_task','conflict','incomplete','unspecified'}
+    actions=[];reasons=[]
+    for candidate in plan['actions']:
+        missing=candidate.get('missing_fields',[])
+        codes=list(dict.fromkeys(code for code in missing if code in allowed))
+        if missing and not codes:codes=['unspecified']
+        actions.append({**{key:candidate.get(key) for key in ('task_text','assignee_mention','due_text')},'reasons':codes})
+        reasons.extend(code for code in codes if code not in reasons)
+    if not reasons:
+        reasons=['unspecified']
+        for action in actions:action['reasons']=['unspecified']
+    return {'reasons':reasons,'actions':actions}
+
 def compile_model(db,user,content,model_plan,*,entered_at,allow_unresolved=False):
     from app.voice_model import validate,ModelError
     from app.person_resolution import enrich
     try:plan=validate(m.json.dumps(model_plan,ensure_ascii=False),content)
     except ModelError:m.fail('MODEL_CANDIDATE_INVALID')
-    if plan.needs_attention:m.fail('MODEL_ATTENTION_REQUIRED')
+    if plan.needs_attention:
+        error=m.HTTPException(422,'MODEL_ATTENTION_REQUIRED')
+        error.attention=model_attention(plan.model_dump())
+        raise error
     entries=[]
     for candidate in plan.actions:
-        if candidate.speech_act not in ('direct','correction') or candidate.missing_fields:m.fail('MODEL_ATTENTION_REQUIRED')
+        if candidate.speech_act not in ('direct','correction') or candidate.missing_fields:
+            error=m.HTTPException(422,'MODEL_ATTENTION_REQUIRED')
+            error.attention=model_attention(plan.model_dump())
+            raise error
         evidence='\n'.join(candidate.evidence)
         for phrase in (candidate.assignee_mention,candidate.department_mention,candidate.due_text,candidate.target_task_hint):
             if phrase and phrase not in evidence:m.fail('MODEL_CANDIDATE_INVALID')
@@ -356,9 +376,9 @@ def queue_after_audio(db,user,row,adapter,analyzer,*,commit=True):
             if not (delegated or member):
                 value['workflow']={'state':'blocked','phase':None,'code':str(error),'evidence_kind':'live_model_not_requested','deadline_at':None}
                 m._cas(db,row,row.version,value);(db.commit() if commit else None);return False
-    queued=time.time();deadline=queued+150
+    queued=time.time();deadline=queued+300+180
     value['workflow']={'state':'processing','phase':'queued','code':None,'evidence_kind':'synthetic_fixture' if getattr(adapter,'evidence_kind','synthetic_fixture')=='synthetic_fixture' else 'local_asr',
-                       'deadline_epoch':deadline,'queue_deadline_epoch':queued+30,'queued_at':datetime.fromtimestamp(queued,timezone.utc).isoformat(),'deadline_at':datetime.fromtimestamp(deadline,timezone.utc).isoformat(),'audio_sha256':value['sha256'],**live_fields}
+                       'deadline_epoch':deadline,'queue_deadline_epoch':queued+300,'queued_at':datetime.fromtimestamp(queued,timezone.utc).isoformat(),'deadline_at':datetime.fromtimestamp(deadline,timezone.utc).isoformat(),'audio_sha256':value['sha256'],**live_fields}
     if m.settings.mode=='personal_pilot':
         from app.personal_auth import policy
         _,control=policy();value['workflow']['authorization_generation']=control['generation'];value['workflow']['authorization_configuration_sha256']=control['configuration_sha256']
@@ -457,20 +477,30 @@ async def _run_queued(identifier,user,adapter,analyzer):
                     if time.time()>=flow['queue_deadline_epoch']:m.fail('QUEUE_TIMEOUT',409)
                     await asyncio.sleep(1)
                 if time.time()>=flow['queue_deadline_epoch']:m.fail('QUEUE_TIMEOUT',409)
-                process_deadline=time.time()+120
+                process_deadline=time.time()+180
                 expected=checkpoint(db,row,value,expected,process_started_at=now(),deadline_epoch=process_deadline,deadline_at=datetime.fromtimestamp(process_deadline,timezone.utc).isoformat())
             if time.time()>=flow['deadline_epoch']:
                 if flow.get('asr_claim') and not flow.get('asr_result') or flow.get('model_claim') and not flow.get('model_result'):raise TimeoutError()
                 m.fail('PROCESSING_DEADLINE_EXCEEDED',409)
             if not flow.get('asr_result'):
                 if flow.get('asr_claim'):raise TimeoutError()
-                expected=checkpoint(db,row,value,expected,phase='transcribing',asr_claim={'at':now(),'attempts':1})
                 asr_started=time.monotonic()
-                result=await asyncio.wait_for(adapter({'recording_id':row.id,'audio_sha256':value['sha256'],'audio_path':str(audio_path(row,value)),'mime_type':value['mime_type'],'byte_size':value['byte_size']}),timeout=min(60,max(.01,flow['deadline_epoch']-time.time())))
-                if type(result) is not dict or result.get('evidence_kind') not in ('synthetic_fixture','local_asr') or result.get('audio_sha256')!=value['sha256'] or result.get('completeness')!='full' or type(result.get('text')) is not str or not 0<len(result['text'].strip())<=10000:raise AsrError('ASR_RESPONSE_INVALID','response_validation')
+                for attempt in (1,2):
+                    expected=checkpoint(db,row,value,expected,phase='transcribing',asr_claim={'at':now(),'attempts':attempt})
+                    try:
+                        result=await asyncio.wait_for(adapter({'recording_id':row.id,'audio_sha256':value['sha256'],'audio_path':str(audio_path(row,value)),'mime_type':value['mime_type'],'byte_size':value['byte_size']}),timeout=min(60,max(.01,flow['deadline_epoch']-time.time())))
+                        if type(result) is not dict or result.get('evidence_kind') not in ('synthetic_fixture','local_asr') or result.get('audio_sha256')!=value['sha256'] or result.get('completeness')!='full' or type(result.get('text')) is not str or not 0<len(result['text'].strip())<=10000:raise AsrError('ASR_RESPONSE_INVALID','response_validation')
+                        break
+                    except Exception as error:
+                        code,category=failure_details(error)
+                        if isinstance(error,m.HTTPException) or category in ('local_validation','service_rejection') or flow.get('retry') or time.time()>=flow['deadline_epoch']:raise
+                        db.expire_all();row=m._get(db,identifier,'leader_recording',user,creator_only=True)
+                        expected=checkpoint(db,row,value,expected,retry={'count':1,'reason':code})
                 db.expire_all();row=m._get(db,identifier,'leader_recording',user,creator_only=True)
                 expected=checkpoint(db,row,value,expected,asr_result=result,phase='extracting',asr_finished_at=now(),asr_elapsed_ms=round((time.monotonic()-asr_started)*1000))
             else:result=flow['asr_result']
+            if len(''.join(char for char in result['text'] if not char.isspace() and not unicodedata.category(char).startswith('P')))<4:
+                m.fail('TRANSCRIPT_TOO_SHORT')
             if user.get('access_scope') and analyzer is None:
                 checkpoint(db,row,value,expected,state='needs_attention',phase=None,code='MEMBER_MANUAL_CONFIRMATION_REQUIRED' if user.get('role')=='member' else 'DELEGATE_MANUAL_CONFIRMATION_REQUIRED')
                 try:
@@ -482,9 +512,20 @@ async def _run_queued(identifier,user,adapter,analyzer):
             if analyzer is None:m.fail('MODEL_NOT_CONFIGURED',409)
             if not flow.get('model_result'):
                 if flow.get('model_claim'):raise TimeoutError()
-                expected=checkpoint(db,row,value,expected,phase='extracting',model_claim={'at':now(),'attempts':1})
-                model=await asyncio.wait_for(analyzer({'text':result['text'],'input_sha256':m.hashlib.sha256(result['text'].encode()).hexdigest(),'recording_id':row.id,'audio_sha256':value['sha256']}),timeout=min(45,max(.01,flow['deadline_epoch']-time.time())))
-                if type(model) is not dict or model.get('evidence_kind') not in ('synthetic_fixture','real_model_synthetic_text','approved_result_replay','live_model_transcript') or type(model.get('plan')) is not dict:raise ValueError()
+                for attempt in (1,2):
+                    expected=checkpoint(db,row,value,expected,phase='extracting',model_claim={'at':now(),'attempts':attempt})
+                    try:
+                        model=await asyncio.wait_for(analyzer({'text':result['text'],'input_sha256':m.hashlib.sha256(result['text'].encode()).hexdigest(),'recording_id':row.id,'audio_sha256':value['sha256']}),timeout=min(45,max(.01,flow['deadline_epoch']-time.time())))
+                        if type(model) is not dict or model.get('evidence_kind') not in ('synthetic_fixture','real_model_synthetic_text','approved_result_replay','live_model_transcript') or type(model.get('plan')) is not dict:raise ValueError()
+                        from app.voice_model import validate
+                        plan=validate(m.json.dumps(model['plan'],ensure_ascii=False),result['text'])
+                        code='MODEL_ATTENTION_REQUIRED' if plan.needs_attention and all(not action.missing_fields for action in plan.actions) else None
+                        if code is None or flow.get('retry'):break
+                    except (TimeoutError,ModelError) as error:
+                        code='MODEL_PROVIDER_RESULT_UNKNOWN' if isinstance(error,TimeoutError) else str(error)
+                        if code!='MODEL_PROVIDER_RESULT_UNKNOWN' or flow.get('retry') or time.time()>=flow['deadline_epoch']:raise
+                    db.expire_all();row=m._get(db,identifier,'leader_recording',user,creator_only=True)
+                    expected=checkpoint(db,row,value,expected,retry={'count':1,'reason':code})
                 db.expire_all();row=m._get(db,identifier,'leader_recording',user,creator_only=True)
                 expected=checkpoint(db,row,value,expected,model_result=model,phase='applying',asr_evidence_kind=result['evidence_kind'],model_evidence_kind=model['evidence_kind'],model_execution=model.get('model_execution','synthetic_fixture' if model['evidence_kind']=='synthetic_fixture' else 'recorded_real_model_result'))
             else:model=flow['model_result']
@@ -531,6 +572,8 @@ async def _run_queued(identifier,user,adapter,analyzer):
                     state='blocked' if category in ('local_validation','service_rejection') else 'unknown'
                     saved_flow.update(asr_failure_category=category,asr_finished_at=now(),
                                       asr_elapsed_ms=round((time.monotonic()-asr_started)*1000))
+                if code=='MODEL_ATTENTION_REQUIRED':
+                    saved_flow['attention']=getattr(error,'attention',None) or model_attention(saved_flow['model_result']['plan'])
                 saved_flow.update(state=state,code=code)
                 try:
                     from app.admin_center import observe_outcome

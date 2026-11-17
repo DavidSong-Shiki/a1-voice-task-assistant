@@ -66,8 +66,8 @@ def test_one_synthetic_end_to_end_unique_same_title_ambiguous_and_approximate(pi
  r2=speak(lab,'请王志明完成合成检查，不设截止时间。');assert r2['workflow']['code']=='PERSON_SELECTION_REQUIRED'
  assert len(ok(c.get('/api/v1/demo-mvp/tasks'))['items'])==1
  g,result=choose(lab,r2,other=first);assert len(g['candidates'])==2 and result['resources'][0]['assignee']['id']!=first
- r3=speak(lab,'请仓储部李晓凤完成合成检查，不设截止时间。');assert r3['workflow']['code']=='PERSON_SELECTION_REQUIRED',r3['workflow']
- g,result=choose(lab,r3);assert len(g['candidates'])==1 and result['resources'][0]['assignee']['name']=='李晓峰'
+ r3=speak(lab,'请仓储部李晓凤完成合成检查，不设截止时间。');assert r3['workflow']['state']=='succeeded' and r3['workflow']['code'] is None,r3['workflow']
+ assert r3['instruction']['resources'][0]['assignee']['name']=='李晓峰'
  assert len(lab['calls'])==3 and len(lab['asr_calls'])==3 and len(ok(c.get('/api/v1/demo-mvp/tasks'))['items'])==3
  assert ok(c.get('/api/v1/demo-mvp/notifications'))['items']==[]
  status=summary(lab['budget_file'],lab['cfg']);assert status['held_or_settled_micro_cny']==5400 and status['attempt_count']==3
@@ -90,9 +90,9 @@ def test_unknown_or_over_bound_retains_reserve_freezes_no_retry(pilot,tmp_path,f
  from app.recording_workflow import recover
  lab=setup_live(pilot,tmp_path,failure=failure,usage=usage);r=speak(lab,'请李晓峰完成合成检查，不设截止时间。')
  assert r['workflow']['state']=='unknown' and r['workflow']['code']==code,r['workflow']
- s=budget.summary(lab['budget_file'],lab['cfg']);assert s['held_or_settled_micro_cny']==budget.RESERVE and s['stop_code'] is None and s['next_request_allowed']
+ s=budget.summary(lab['budget_file'],lab['cfg']);assert s['held_or_settled_micro_cny']==budget.RESERVE*(2 if failure=='timeout' else 1) and s['stop_code'] is None and s['next_request_allowed']
  asyncio.run(recover(pilot.app));r2=speak(lab,'请李晓峰完成合成检查，不设截止时间。');assert r2['workflow']['state']=='unknown' and r2['workflow']['code']==code
- assert len(lab['calls'])==2 and len(lab['asr_calls'])==2 and lab['c'].get(r['audio_url']).status_code==200
+ assert len(lab['calls'])==(4 if failure=='timeout' else 2) and len(lab['asr_calls'])==2 and lab['c'].get(r['audio_url']).status_code==200
  assert ok(lab['c'].get('/api/v1/demo-mvp/tasks'))['items']==[]
 
 def test_price_lock_expiry_and_old_recording_are_not_queued(pilot,tmp_path):

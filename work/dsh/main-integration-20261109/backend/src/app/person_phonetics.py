@@ -3,7 +3,7 @@ import re
 from functools import lru_cache
 from pypinyin import pinyin, Style
 
-RULE_VERSION = 'pypinyin-0.54.0-tone3-compatible-unique-id-auto-v4-nasal'
+RULE_VERSION = 'pypinyin-0.54.0-tone3-compatible-unique-id-auto-v5-fuzzy'
 
 @lru_cache(maxsize=4096)
 def readings(name):
@@ -27,9 +27,11 @@ def near_syllable(a, b):
         return re.sub(r'(ang|eng|ing)$', lambda m: m.group(1)[:-1], value)
     if a != b and normalized(a) == normalized(b):
         return True
-    # n/l stays available only for manual suggestions.
+    # n/l and r/l stay available only for manual suggestions.
     return ((a.startswith('n') and b.startswith('l')) or
-            (a.startswith('l') and b.startswith('n'))) and a[1:] == b[1:]
+            (a.startswith('l') and b.startswith('n')) or
+            (a.startswith('r') and b.startswith('l')) or
+            (a.startswith('l') and b.startswith('r'))) and a[1:] == b[1:]
 
 def suggestion_basis(mention, name):
     a, b = readings(mention), readings(name)
@@ -71,11 +73,40 @@ def near_basis(mention, name):
         return None
     for left, right in differences:
         if not any(x[-1] == y[-1] and
-                   not ((x.startswith('n') and y.startswith('l')) or
-                        (x.startswith('l') and y.startswith('n'))) and
+                   not ((x.startswith(('n', 'r')) and y.startswith('l')) or
+                        (x.startswith('l') and y.startswith(('n', 'r')))) and
                    near_syllable(x[:-1], y[:-1]) for x in left for y in right):
             return None
     return 'near_nasal_retroflex_toned'
+
+
+def fuzzy_basis(mention, name):
+    a, b = toned_readings(mention), toned_readings(name)
+    if not a or not b or len(a) != len(b):
+        return None
+    if len(a) >= 3 and not a[0].intersection(b[0]):
+        return None
+    differences = [(x, y) for x, y in zip(a, b) if not x.intersection(y)]
+    if len(differences) != 1:
+        return None
+    left, right = differences[0]
+    if any(x[:-1] == y[:-1] and x[-1] != y[-1] for x in left for y in right):
+        return 'fuzzy_tone_unique'
+    for x in left:
+        for y in right:
+            if x[-1] != y[-1]:
+                continue
+            f, h = (x[:-1], y[:-1]) if x.startswith('f') else (y[:-1], x[:-1])
+            if not f.startswith('f') or not h.startswith('h'):
+                continue
+            final = h[1:]
+            # Written hui/hun abbreviate huei/huen; hu itself retains u.
+            if final == 'ui':final = 'ei'
+            elif final == 'un':final = 'en'
+            elif final.startswith('u') and len(final) > 1:final = final[1:]
+            if f[1:] == final:
+                return 'fuzzy_fh'
+    return None
 
 
 def unique_people(people):

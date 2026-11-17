@@ -1,6 +1,7 @@
 import {SwipeDraft} from './SwipeDraft';
 import './draft-workflow.css';
-import {EmployeePage} from './EmployeePage';
+import {PeopleDirectory,type PeopleProps} from './formal-people';
+import {RecordingAttention,type Attention} from './recording-attention';
 import {RecordingTimeline} from './RecordingTimeline';
 import {recordingGuidance,recordingStatus} from './recording-feedback';
 import {ReceivedActions} from './unified-received';
@@ -255,59 +256,10 @@ export function Notifications({api,session,tick,open,query}:WithOpen & {session:
   </>;
 }
 
-type Department = {id:string;name:string;parent_id:string|null;path?:string[]};
 type Employee = Person & {assignable?:boolean;account_activated?:boolean;departments?:{id:string;name:string;path:{id:string;name:string}[]|string}[]};
 type Cursor = {page:number;rosterRevision:string;authorizationRevision:number};
-function departmentPaths(person:Employee) {
-  return person.departments?.map(dept=>Array.isArray(dept.path)?dept.path.map(part=>part.name).join(' / '):dept.path||dept.name)??(person.department?[person.department]:[]);
-}
-export function Directory({api,session,tick,refresh,onCompose,open,restricted,employeeId,onClose,canText,snapshot,employeeStatus,onEmployeeStatus}:RefreshProps & {api:FormalApi;session:Session;onCompose:()=>void;open:(target:Target)=>void;restricted:boolean;employeeId?:string;onClose:()=>void;canText:boolean;snapshot:{value?:{tasks:Task[]};error?:string};employeeStatus:string;onEmployeeStatus:(status:string)=>void}) {
-  const [department,setDepartment]=useState('');
-  const [descendants,setDescendants]=useState(true);
-  const [query,setQuery]=useState('');
-  const [cursor,setCursor]=useState<Cursor|null>(null);
-  const flat=session.user.access_scope==='delegated_owner_recipient'||restricted;
-  const service=useMemo(()=>createDirectoryService(api.api,{flat}),[api,flat]);
-  const treeRequest=useRef<{tick:number;promise:Promise<{items:Department[]}>}>();
-  function loadTree(){
-    if(treeRequest.current?.tick!==tick)treeRequest.current={tick,promise:service.departments()};
-    return treeRequest.current.promise;
-  }
-  const tree=useLoad('tree'+tick,loadTree);
-  const list=useLoad(JSON.stringify([tick,department,descendants,query,cursor]),async signal=>{
-    await loadTree();
-    return service.list({departmentId:department,includeDescendants:descendants,query,cursor,signal}) as Promise<{items:Employee[];total:number;nextCursor:Cursor|null}>;
-  });
-  const detail=useLoad((employeeId??'')+':'+tick,async signal=>{
-    if(!employeeId)return null;
-    await loadTree();
-    if(flat)await service.list({query,includeDescendants:true,signal});
-    const result=await service.detail(employeeId) as {employee:Employee;tasks:Task[]};
-    if(result.employee?.id!==employeeId)throw Error('员工资料与当前成员不一致');
-    return result;
-  });
-  const selected=tree.value?.items.find(item=>item.id===department);
-  const select=(value:string)=>{setDepartment(value);setCursor(null);};
-  const retry=()=>{setCursor(null);refresh();};
-  if(employeeId){
-    const tasks=snapshot.value?.tasks.filter(t=>t.assignee?.id===employeeId);
-    const person=detail.value?.employee;
-    return <EmployeePage name={person?.name||tasks?.[0]?.assignee?.name||'员工'} department={person?departmentPaths(person).join(' · '):undefined} tasks={tasks} status={employeeStatus} onStatus={onEmployeeStatus} back={onClose} open={open} loading={!snapshot.value&&!snapshot.error} error={snapshot.error} retry={refresh}/>;
-  }
-  return <>
-    <div className="directory-search"><Search aria-hidden="true" size={17}/><input name="employee-search" autoComplete="off" aria-label="搜索员工姓名" placeholder="搜索员工姓名" value={query} maxLength={100} onChange={e=>{setQuery(e.target.value);setCursor(null);}}/>{query&&<button className="icon-button" aria-label="清除成员搜索" onClick={()=>{setQuery('');setCursor(null);}}><X size={16}/></button>}<button className="icon-button" aria-label="刷新组织目录" onClick={retry}><RefreshCw size={16}/></button></div>
-
-    {!flat&&<div className="directory-tools"><Checkbox checked={descendants} onChange={value=>{setDescendants(value);setCursor(null);}}>包含子部门</Checkbox><span>按人员身份去重</span></div>}
-    <Read state={tree} retry={retry}>{data=><>
-      {!flat&&<section className="panel formal-panel"><div className="formal-controls"><button onClick={()=>select(selected?.parent_id??'')}>{department?'返回上级':'组织目录'}</button><strong>{selected?.name}</strong></div>
-        <div className="department-list">{data.items.filter(d=>department?d.parent_id===department:d.parent_id===null).map(item=><button key={item.id} onClick={()=>select(item.id)}><Folder size={20}/><span>{item.name}</span><ChevronRight size={17}/></button>)}</div></section>}
-      <Read state={list} retry={retry}>{people=><><p>当前范围 {people.total} 人</p>
-        {people.items.length===0?<Empty>当前范围没有成员</Empty>:<div className="people-list">{people.items.map(person=><div key={person.id} className="person-row"><button onClick={()=>open({kind:'employee',id:person.id})}><span className="avatar">{person.name?.slice(-2)}</span><div><strong>{person.name}</strong><small>{departmentPaths(person).join(' · ')}</small></div></button>
-        <span>{person.assignable===true?'允许下派':'仅目录可见'}</span></div>)}</div>}
-        <div className="formal-controls">{cursor&&<button onClick={()=>setCursor(null)}>返回首页</button>}{people.nextCursor&&<button onClick={()=>setCursor(people.nextCursor)}>下一页</button>}</div></>}</Read>
-    </>}</Read>
-
-  </>;
+export function Directory(props:PeopleProps) {
+  return <PeopleDirectory {...props}/>;
 }
 
 type Outcome = {action_id:string;category:string;resource_kind:string;resource_id:string;task_id?:string;message?:string;result?:{result?:Record<string,unknown>;[key:string]:unknown}};
@@ -315,7 +267,7 @@ type LinkedResource = {resource_id:string;version:number;title:string;category:s
 type Recording = {
   id:string;version:number;title:string;filename:string;created_at:string;mime_type:string;sha256?:string;
   audio_url?:string;deleted?:boolean;input_id?:string;asr_job_id?:string;
-  workflow?:{state:string;phase?:string;code?:string;person_selection?:{id:string;state:string}};
+  workflow?:{state:string;phase?:string;code?:string;attention?:Attention;queue_position?:number;retry?:{count:number;reason:string};person_selection?:{id:string;state:string}};
   transcript?:{text:string;completeness?:string;provider?:string|{name?:string;model_id?:string;revision?:string;device?:string};evidence_kind?:string};
   instruction?:{text:string;input_id:string;version:number;state:string;origin:string;resources:LinkedResource[];query_receipts:Outcome[];history:{revision:number;text:string;changed_at:string}[]};
   dispatch?:{state:string;scope:string;notifications_sent:boolean};
@@ -466,6 +418,7 @@ function RecordingBody({row,stale,readError,api,config,refresh,open,binding,canM
   const selected=row.workflow?.person_selection;
   const code=row.workflow?.code;
   const guidance=code?recordingGuidance[code]:undefined;
+  const attention=row.workflow?.state==='needs_attention'&&code==='MODEL_ATTENTION_REQUIRED'?row.workflow.attention:undefined;
   const instructionField=useRef<HTMLTextAreaElement>(null);
   function focusInstruction(){instructionField.current?.focus();instructionField.current?.scrollIntoView({block:'center',behavior:'auto'});}
   const sourceProvider=row.transcript?.provider;
@@ -495,7 +448,9 @@ function RecordingBody({row,stale,readError,api,config,refresh,open,binding,canM
     });
   }
   return <>
-    <section className="panel formal-panel record-detail-head"><span className="record-status review">{recordingStatus(row.workflow)}</span><h2>{row.title||row.filename}</h2>
+    <section className="panel formal-panel record-detail-head"><span className="record-status review">{recordingStatus(row.workflow)}</span>
+      {row.workflow?.retry&&<small className="record-retry">已自动重试 {row.workflow.retry.count} 次</small>}
+      <h2>{row.title||row.filename}</h2>
       <p>{fmt(row.created_at)}</p>
       {!row.deleted&&<RecordingTimeline flow={row.workflow} audioSaved={!!row.sha256} transcribed={!!row.transcript} readError={readError}/>}
       {row.deleted&&<p>已删除</p>}{audio&&!row.deleted&&<audio controls preload="none" src={audio}/>}
@@ -513,7 +468,8 @@ function RecordingBody({row,stale,readError,api,config,refresh,open,binding,canM
         {evidence&&<p>来源标识 <code>{evidence}</code></p>}
       </details>}
       {row.instruction?.input_id&&<button onClick={()=>open({kind:'input',id:row.instruction!.input_id})}>查看任务拆分和结果</button>}
-      {(guidance||['needs_attention','blocked','failed','unknown'].includes(row.workflow?.state??''))&&<div className="ambiguity recording-guidance" role="status" aria-live="polite"><strong>{guidance?.title||'请核对处理结果'}</strong><p>{guidance?.text||'当前处理未能确认完成。请刷新状态、查看关联结果；若仍未恢复，请保留录音并反馈。'}</p><div className="formal-controls">{selected?.state==='pending'&&<button type="button" onClick={()=>open({kind:'person',id:selected.id})}>核对指令中的人员</button>}{guidance?.edit&&!disabled&&!pending.attempt&&!draftStale&&<button type="button" onClick={focusInstruction}>修改指令正文</button>}<button type="button" disabled={mutation.busy||stale} onClick={refresh}>刷新处理状态</button></div></div>}
+      {attention&&<RecordingAttention attention={attention} disabled={disabled||!!pending.attempt||!!pending.error||!!draft.error||draftStale} onDeadline={suffix=>{draft.write({version:row.version,text:(edited??currentText)+suffix});focusInstruction();}}/>}
+      {!attention&&(guidance||['needs_attention','blocked','failed','unknown'].includes(row.workflow?.state??''))&&<div className="ambiguity recording-guidance" role="status" aria-live="polite"><strong>{guidance?.title||'请核对处理结果'}</strong><p>{guidance?.text||'当前处理未能确认完成。请刷新状态、查看关联结果；若仍未恢复，请保留录音并反馈。'}</p><div className="formal-controls">{selected?.state==='pending'&&<button type="button" onClick={()=>open({kind:'person',id:selected.id})}>核对指令中的人员</button>}{guidance?.edit&&!disabled&&!pending.attempt&&!draftStale&&<button type="button" onClick={focusInstruction}>修改指令正文</button>}<button type="button" disabled={mutation.busy||stale} onClick={refresh}>刷新处理状态</button></div></div>}
       <details className="record-deadline-rules"><summary>常用时间默认规则</summary><p>上午／早上／早晨 12:00；下午／下班／收工 17:00；晚上／今晚 20:00；今天内／当天完成 23:59。</p><p>上班 09:00；中午 12:00；午饭前 11:30；午饭后完成 13:00；午休前 11:30，午休期间完成／结束前 12:30。</p><p>明确钟点优先。未说日期按录音当天；时间已过不会自动顺延。任务下方会显示实际截止时间。</p></details>
       <form className="formal-form" onSubmit={save}><label>指令正文<textarea ref={instructionField} aria-describedby="record-instruction-help" maxLength={10000} required value={String(pending.attempt?.body.text??edited??currentText)} readOnly={disabled||!!pending.attempt||draftStale} onChange={event=>draft.write({version:row.version,text:event.target.value})}/></label>
         <small id="record-instruction-help">{pending.attempt?'上次提交结果尚未确认，只核对原提交，请勿重复下派。':disabled?'当前暂不可编辑，请先核对处理状态。':'修改正文后可保存并处理；原录音会保留，无需重新录音。'}</small>

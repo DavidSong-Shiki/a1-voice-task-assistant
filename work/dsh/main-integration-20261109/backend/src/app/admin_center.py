@@ -1304,7 +1304,28 @@ def _quality_metrics(rows):
     supplemented = [row for row in terminal if row['outcome'] == 'supplemented']
     processing = [row for row in rows if row['outcome'] == 'processing']
     cancelled = [row for row in rows if row['outcome'] == 'cancelled']
+    labels = {
+        'MODEL_ATTENTION_REQUIRED': '指令需核对',
+        'DEADLINE_UNRESOLVED': '时间无法确定',
+        'PERSON_RESOLUTION_REQUIRED': '接收人需确认',
+        'PERSON_SELECTION_REQUIRED': '接收人需确认',
+        'TRANSCRIPT_TOO_SHORT': '录音太短',
+        'QUEUE_TIMEOUT': '排队超时',
+        'PROVIDER_RESULT_UNKNOWN': '服务无结果',
+        'MODEL_PROVIDER_RESULT_UNKNOWN': '服务无结果',
+    }
+    counts = {}
+    for row in terminal:
+        if row['outcome'] != 'direct':
+            code = row.get('code') or 'UNKNOWN'
+            counts[code] = counts.get(code, 0) + 1
+    by_code = [
+        {'code': code, 'label': labels.get(code, '转写失败' if code.startswith('ASR_') else code),
+         'count': count}
+        for code, count in sorted(counts.items(), key=lambda item: (-item[1], item[0]))
+    ]
     return {
+        'by_code': by_code,
         'denominator': len(terminal), 'direct': len(direct),
         'supplemented': len(supplemented),
         'not_direct': len(terminal) - len(direct),

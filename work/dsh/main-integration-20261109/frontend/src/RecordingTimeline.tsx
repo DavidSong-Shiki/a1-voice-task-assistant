@@ -1,6 +1,6 @@
 import {recordingGuidance,recordingStatus} from './recording-feedback';
 
-type Flow={state:string;phase?:string|null;code?:string};
+type Flow={state:string;phase?:string|null;code?:string;queue_position?:number};
 export function recordingSteps(flow:Flow|undefined,audioSaved:boolean,transcribed:boolean) {
   const success=flow?.state==='succeeded';
   const phases:Record<string,number>={queued:1,transcribing:1,extracting:2,applying:3};
@@ -9,7 +9,7 @@ export function recordingSteps(flow:Flow|undefined,audioSaved:boolean,transcribe
   const busy=flow?.state==='processing'&&verifiedPhase!==undefined;
   const stopped=['needs_attention','blocked','failed','unknown','cancelled'].includes(flow?.state??'');
   const doneText=['原始音频已保存',transcribed?'语音已转成文字':'已使用核对后的正文','指令信息已核对','指令已处理，请查看实际结果'];
-  const activeText=['等待原始音频上传',flow?.phase==='queued'?'录音已保存，正在等待转写':'将你说的话转换成文字','识别人员、事项和截止时间','核对权限与时间，处理工作安排'];
+  const activeText=['等待原始音频上传',flow?.phase==='queued'?recordingStatus(flow):'将你说的话转换成文字','识别人员、事项和截止时间','核对权限与时间，处理工作安排'];
   const guidance=recordingGuidance[flow?.code??''];
   return {current,success,busy,stopped,guidance,steps:['上传','转写','理解指令','校验下派'].map((title,i)=>{
     const done=success||(i<current&&(i!==0||audioSaved)&&(i!==1||transcribed));

@@ -7,7 +7,7 @@ voice, but never upload audio or run ASR/local rules. The exact structured
 assignment form bypasses the LLM entirely: server-generated action ids, existing
 person authorization (member/check_assignee) and Card confirm validation.
 """
-import asyncio, copy, hashlib, json, time
+import asyncio, copy, hashlib, json, re, time
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 from typing import Literal
@@ -125,13 +125,14 @@ def classify_state(code):
 def compile_text_entries(db, user, content, plan, entered_at):
     """Compile one LLM action into confirmed-card-ready entries reusing voice."""
     from app.recording_workflow import compile_model, parse
-    from app.directory_recipients import resolve_entries, spoken_deadline_hint
+    from app.directory_recipients import resolve_entries, spoken_deadline_hint, relax_soft_due, SOFT_TIMING
     from app.person_selections import apply_resolution
     from app.demo_rules import EXPLICIT_NO_DUE
     try:
         validate(m.json.dumps(plan, ensure_ascii=False), content)
     except ModelError:
         m.fail('MODEL_CANDIDATE_INVALID')
+    plan = relax_soft_due(plan)
     if plan.get('needs_attention'):
         m.fail('MODEL_ATTENTION_REQUIRED')
     actions = plan.get('actions') or []
@@ -142,13 +143,19 @@ def compile_text_entries(db, user, content, plan, entered_at):
         m.fail('MODEL_ATTENTION_REQUIRED')
     if action.get('category') not in ('execution', 'report', 'confirmation', 'query'):
         m.fail('ACTION_KIND_UNSUPPORTED')
+    soft = None
+    if re.fullmatch(SOFT_TIMING, action.get('due_text') or ''):
+        soft = action['due_text']
+        action = {**action, 'due_text': None}
+        plan = {**plan, 'actions': [action]}
     entries = compile_model(db, user, content, plan, entered_at=entered_at, allow_unresolved=True)
     entry = entries[0]
     if entry['category'] == 'query':
         return parse(db, user, content, prepared_actions=[entry], entered_at=entered_at)
     # Match voice's "no deadline mentioned" allowance before the full-source bind.
     if entry['category'] == 'execution' and not entry.get('due_text') and not EXPLICIT_NO_DUE.search(content):
-        if spoken_deadline_hint(content):
+        checked = re.sub(re.escape(soft) + r'(?!\s*(?:内|以内|之内|后|以后|之后|前|以前|之前))', '', content, count=1) if soft else content
+        if spoken_deadline_hint(checked):
             m.fail('DEADLINE_UNRESOLVED')
         entry['unspecified_due_allowed'] = True
     resolution = resolve_entries(db, user, content, entries, saved=None,

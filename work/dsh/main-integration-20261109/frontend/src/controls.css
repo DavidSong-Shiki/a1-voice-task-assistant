@@ -46,3 +46,18 @@
 .formal .task-message-actions>button.adm-button:nth-child(2){background:#1a6fdc!important;color:#fff!important}
 .formal .task-message-actions>button.adm-button:disabled{opacity:.5}
 @media(hover:hover) and (pointer:fine){.formal .task-message-actions>button.adm-button:not(:disabled):hover{filter:brightness(1.08)}}
+
+/* Remaining time shares the title baseline without compressing its value. */
+.task-row-title{display:flex;align-items:baseline;justify-content:space-between;gap:16px}
+.task-row-title h3{min-width:0;margin:0}
+.due-countdown{flex-shrink:0;white-space:nowrap;font-size:18px;font-weight:600;font-variant-numeric:tabular-nums;letter-spacing:-.01em;color:var(--ui-text)}
+.due-countdown small{font-size:12px;font-weight:500;color:var(--ui-muted);margin-right:4px}
+.due-countdown.soon{color:#a76000}
+[data-theme="dark"] .due-countdown.soon{color:#ffbd60}
+.due-countdown.overdue{color:#b92a22}
+[data-theme="dark"] .due-countdown.overdue{color:#ff6b61}
+@media(max-width:760px){.task-row-title{gap:12px}.due-countdown{font-size:16px}.due-countdown small{display:none}}
+
+/* 2026-11-17 任务卡片进度百分比加大 */
+.task-row-foot b{font-size:16px;font-weight:700;line-height:1.2;font-variant-numeric:tabular-nums;letter-spacing:-.01em}
+@media(max-width:760px){.task-row-foot b{font-size:15px}}

@@ -58,7 +58,8 @@ def validate_attention(records,personal):
  for ident,(kind,data) in records.items():
   if kind not in ATTENTION_BUSINESS:continue
   actor=data.get('owner_id')
-  if (actor not in actors or data.get('created_by',{}).get('id')!=actor
+  if ((actor not in actors and not (isinstance(actor,str) and re.fullmatch(r'dt-user-[a-f0-9]{64}',actor)))
+      or data.get('created_by',{}).get('id')!=actor
       or data.get('owner_scope_sha256')!=personal['owner_scope_sha256'] or data.get('scope')!='workbench_only'):
    raise StateError('ATTENTION_OWNER_SCOPE_INVALID')
   if kind=='leader_attention_state' and data.get('record_type')=='owner':

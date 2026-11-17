@@ -25,8 +25,8 @@ def all_notices(db):return db.scalars(select(Record).where(Record.organization_i
 def reject(code):raise push().Rejected(code)
 
 def decode_policy(p,raw,cfg,ctl,scope):
- keys={'version','mode','enabled','worker_enabled','authorization_id','owner_scope_sha256','authorization_generation','authorization_configuration_sha256','agent_id','agent_binding_ref','authorization_ref','authorized_after','expires_at','allowed_events','daily_total_limit','daily_role_limits','min_interval_seconds','max_event_age_seconds','accepted_receiver_delivery'}
- if not keys-{'accepted_receiver_delivery'}<=set(p) or set(p)-keys or type(p['version']) is not int or p['version']!=3 or p['mode']!='owner_daily':raise ValueError()
+ keys={'version','mode','enabled','worker_enabled','authorization_id','owner_scope_sha256','authorization_generation','authorization_configuration_sha256','agent_id','agent_binding_ref','authorization_ref','authorized_after','expires_at','allowed_events','daily_total_limit','daily_role_limits','min_interval_seconds','max_event_age_seconds','accepted_receiver_delivery','member_receiver_delivery'}
+ if not keys-{'accepted_receiver_delivery','member_receiver_delivery'}<=set(p) or set(p)-keys or type(p['version']) is not int or p['version']!=3 or p['mode']!='owner_daily':raise ValueError()
  if any(type(p[k]) is not bool for k in ('enabled','worker_enabled')):raise ValueError()
  if type(p['authorization_id']) is not str or str(UUID(p['authorization_id']))!=p['authorization_id']:raise ValueError()
  if p['owner_scope_sha256']!=scope or p['authorization_generation']!=ctl['generation'] or p['authorization_configuration_sha256']!=ctl['configuration_sha256']:raise ValueError()
@@ -34,15 +34,15 @@ def decode_policy(p,raw,cfg,ctl,scope):
  for k in ('agent_binding_ref','authorization_ref'):
   if type(p[k]) is not str or not 1<=len(p[k])<=160 or any(ord(c)<32 for c in p[k]):raise ValueError()
  if type(p['allowed_events']) is not list or not p['allowed_events'] or len(set(p['allowed_events']))!=len(p['allowed_events']) or not set(p['allowed_events'])<=set(push().EVENT_ROLES):raise ValueError()
- if type(p['daily_total_limit']) is not int or p['daily_total_limit'] not in (10,50) or type(p['daily_role_limits']) is not dict or set(p['daily_role_limits'])!={'leader','employee'} or any(type(v) is not int or v!=(5 if p['daily_total_limit']==10 else 50) for v in p['daily_role_limits'].values()):raise ValueError()
- for k,lo,hi in (('min_interval_seconds',30,3600),('max_event_age_seconds',30,300)):
+ if type(p['daily_total_limit']) is not int or p['daily_total_limit'] not in (10,50,1000) or type(p['daily_role_limits']) is not dict or set(p['daily_role_limits'])!={'leader','employee'} or any(type(v) is not int or v!=(5 if p['daily_total_limit']==10 else p['daily_total_limit']) for v in p['daily_role_limits'].values()):raise ValueError()
+ for k,lo,hi in (('min_interval_seconds',1,3600),('max_event_age_seconds',30,900)):
   if type(p[k]) is not int or not lo<=p[k]<=hi:raise ValueError()
  start=datetime.fromisoformat(p['authorized_after'])
  if start.tzinfo is None or start>at():raise ValueError()
  if p['expires_at'] is not None:
   end=datetime.fromisoformat(p['expires_at'])
   if end.tzinfo is None or end<=at() or end<=start:raise ValueError()
- settings={k:v for k,v in p.items() if k not in ('enabled','worker_enabled','accepted_receiver_delivery')}
+ settings={k:v for k,v in p.items() if k not in ('enabled','worker_enabled','accepted_receiver_delivery','member_receiver_delivery')}
  return {**p,'grant_id':p['authorization_id'],'per_role_limit':p['daily_role_limits'],'policy_sha256':hashlib.sha256(raw).hexdigest(),'grant_settings_sha256':hashlib.sha256(m.canonical(settings).encode()).hexdigest(),'code':None if p['enabled'] else 'SWITCH_DISABLED'}
 
 def control(db,*,required=False):

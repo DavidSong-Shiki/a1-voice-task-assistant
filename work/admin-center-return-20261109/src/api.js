@@ -35,7 +35,9 @@ export async function request(path, { method = 'GET', body, signal, headers = {}
   const value = type.includes('application/json') ? await response.json() : await response.text();
   if (!response.ok) {
     const error = (value && value.error) || {};
-    throw new ApiError(response.status, error.code, error.message, error.details);
+    const problem = new ApiError(response.status, error.code, error.message, error.details);
+    problem.retry_after_seconds = value?.retry_after_seconds;
+    throw problem;
   }
   return value;
 }
@@ -52,6 +54,11 @@ const query = (params) => {
 };
 
 export const api = {
+  logout: () => request(admin + '/auth/logout', { method: 'POST' }),
+  model: () => request(admin + '/model'),
+  activateModel: (body) => request(admin + '/model/activate', { method: 'POST', body }),
+  revealApiKey: (provider, password) => request(admin + '/model/api-key/reveal', { method: 'POST', body: { provider, password } }),
+  deleteApiKey: (provider, version) => request(admin + '/model/api-key/' + encodeURIComponent(provider) + query({ version }), { method: 'DELETE' }),
   session: () => request(admin + '/session'),
   overview: (days) => request(admin + '/overview' + query({ days })),
   members: (params) => request(admin + '/members' + query(params)),
