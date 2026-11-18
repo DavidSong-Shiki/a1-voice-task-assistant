@@ -2626,6 +2626,8 @@ def register(app, *, auth):
     from app.native_audio_probe import register as register_native_audio
     register_native_audio(app, admin_user)
 
+    from app import admin_password
+    admin_password.register(app)
     return {'assignable': assignable, 'member_access': member_access, 'observe_outcome': observe_outcome}
 
 

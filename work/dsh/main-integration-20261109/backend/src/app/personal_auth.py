@@ -96,6 +96,9 @@ def authenticate(db,req,instance_id):
     if req.method not in ('GET','HEAD','OPTIONS'):
         cookie=req.cookies.get(CSRF,'');header=req.headers.get('X-CSRF-Token','')
         if not cookie or len(cookie)>256 or not secrets.compare_digest(cookie,header) or sha(cookie)!=v.get('csrf_sha256'):fail('CSRF_REQUIRED',403)
+    if v.get('admin_password_login') is True:
+        req.state.admin_password_session=True
+        return user(cfg,db)
     identifier=v.get('delegate_actor_id')
     if identifier:
         from app.delegate_grant import active, employee_for_actor, restrict
@@ -268,8 +271,9 @@ def install(app,*,identity_resolver=None):
                 else:
                     cfg,_=policy();connection(req,cfg,health=path=='/healthz')
                     from app.capture_pairing import external_path
-                    if not (external_path(req.method,path) or path=='/healthz' and req.method=='GET' or path=='/api/v1/auth/dingtalk' and req.method=='POST'):
+                    if not (external_path(req.method,path) or path=='/healthz' and req.method=='GET' or path in ('/api/v1/auth/dingtalk','/api/v1/admin/auth/login') and req.method=='POST'):
                         with Session() as db:actor=authenticate(db,req,settings.instance_id)
+                        if getattr(req.state,'admin_password_session',False) and not path.startswith('/api/v1/admin/') and path!='/api/v1/auth/session':fail('FEATURE_DISABLED',403)
                         scope=actor.get('access_scope')
                         if scope=='delegated_owner_recipient' and not delegate_allowed(req.method,path):fail('FEATURE_DISABLED',403)
                         if scope=='member' and not member_allowed(req.method,path):fail('FEATURE_DISABLED',403)

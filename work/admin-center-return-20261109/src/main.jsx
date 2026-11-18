@@ -16,7 +16,6 @@ const PAGES = [
   ['people', '人员与权限', Users],
   ['data', '任务与数据', ChartNoAxesCombined],
   ['runs', '运行状态', Activity],
-  ['model', '模型与密钥', Cpu],
   ['settings', '设置与记录', Settings2],
 ];
 const STATUS_TABS = [['all', '全部'], ['active', '已启用'], ['pending', '待启用'], ['disabled', '已停用']];
@@ -876,7 +875,7 @@ export default function App() {
       await loginWithPassword(username, password);
       await loadSession();
     } catch (problem) {
-      setMessage(problem.status === 401 ? '用户名或密码不正确。' : problem.status === 429 ? `尝试次数过多，请 ${Math.ceil((problem.retry_after_seconds || 900) / 60)} 分钟后再试。` : problem.message || '登录服务暂不可用，请稍后重试。');
+      setMessage(problem.status === 401 ? '用户名或密码不正确。' : problem.status === 429 ? `尝试次数过多，请 ${Math.ceil((problem.retry_after_seconds || 900) / 60)} 分钟后再试。` : problem.status === 503 ? '管理员密码尚未设置。' : problem.message || '登录服务暂不可用，请稍后重试。');
     } finally {
       setBusy(false);
     }
@@ -1149,7 +1148,7 @@ export default function App() {
         <nav aria-label="管理中心导航">{nav}</nav>
         <div className="sidebar-bottom">
           <div className="preview-note"><span className="demo-dot" />真实业务数据<small>操作会写入当前安装</small></div>
-          <a className="workspace-link" href="/leader/" target="_blank" rel="noreferrer"><ArrowUpRight size={18} />打开工作台</a>
+          <a className="workspace-link" href="/app/" target="_blank" rel="noreferrer"><ArrowUpRight size={18} />打开工作台</a>
           <div className="admin-person">
             <span className="avatar dark">{(session?.user?.name || '管').slice(-1)}</span>
             <div>{session?.user?.name || '管理员'}<small>管理权限 · 服务端校验</small></div>
@@ -1163,7 +1162,7 @@ export default function App() {
           <div className="crumb"><span className="mobile-brand">A1</span><span>公司管理</span><ChevronRight size={14} /><strong>{PAGES.find(([id]) => id === page)?.[1] || '管理概览'}</strong></div>
           <div className="top-actions">
             <button className="icon-btn logout-button mobile-logout" aria-label="退出登录" onClick={logout}><LogOut size={18} /></button>
-            <a className="workbench-return" href="/leader/#page=more" aria-label="返回工作台更多页"><ArrowLeft size={17} /><span>返回工作台</span></a>
+            <a className="workbench-return" href="/app/#page=more" aria-label="返回工作台更多页"><ArrowLeft size={17} /><span>返回工作台</span></a>
             <span className="preview-chip">内部管理</span>
             <button className="icon-btn" aria-label={theme === 'light' ? '切换深色' : '切换浅色'} onClick={() => setTheme(theme === 'light' ? 'dark' : 'light')}>{theme === 'light' ? <Moon size={19} /> : <Sun size={19} />}</button>
             <button className="icon-btn" aria-label="查看管理身份" onClick={() => setModal({ kind: 'identity' })}><ShieldCheck size={20} /></button>
@@ -1371,21 +1370,12 @@ export default function App() {
 
           {page === 'runs' && (
             <>
-            <section className="panel dispatch-summary" aria-label="录音下派统计" aria-live="polite" aria-busy={quality.loading}>
-              <Section title="录音下派统计" subtitle={`近 ${days} 天 · 按录音提交日期`} />
+            <section className="panel dispatch-summary" aria-label="录音失败原因分布" aria-live="polite" aria-busy={quality.loading}>
+              <Section title="录音失败原因分布" subtitle={`近 ${days} 天 · 按录音提交日期`} />
               {quality.error ? <div role="alert"><p>统计加载失败，请重试。</p><button className="button" onClick={quality.reload}>重试统计</button></div>
                 : quality.loading || !quality.meta || quality.meta.window_days !== days ? <p>正在读取录音统计…</p>
                 : !quality.meta.metrics?.denominator && !quality.meta.metrics?.processing && !quality.meta.metrics?.cancelled ? <Empty title="暂无录音" text="所选时段内没有录音记录。" />
                 : <div className="dispatch-summary-grid">
-                  <div>
-                    <div className="chart-summary"><strong>{quality.meta.metrics.rate ?? '—'}{quality.meta.metrics.rate == null ? null : <small>%</small>}</strong><div>直接下派成功率</div></div>
-                    <dl className="dispatch-counts">
-                      <div><dt>直接</dt><dd>{quality.meta.metrics.direct}</dd></div>
-                      <div><dt>补充后</dt><dd>{quality.meta.metrics.supplemented}</dd></div>
-                      <div><dt>未完成</dt><dd>{quality.meta.metrics.denominator - quality.meta.metrics.direct - quality.meta.metrics.supplemented}</dd></div>
-                    </dl>
-                    <p className="panel-note">直接成功 ÷ 已结束首次处理的录音；处理中 {quality.meta.metrics.processing} 条、已取消 {quality.meta.metrics.cancelled} 条不计入。</p>
-                  </div>
                   <div className="dispatch-reasons">
                     <h3>失败原因分布 · 前 6 项</h3><p className="panel-note">未直接成功的首次原因，含补充后已下派。</p>
                     {quality.meta.metrics.by_code?.length ? <ul>{quality.meta.metrics.by_code.slice(0, 6).map(item => <li key={item.code}>
