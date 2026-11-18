@@ -32,6 +32,10 @@ class RecordingCreate(RecipientKeyed):
     mime_type:str=Field(min_length=1,max_length=100)
     duration_ms:int|None=Field(default=None,ge=0,le=3600000)
 
+class NativeAudio(m.Keyed):
+    version:int=Field(ge=1,strict=True)
+    media_id:str=Field(min_length=1,max_length=512,pattern=r'^@',strict=True)
+
 class Transcript(m.Keyed):
     version:int=Field(ge=1)
     text:str=Field(min_length=1,max_length=10000)
@@ -155,6 +159,28 @@ def history(db,user):
         if v.get('source_kind')==m.SOURCE and v.get('resource_id') in visible:result.append(m._view(r))
     return result
 
+def save_audio(app,db,user,row,value,version,key,signature,temp,size,digest,background_tasks,*,source=None):
+    folder=temp.parent
+    if value.get('sha256'):
+        if value['sha256']!=digest:m.fail('AUDIO_CONTENT_CONFLICT',409)
+        audio_path(row,value)
+        return m._finish(db,key,signature,recording_view(row,db,user))
+    if row.version!=version:m.fail('VERSION_CONFLICT',409)
+    dest=folder/(row.id+'-'+digest+'.audio')
+    # Atomic, exclusive publication; an interrupted prior upload can be
+    # adopted only after hash/size verification of the same content.
+    try:os.link(temp,dest)
+    except FileExistsError:
+        if dest.is_symlink() or dest.stat().st_size!=size or hashlib.sha256(dest.read_bytes()).hexdigest()!=digest:m.fail('AUDIO_CONTENT_CONFLICT',409)
+    if source:value['audio_source']=source
+    value.update(state='audio_saved',byte_size=size,sha256=digest,updated_at=now())
+    m._cas(db,row,version,value);m._audit(db,'recording_audio_saved',user,row.id,details={'byte_size':size,'sha256':digest,**({'source':source} if source else {})})
+    m._finish(db,key,signature,recording_view(row,db,user))
+    from app.recording_workflow import queue_after_audio,run_queued
+    transcriber=getattr(app.state,'recording_transcriber',None);analyzer=getattr(app.state,'recording_analyzer',None)
+    if queue_after_audio(db,user,row,transcriber,analyzer):background_tasks.add_task(run_queued,row.id,user,transcriber,analyzer)
+    return recording_view(row,db,user)
+
 def register(app,*,auth):
     prefix='/api/v1/leader'
     static=m.ROOT/'web/leader-mobile'
@@ -162,6 +188,12 @@ def register(app,*,auth):
 
     app_static=m.ROOT/'web/app'
     if app_static.is_dir():app.mount('/app',StaticFiles(directory=app_static,html=True),name='app')
+
+    @app.get(prefix+'/native-audio/config')
+    def native_config(url:str=Query(''),user=Depends(auth)):
+        m._workspace(user)
+        from app.native_audio import config_response
+        return config_response(url)
 
     @app.get(prefix+'/config')
     def config(user=Depends(auth),db=Depends(m.dbdep)):
@@ -358,25 +390,45 @@ def register(app,*,auth):
             key,signature,replay=m._request(db,user,'recording-audio:'+identifier,body)
             if replay:
                 audio_path(row,value);return recording_view(row,db,user)
-            if value.get('sha256'):
-                if value['sha256']!=body.sha256:m.fail('AUDIO_CONTENT_CONFLICT',409)
-                audio_path(row,value)
-                return m._finish(db,key,signature,recording_view(row,db,user))
-            if row.version!=version:m.fail('VERSION_CONFLICT',409)
-            dest=folder/(row.id+'-'+body.sha256+'.audio')
-            # Atomic, exclusive publication; an interrupted prior upload can be
-            # adopted only after hash/size verification of the same content.
-            try:os.link(temp,dest)
-            except FileExistsError:
-                if dest.is_symlink() or dest.stat().st_size!=size or hashlib.sha256(dest.read_bytes()).hexdigest()!=body.sha256:m.fail('AUDIO_CONTENT_CONFLICT',409)
-            value.update(state='audio_saved',byte_size=size,sha256=body.sha256,updated_at=now())
-            m._cas(db,row,version,value);m._audit(db,'recording_audio_saved',user,row.id,details={'byte_size':size,'sha256':body.sha256})
-            m._finish(db,key,signature,recording_view(row,db,user))
-            from app.recording_workflow import queue_after_audio,run_queued
-            transcriber=getattr(app.state,'recording_transcriber',None);analyzer=getattr(app.state,'recording_analyzer',None)
-            if queue_after_audio(db,user,row,transcriber,analyzer):background_tasks.add_task(run_queued,row.id,user,transcriber,analyzer)
-            return recording_view(row,db,user)
+            return save_audio(app,db,user,row,value,version,key,signature,temp,size,body.sha256,background_tasks)
         finally:temp.unlink(missing_ok=True)
+
+    @app.post(prefix+'/recordings/{identifier}/native-audio')
+    def native_upload(identifier:str,body:NativeAudio,background_tasks:BackgroundTasks,user=Depends(auth),db=Depends(m.dbdep)):
+        m._workspace(user);row=m._get(db,identifier,'leader_recording',user,creator_only=True);value=unpack(row)
+        from app.recording_management import active
+        active(value)
+        if value.get('capture_pair_id'):m.fail('CAPTURE_UPLOAD_ROUTE_REQUIRED',409)
+        if value['mime_type']!='audio/ogg':m.fail('AUDIO_MIME_UNSUPPORTED')
+        key,signature,replay=m._request(db,user,'recording-native:'+identifier,body)
+        if replay:return recording_view(row,db,user)
+        from app.native_audio import download_chunks
+        import httpx
+        folder=audio_dir();temp=folder/('.upload-'+secrets.token_hex(16))
+        fd=os.open(temp,os.O_CREAT|os.O_EXCL|os.O_WRONLY|os.O_NOFOLLOW,0o600)
+        size=0;digest=hashlib.sha256();prefix_bytes=b''
+        chunks=download_chunks(body.media_id)
+        try:
+            with os.fdopen(fd,'wb') as stream:
+                try:
+                    response=next(chunks)
+                    if response.status_code!=200 or 'json' in response.headers.get('content-type','').lower():
+                        m.fail('NATIVE_AUDIO_DOWNLOAD_FAILED',502)
+                    for chunk in chunks:
+                        size+=len(chunk)
+                        if size>MAX_BYTES:m.fail('AUDIO_TOO_LARGE',413)
+                        if len(prefix_bytes)<32:prefix_bytes=(prefix_bytes+chunk)[:32]
+                        digest.update(chunk);stream.write(chunk)
+                except (httpx.HTTPError,OSError,ValueError,TypeError,KeyError):
+                    m.fail('NATIVE_AUDIO_DOWNLOAD_FAILED',502)
+                stream.flush();os.fsync(stream.fileno())
+            if not size:m.fail('AUDIO_EMPTY')
+            if prefix_bytes.lstrip().startswith(b'{'):m.fail('NATIVE_AUDIO_DOWNLOAD_FAILED',502)
+            if not magic(prefix_bytes,'audio/ogg'):m.fail('AUDIO_FORMAT_INVALID',422)
+            return save_audio(app,db,user,row,value,body.version,key,signature,temp,size,digest.hexdigest(),background_tasks,source='dingtalk_native')
+        finally:
+            chunks.close()
+            temp.unlink(missing_ok=True)
 
     @app.get(prefix+'/recordings/{identifier}/audio')
     def audio(identifier:str,user=Depends(auth),db=Depends(m.dbdep)):

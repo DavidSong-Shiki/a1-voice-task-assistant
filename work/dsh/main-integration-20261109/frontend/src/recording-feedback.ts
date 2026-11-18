@@ -1,5 +1,7 @@
 // Guidance describes recovery only; it never chooses a recipient or deadline.
 export const recordingGuidance:Record<string,{title:string;text:string;edit?:boolean}>={
+  NATIVE_AUDIO_DOWNLOAD_FAILED:{title:'录音上传失败，请重新录一次',text:'钉钉音频暂时无法下载。'},
+  NATIVE_AUDIO_TICKET_UNAVAILABLE:{title:'钉钉录音暂不可用',text:'鉴权服务暂时不可用，请稍后重试。'},
   DEADLINE_UNRESOLVED:{title:'请补充截止时间',text:'这条时间表达还不能确定截止时刻。请核对日期、前后关系或多个时间；可使用“明天下午”（17:00）或“明天下午3点前”。',edit:true},
   DEADLINE_IN_PAST:{title:'截止时间已过',text:'请核对日期和时间，改为你实际希望的截止时间后再保存。系统不会自动顺延。',edit:true},
   DUE_CONFLICT:{title:'截止时间有冲突',text:'正文中出现了不一致的时间，请保留一个明确的截止时间，再保存处理。',edit:true},

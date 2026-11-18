@@ -303,6 +303,22 @@ export async function saveAudio(api:FormalApi,config:Config,draft:AudioDraft,per
   return record.id;
 }
 
+export async function saveNativeAudio(api:FormalApi,draft:{mediaId:string;seconds:number;createKey:string;uploadKey:string}) {
+  const filename='录音-'+new Date().toISOString()+'.ogg';
+  let record=await api.api<Recording>(leader+'/recordings',{idempotency_key:draft.createKey,title:filename,filename,mime_type:'audio/ogg',duration_ms:Math.round(draft.seconds*1000)});
+  if(!record.id||record.filename!==filename||record.mime_type!=='audio/ogg'||!Number.isSafeInteger(record.version))throw Error('录音创建回执无法对应');
+  const id=record.id;
+  try{
+    record=assertId(await api.api<Recording>(recordPath(id)+'/native-audio',{idempotency_key:draft.uploadKey,version:record.version,media_id:draft.mediaId}),id);
+  }catch(error){
+    if(definitelyRejected(error)||!api.current)throw error;
+    record=assertId(await api.api<Recording>(recordPath(id)),id);
+    if(!record.sha256)throw error;
+  }
+  if(!record.sha256)throw Error('尚未核实原录音是否保存，请到录音页核对');
+  return id;
+}
+
 const dispatchLabels:Record<string,string>={not_dispatched:'尚未下派',dispatched:'已下派到工作台',updated:'工作台事项已更新'};
 const transcriptCompleteness:Record<string,string>={full:'完整转写',partial:'部分转写',unknown:'完整性待核对'};
 const transcriptEvidence:Record<string,string>={synthetic_fixture:'合成转写样本',local_asr:'本地语音转写',local_asr_model:'本地语音转写',provider:'转写服务生成',manual:'人工录入',owner_text:'人工录入'};

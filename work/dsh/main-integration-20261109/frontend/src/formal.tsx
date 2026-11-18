@@ -2,7 +2,7 @@ import {EmployeeOverview} from './EmployeeOverview';
 import {filterUnifiedTasks,allUnifiedTasks,listArchivePrompts,listUnifiedScope,listUnifiedHistoryPage,mergeUnifiedTasks,type ArchivePrompt,type HistoryCursor} from './unified-api';
 import {ArchivePromptSheet} from './archive-prompt';
 import {Suspense,lazy,useCallback,useEffect,useLayoutEffect,useMemo,useRef,useState,type FormEvent,type MouseEvent,type ReactNode} from 'react';
-import {Button} from 'antd-mobile';
+import {Button,Toast} from 'antd-mobile';
 import {createRoot} from 'react-dom/client';
 import {Activity,Archive,ArrowLeft,ArrowRight,ArrowUpRight,AudioLines,Bell,ChevronDown,ChevronLeft,ChevronRight,Download,FileText,History,Info,ListTodo,LogOut,Menu,MessageSquare,Moon,Plus,RefreshCw,Search,Settings2,ShieldCheck,SlidersHorizontal,Sun,TriangleAlert,Users,X} from 'lucide-react';
 import {createPersonalLoginFlow,loginAvailability,loadSDK,preloadLoginSDK,readBootstrap} from './baseline/personal-auth.js';
@@ -12,6 +12,7 @@ import {Empty,Pager,Read,TaskRows,attentionLabels,errorMessage,fmt,kinds,useLoad
 import type {AudioDraft} from './formal-features';
 import {TextDispatchClient} from './text-dispatch/client';
 import {HoldRecorder} from './Recorder';
+import {nativeRecordingAvailable,prepareNative} from './native-recorder';
 import {AudioDraftDelete} from './AudioDraftDelete';
 import {audioDraft,listAudioArchives,moveAudioDraft,deleteAudioDraft} from './audio-drafts';
 import {Popup} from './AccessiblePopup';
@@ -228,6 +229,13 @@ function Workspace({api,session,config,theme,preference,chooseTheme,logout,logou
   const [detailRefresh,setDetailRefresh]=useState(0);
   const [employeesExpanded,setEmployeesExpanded]=useState(false);
   const upload = useMutation();
+  const [nativeReady,setNativeReady]=useState(false);
+  const [nativeUploading,setNativeUploading]=useState(false);
+  useEffect(()=>{
+    let alive=true;setNativeReady(false);
+    if(nativeRecordingAvailable())void prepareNative(api).then(()=>{if(alive&&api.current)setNativeReady(true);}).catch(()=>{});
+    return()=>{alive=false;};
+  },[api]);
   const canText = session.features?.manual_text===true && config.features?.manual_text===true;
   const textDispatchClient = useMemo(() => new TextDispatchClient(api.api), [api]);
   const canRecord = session.features?.recording===true && config.features?.recording===true &&
@@ -346,6 +354,21 @@ function Workspace({api,session,config,theme,preference,chooseTheme,logout,logou
     setAudio(draft);
     void uploadDraft(draft);
   }
+  function handleNative(mediaId:string,seconds:number) {
+    if(!audioReady||audio||movingAudio||upload.busy||audioMoveLock.current||!api.current)return;
+    audioMoveLock.current=true;setNativeUploading(true);
+    void upload.run(async()=>{
+      try{
+        const {saveNativeAudio}=await import('./formal-features');
+        const id=await saveNativeAudio(api,{mediaId,seconds,createKey:crypto.randomUUID(),uploadKey:crypto.randomUUID()});
+        if(!api.current)return;
+        go('records');open({kind:'recording',id},'records');refresh();
+      }catch(error){
+        if(api.current)Toast.show({content:error instanceof ApiError&&error.code==='NATIVE_AUDIO_DOWNLOAD_FAILED'?'录音上传失败，请重新录一次':errorMessage(error),duration:3500});
+        throw error;
+      }
+    }).finally(()=>{audioMoveLock.current=false;setNativeUploading(false);});
+  }
   useSurfaceMotion('#main-content',tab+':'+(target?.id??''));
   const badge='我';
   const name=session.user.name||(member?'成员':'领导');
@@ -435,7 +458,7 @@ function Workspace({api,session,config,theme,preference,chooseTheme,logout,logou
         </Suspense>
       </div>
     </main></div>
-    {canRecord&&inlineTarget?.kind!=='input'&&<HoldRecorder onAudio={handleAudio} onText={()=>{if (canText) setCompose(true);}} textAvailable={canText} recovery={audio?{label:upload.busy?'录音上传中 · 查看进度':'有录音待核对 · 点击处理',onOpen:()=>setAudioHelp(true)}:audioStoreError?{label:'草稿读取失败 · 点击重试',onOpen:()=>setAudioReadAttempt(n=>n+1)}:!audioReady?{label:'正在读取录音草稿…',onOpen:()=>{}}:undefined} paused={Boolean(!audioReady || movingAudio || retainedOpen || compose || sheetTarget || employeeId || recordHelp || accessHelp || appearanceOpen || filtersOpen || audio)} formal/>}
+    {canRecord&&inlineTarget?.kind!=='input'&&<HoldRecorder native={{available:nativeReady,onNative:handleNative}} onAudio={handleAudio} onText={()=>{if (canText) setCompose(true);}} textAvailable={canText} recovery={nativeUploading?{label:'录音上传中…',onOpen:()=>{}}:audio?{label:upload.busy?'录音上传中 · 查看进度':'有录音待核对 · 点击处理',onOpen:()=>setAudioHelp(true)}:audioStoreError?{label:'草稿读取失败 · 点击重试',onOpen:()=>setAudioReadAttempt(n=>n+1)}:!audioReady?{label:'正在读取录音草稿…',onOpen:()=>{}}:undefined} paused={Boolean(upload.busy || !audioReady || movingAudio || retainedOpen || compose || sheetTarget || employeeId || recordHelp || accessHelp || appearanceOpen || filtersOpen || audio)} formal/>}
     {!canRecord&&canText&&inlineTarget?.kind!=='input'&&<button className="formal-mobile-text formal-primary" onClick={()=>setCompose(true)}>文字指令</button>}
     <nav className="mobile-tabs" aria-label="主要导航">{([['overview','概览'],['tasks','任务'],['messages','消息'],['people','团队'],['more','更多']] as [Tab,string][]).map(([key,label])=>{const Icon=tabs[key][1];return <a key={key} href={location.pathname+'#page='+key} className={active===key?'active':''} aria-current={active===key?'page':undefined} onClick={event=>navigateLink(event,()=>guardLeave(()=>go(key)))}><Icon aria-hidden="true" size={21}/><span>{label}</span></a>;})}</nav>
     </div>
