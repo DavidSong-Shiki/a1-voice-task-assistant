@@ -22,7 +22,8 @@ export const recordingGuidance:Record<string,{title:string;text:string;edit?:boo
   LEGACY_RECORDING_NOT_QUEUED:{title:'历史录音未自动处理',text:'这条录音没有进入自动处理流程。请先检查关联结果，再决定是否编辑指令。',edit:true},
 };
 export const recordingPhases:Record<string,string>={queued:'等待处理',transcribing:'正在转写录音',extracting:'正在识别人员、事项和时间',applying:'正在校验并处理指令',complete:'处理完成'};
-export function recordingStatus(flow?:{state:string;phase?:string|null;queue_position?:number}) {
+export function recordingStatus(flow?:{state:string;phase?:string|null;queue_position?:number;code?:string|null}) {
+  if(flow?.code==='ATTENTION_RESOLVED_BY_ITEMS')return '已按条下派';
   if(flow?.state==='processing'&&flow.phase==='queued'&&typeof flow.queue_position==='number'&&Number.isInteger(flow.queue_position)&&flow.queue_position>=0)return flow.queue_position===0?'即将开始处理':`排队中，前面还有 ${flow.queue_position} 条`;
   if(flow?.state==='processing')return recordingPhases[flow.phase??'']||'正在处理';
   return ({awaiting_audio:'等待音频上传',succeeded:'处理完成',needs_attention:'需要你核对',blocked:'暂时无法处理',failed:'本次处理失败',unknown:'处理结果待核对',cancelled:'已取消下派'} as Record<string,string>)[flow?.state??'']||'状态待核对';

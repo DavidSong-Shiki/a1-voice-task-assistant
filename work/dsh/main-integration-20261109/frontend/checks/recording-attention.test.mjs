@@ -53,3 +53,8 @@ for(const [phrase,expected] of [
 ])assert.equal(attentionDueLocal(phrase,anchor),expected,phrase);
 assert.equal(attentionDueLocal('明天',new Date('2026-11-17T23:30:00Z')),'2026-11-19T17:00');
 assert.equal(attentionDueLocal('明天',new Date('2026-12-31T10:00:00+08:00')),'2027-01-01T17:00');
+
+assert.equal(recordingStatus({state:'succeeded',code:'ATTENTION_RESOLVED_BY_ITEMS'}),'已按条下派');
+const multiHtml=renderToStaticMarkup(createElement(RecordingAttention,{attention:multi,transcript:'多件事项',disabled:false,request:()=>Promise.resolve({}),recordingId:'synthetic',recordingVersion:1,onResolved:()=>{},onConfirm:()=>{},onEdit:()=>{}}));
+assert.doesNotMatch(multiHtml,/录音记录仍显示待核对/);
+assert.match(multiHtml,/全部下派（2 件）/);

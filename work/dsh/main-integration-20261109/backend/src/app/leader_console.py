@@ -405,6 +405,7 @@ def register(app,*,auth):
         from app.native_audio import download_chunks
         import httpx
         folder=audio_dir();temp=folder/('.upload-'+secrets.token_hex(16))
+        normalized_temp=None
         fd=os.open(temp,os.O_CREAT|os.O_EXCL|os.O_WRONLY|os.O_NOFOLLOW,0o600)
         size=0;digest=hashlib.sha256();prefix_bytes=b''
         chunks=download_chunks(body.media_id)
@@ -425,10 +426,22 @@ def register(app,*,auth):
             if not size:m.fail('AUDIO_EMPTY')
             if prefix_bytes.lstrip().startswith(b'{'):m.fail('NATIVE_AUDIO_DOWNLOAD_FAILED',502)
             if not magic(prefix_bytes,'audio/ogg'):m.fail('AUDIO_FORMAT_INVALID',422)
-            return save_audio(app,db,user,row,value,body.version,key,signature,temp,size,digest.hexdigest(),background_tasks,source='dingtalk_native')
+            from app.ogg_normalize import normalize_trailing_empty_eos
+            original=temp.read_bytes()
+            normalized=normalize_trailing_empty_eos(original)
+            if normalized!=original:
+                candidate=folder/('.upload-'+secrets.token_hex(16))
+                fd=os.open(candidate,os.O_CREAT|os.O_EXCL|os.O_WRONLY|os.O_NOFOLLOW,0o600)
+                normalized_temp=candidate
+                with os.fdopen(fd,'wb') as stream:
+                    stream.write(normalized);stream.flush();os.fsync(stream.fileno())
+                size=len(normalized);digest=hashlib.sha256(normalized)
+            return save_audio(app,db,user,row,value,body.version,key,signature,normalized_temp if normalized_temp is not None else temp,size,digest.hexdigest(),background_tasks,source='dingtalk_native')
         finally:
-            chunks.close()
-            temp.unlink(missing_ok=True)
+            try:chunks.close()
+            finally:
+                temp.unlink(missing_ok=True)
+                if normalized_temp is not None:normalized_temp.unlink(missing_ok=True)
 
     @app.get(prefix+'/recordings/{identifier}/audio')
     def audio(identifier:str,user=Depends(auth),db=Depends(m.dbdep)):

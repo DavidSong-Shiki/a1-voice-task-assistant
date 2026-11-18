@@ -58,7 +58,7 @@ function EmployeeSearch({request,disabled,onSelect,label}:{request:TransportRequ
     {items.length>0&&<ul aria-label="搜索结果">{items.map(person=><li key={person.id}><button className="record-attention-person" type="button" disabled={disabled} onClick={()=>{if(revisions)onSelect(person.name,person,revisions);}}><strong>{person.name}</strong><small>{person.departments.map(dept=>dept.name).join(' / ')||person.department||'暂无部门'}</small></button></li>)}</ul>}
   </div>;
 }
-export function RecordingAttention({attention,transcript,disabled,request,onConfirm,onEdit,recordingId,open}:{recordingId?:string;open?:(target:{kind:'task';id:string})=>void;attention:Attention;transcript:string;disabled:boolean;request:TransportRequest;onConfirm:(text:string)=>void;onEdit:()=>void}){
+export function RecordingAttention({attention,transcript,disabled,request,onConfirm,onEdit,recordingId,recordingVersion,onResolved,open}:{recordingId?:string;recordingVersion?:number;onResolved?:()=>void;open?:(target:{kind:'task';id:string})=>void;attention:Attention;transcript:string;disabled:boolean;request:TransportRequest;onConfirm:(text:string)=>void;onEdit:()=>void}){
   const [edits,setEdits]=useState<AttentionEdit[]>([]);const [expanded,setExpanded]=useState(false);
   const id=useId();
   const {remaining,preview}=attentionProgress(attention,edits);
@@ -66,7 +66,7 @@ export function RecordingAttention({attention,transcript,disabled,request,onConf
   function missing(action:Action,reasons:string[],field:'assignee'|'task'|'due'){
     return !({assignee:action.assignee_mention,task:action.task_text,due:action.due_text}[field])?.trim()||reasons.includes({assignee:'assignee',task:'task',due:'due_vague'}[field]);
   }
-  if(attention.actions.length>1)return <MultiRecordingAttention {...{attention,transcript,disabled,request,onEdit,recordingId,open}}/>;
+  if(attention.actions.length>1)return <MultiRecordingAttention {...{attention,transcript,disabled,request,onEdit,recordingId,recordingVersion,onResolved,open}}/>;
   return <section className="record-attention" aria-label="需要你确认">
     <header><h3 aria-live="polite">{remaining?`还差 ${remaining} 处需要你定`:'都补好了，可以下派了'}</h3></header>
     <blockquote className={expanded?'is-expanded':''}>“{transcript}”</blockquote>
@@ -133,7 +133,7 @@ export function attentionDueLocal(text:string|null,now:Date=new Date()):string {
 }
 type ItemWrite={key:string;title:string;person:DirectoryEmployee;due:string;revisions:DirectoryRevisions;state:'unknown'|'done'|'rejected';result?:Assignment};
 type MultiEdit={title:string;due:string;person?:DirectoryEmployee;revisions?:DirectoryRevisions;write?:ItemWrite;error?:string};
-function MultiRecordingAttention({attention,transcript,disabled,request,onEdit,recordingId,open}:{attention:Attention;transcript:string;disabled:boolean;request:TransportRequest;onEdit:()=>void;recordingId?:string;open?:(target:{kind:'task';id:string})=>void}){
+function MultiRecordingAttention({attention,transcript,disabled,request,onEdit,recordingId,recordingVersion,onResolved,open}:{attention:Attention;transcript:string;disabled:boolean;request:TransportRequest;onEdit:()=>void;recordingId?:string;recordingVersion?:number;onResolved?:()=>void;open?:(target:{kind:'task';id:string})=>void}){
   const storageKey=(index:number)=>`a1:recording-assignment:v1:${recordingId}:${index}`;
   const [storageError,setStorageError]=useState('');
   const [items,setItems]=useState<MultiEdit[]>(()=>attention.actions.map(action=>({title:action.task_text??'',due:attentionDueLocal(action.due_text)})));
@@ -199,6 +199,46 @@ function MultiRecordingAttention({attention,transcript,disabled,request,onEdit,r
     finally{locked.current=false;setBusy(false);}
   }
   const done=items.every(item=>item.write?.state==='done');
+  const resolveStarted=useRef(false);const resolving=useRef(false);
+  const [resolveState,setResolveState]=useState<'idle'|'saving'|'error'|'done'>('idle');
+  const resolvedKey=`a1:recording-attention-resolved:v1:${recordingId}`;
+  async function resolveAttention(manual=false){
+    if(resolving.current||disabled||storageError||!recordingId||!recordingVersion)return;
+    resolving.current=true;setResolveState('saving');
+    try{
+      const task_ids=current.current.map(item=>item.write?.result?.resource_id);
+      if(task_ids.some(id=>!id)||new Set(task_ids).size!==task_ids.length)throw Error('任务回执不完整');
+      let attempt:{key:string;version:number;conflictRetried?:boolean};
+      const saved=localStorage.getItem(resolvedKey);
+      if(saved){
+        attempt=JSON.parse(saved);
+        if(!attempt.key||!Number.isSafeInteger(attempt.version))throw Error('invalid record');
+        if(!manual){setResolveState('error');return;}
+      }else{
+        attempt={key:crypto.randomUUID(),version:recordingVersion};
+        localStorage.setItem(resolvedKey,JSON.stringify(attempt));
+      }
+      const path=`/api/v1/leader/recordings/${recordingId}`;
+      for(;;){
+        try{
+          const result=await request<{recording:{id:string;workflow?:{code?:string}}}>(path+'/attention-resolved',{version:attempt.version,idempotency_key:attempt.key,task_ids});
+          if(result.recording?.id!==recordingId||result.recording.workflow?.code!=='ATTENTION_RESOLVED_BY_ITEMS')throw Error('记录状态待核对');
+          setResolveState('done');onResolved?.();break;
+        }catch(error){
+          if((error as {code?:string})?.code!=='VERSION_CONFLICT'||attempt.conflictRetried)throw error;
+          const fresh=await request<{version:number;workflow?:{code?:string}}>(path);
+          if(fresh.workflow?.code==='ATTENTION_RESOLVED_BY_ITEMS'){setResolveState('done');onResolved?.();break;}
+          if(!Number.isSafeInteger(fresh.version))throw Error('录音版本待核对');
+          attempt={key:crypto.randomUUID(),version:fresh.version,conflictRetried:true};
+          localStorage.setItem(resolvedKey,JSON.stringify(attempt));
+        }
+      }
+    }catch{setResolveState('error');}
+    finally{resolving.current=false;}
+  }
+  useEffect(()=>{
+    if(done&&!disabled&&!storageError&&!resolveStarted.current){resolveStarted.current=true;void resolveAttention();}
+  },[done,disabled,storageError]);
   const remaining=items.reduce((sum,item)=>sum+(item.write?.state==='done'?0:Number(!item.person)+Number(!item.title.trim())+Number(!item.due||(item.due!=='不设截止'&&item.due<beijingMinuteNow()))),0);
   const blocked=disabled||busy||!!storageError;
   return <section className="record-attention" aria-label="需要你确认">
@@ -219,6 +259,7 @@ function MultiRecordingAttention({attention,transcript,disabled,request,onEdit,r
       </div>;
     })}
     <footer className="record-attention-footer">{!done&&<div className="record-attention-submit"><button type="button" className="formal-primary" disabled={blocked||remaining>0||items.some(item=>item.write?.state==='unknown')||!recordingId} onClick={()=>void submit(items.map((_,index)=>index))}>全部下派（{items.length} 件）</button><button type="button" className="record-attention-link" disabled={busy} onClick={onEdit}>改原话</button></div>}
-    {storageError&&<p role="alert">{storageError}</p>}<small>录音记录仍显示待核对，不影响已建任务</small></footer>
+    {storageError&&<p role="alert">{storageError}</p>}
+    {done&&<div role="status" aria-live="polite">{resolveState==='saving'?'正在更新录音状态…':resolveState==='error'?<button type="button" className="record-attention-link" disabled={disabled} onClick={()=>void resolveAttention(true)}>记录状态未更新，点此重试</button>:null}</div>}</footer>
   </section>;
 }

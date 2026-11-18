@@ -319,7 +319,7 @@ export async function saveNativeAudio(api:FormalApi,draft:{mediaId:string;second
   return id;
 }
 
-const dispatchLabels:Record<string,string>={not_dispatched:'尚未下派',dispatched:'已下派到工作台',updated:'工作台事项已更新'};
+const dispatchLabels:Record<string,string>={not_dispatched:'尚未下派',dispatched:'已下派到工作台',updated:'工作台事项已更新',dispatched_by_items:'已按条下派'};
 const transcriptCompleteness:Record<string,string>={full:'完整转写',partial:'部分转写',unknown:'完整性待核对'};
 const transcriptEvidence:Record<string,string>={synthetic_fixture:'合成转写样本',local_asr:'本地语音转写',local_asr_model:'本地语音转写',provider:'转写服务生成',manual:'人工录入',owner_text:'人工录入'};
 export function RecordingList({api,config,session,tick,refresh,open,query}:WithOpen & RefreshProps & {config:Config;session:Session;query:string}) {
@@ -433,6 +433,7 @@ function RecordingBody({row,stale,readError,api,config,refresh,open,binding,canM
   const audio=sameAudio(row.audio_url);
   const selected=row.workflow?.person_selection;
   const code=row.workflow?.code;
+  const resolvedTaskIds=(row.dispatch as (Recording['dispatch'] & {resource_ids?:string[]})|undefined)?.resource_ids??[];
   const guidance=code?recordingGuidance[code]:undefined;
   const attention=row.workflow?.state==='needs_attention'&&['MODEL_ATTENTION_REQUIRED','MULTI_ACTION_REVIEW_REQUIRED'].includes(code??'')?row.workflow.attention:undefined;
   const instructionField=useRef<HTMLTextAreaElement>(null);
@@ -479,7 +480,8 @@ function RecordingBody({row,stale,readError,api,config,refresh,open,binding,canM
       {row.transcript?<><p className="original-text">{row.transcript.text}</p><small>{[transcriptCompleteness[completeness??'']||'完整性待核对',transcriptEvidence[evidence??'']||transcriptEvidence[provider??'']].filter(Boolean).join(' · ')}</small></>:<Empty>服务端暂无原始转写</Empty>}
       {!!row.instruction?.history.length&&<details><summary>原指令修订记录</summary>{row.instruction.history.map(entry=><div className="formal-entry" key={entry.revision}><small>{fmt(entry.changed_at)}</small><p className="original-text">{entry.text}</p></div>)}</details>}
     </details>
-    <section className="panel formal-panel result-panel"><h2>指令与结果</h2><p>工作台状态 {dispatchLabels[row.dispatch?.state??'']||'待核对'}</p>
+    <section className="panel formal-panel result-panel"><h2>指令与结果</h2><p>工作台状态 {dispatchLabels[row.dispatch?.state??'']||'待核对'}{row.dispatch?.state==='dispatched_by_items'?` ${resolvedTaskIds.length} 件`:''}</p>
+      {row.dispatch?.state==='dispatched_by_items'&&resolvedTaskIds.map((id,index)=><button type="button" key={id} onClick={()=>open({kind:'task',id})}>查看任务 {index+1}</button>)}
       {(code||provider||evidence||completeness)&&<details><summary>技术详情</summary>
         {code&&<p>处理代码 <code>{code}</code></p>}
         {provider&&<p>转写提供方 <code>{provider}</code></p>}
@@ -487,7 +489,7 @@ function RecordingBody({row,stale,readError,api,config,refresh,open,binding,canM
         {evidence&&<p>来源标识 <code>{evidence}</code></p>}
       </details>}
       {row.instruction?.input_id&&<button onClick={()=>open({kind:'input',id:row.instruction!.input_id})}>查看任务拆分和结果</button>}
-      {attention&&<RecordingAttention recordingId={row.id} open={open} key={row.id+':'+row.version} attention={attention} transcript={row.transcript?.text??currentText} request={api.api} disabled={disabled||!!pending.attempt||!!pending.error||!!draft.error||draftStale} onEdit={focusInstruction} onConfirm={text=>{draft.write({version:row.version,text});void save(undefined,text);}}/>}
+      {attention&&<RecordingAttention recordingVersion={row.version} onResolved={refresh} recordingId={row.id} open={open} key={row.id+':'+row.version} attention={attention} transcript={row.transcript?.text??currentText} request={api.api} disabled={disabled||!!pending.attempt||!!pending.error||!!draft.error||draftStale} onEdit={focusInstruction} onConfirm={text=>{draft.write({version:row.version,text});void save(undefined,text);}}/>}
       {!attention&&(guidance||['needs_attention','blocked','failed','unknown'].includes(row.workflow?.state??''))&&<div className="ambiguity recording-guidance" role="status" aria-live="polite"><strong>{guidance?.title||'请核对处理结果'}</strong><p>{guidance?.text||'当前处理未能确认完成。请刷新状态、查看关联结果；若仍未恢复，请保留录音并反馈。'}</p><div className="formal-controls">{selected?.state==='pending'&&<button type="button" onClick={()=>open({kind:'person',id:selected.id})}>核对指令中的人员</button>}{guidance?.edit&&!disabled&&!pending.attempt&&!draftStale&&<button type="button" onClick={focusInstruction}>修改指令正文</button>}<button type="button" disabled={mutation.busy||stale} onClick={refresh}>刷新处理状态</button></div></div>}
       <details className="record-deadline-rules"><summary>常用时间默认规则</summary><p>上午／早上／早晨 12:00；下午／下班／收工 17:00；晚上／今晚 20:00；今天内／当天完成 23:59。</p><p>上班 09:00；中午 12:00；午饭前 11:30；午饭后完成 13:00；午休前 11:30，午休期间完成／结束前 12:30。</p><p>明确钟点优先。未说日期按录音当天；时间已过不会自动顺延。任务下方会显示实际截止时间。</p></details>
       <form className="formal-form" onSubmit={save}><label>指令正文<textarea ref={instructionField} aria-describedby="record-instruction-help" maxLength={10000} required value={String(pending.attempt?.body.text??edited??currentText)} readOnly={disabled||!!pending.attempt||draftStale} onChange={event=>draft.write({version:row.version,text:event.target.value})}/></label>

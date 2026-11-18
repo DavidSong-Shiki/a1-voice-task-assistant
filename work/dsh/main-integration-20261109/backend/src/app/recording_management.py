@@ -16,6 +16,9 @@ class Target(m.Strict):
     version:int=Field(ge=1)
 class Delete(m.Keyed):items:list[Target]=Field(min_length=1,max_length=50)
 class Restore(m.Keyed):version:int=Field(ge=1)
+class AttentionResolved(m.Keyed):
+    version:int=Field(ge=1)
+    task_ids:list[str]=Field(min_length=1,max_length=20)
 class BatchConflict(Exception):
     def __init__(self,items,status=409):self.items=items;self.status=status
 
@@ -68,6 +71,24 @@ def register(app,*,auth):
         m._cas(db,row,row.version,value)
         m._audit(db,'recording_dispatch_cancelled',user,row.id,details={'tasks_preserved':True,'media_preserved':True})
         return m._finish(db,key,signature,{'recording':recording_view(row,db,user),'operation':'dispatch_cancelled','tasks_preserved':True,'external_notifications_sent':False})
+
+    @app.post('/api/v1/leader/recordings/{identifier}/attention-resolved')
+    def attention_resolved(identifier:str,body:AttentionResolved,user=Depends(auth),db=Depends(m.dbdep)):
+        from app.leader_console import recording_view
+        m._workspace(user);db.execute(text('BEGIN IMMEDIATE'))
+        row=m._get(db,identifier,'leader_recording',user,creator_only=True)
+        key,signature,replay=m._request(db,user,'recording-attention-resolved:'+identifier,body)
+        if replay is not None:return replay
+        if row.version!=body.version:m.fail('VERSION_CONFLICT',409)
+        value=unpack(row);active(value);flow=value.get('workflow') or {}
+        if flow.get('state')!='needs_attention' or flow.get('code') not in {'MODEL_ATTENTION_REQUIRED','MULTI_ACTION_REVIEW_REQUIRED'}:m.fail('RECORDING_NOT_AWAITING_ATTENTION',409)
+        if len(set(body.task_ids))!=len(body.task_ids) or len(body.task_ids)>len((flow.get('attention') or {}).get('actions') or []):m.fail('ATTENTION_TASKS_INVALID',422)
+        for tid in body.task_ids:m._get(db,tid,'task',user,creator_only=True)
+        flow.update(state='succeeded',phase='complete',code='ATTENTION_RESOLVED_BY_ITEMS',resolved_task_ids=body.task_ids,resolved_at=now())
+        value['workflow']=flow;value['updated_at']=now()
+        m._cas(db,row,row.version,value)
+        m._audit(db,'recording_attention_resolved',user,row.id,details={'task_ids':body.task_ids,'tasks_created':False})
+        return m._finish(db,key,signature,{'recording':recording_view(row,db,user),'operation':'attention_resolved','external_notifications_sent':False})
 
     @app.post('/api/v1/leader/recordings/{identifier}/restore')
     def restore(identifier:str,body:Restore,user=Depends(auth),db=Depends(m.dbdep)):

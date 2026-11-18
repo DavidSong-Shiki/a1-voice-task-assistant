@@ -62,6 +62,8 @@ def extend(view,db,user,*,detail=False):
     else:workflow={'state':'awaiting_audio' if not view.get('sha256') else 'blocked','phase':None,'code':None if not view.get('sha256') else 'LEGACY_RECORDING_NOT_QUEUED','evidence_kind':'not_automatically_processed','deadline_at':None}
     if workflow['state']=='processing' and workflow.get('phase')=='queued' and workflow.get('queue_deadline_epoch',float('inf'))<time.time():workflow.update(state='failed',code='QUEUE_TIMEOUT')
     elif workflow['state']=='processing' and workflow.get('deadline_epoch',float('inf'))<time.time():workflow.update(state='unknown',code='PROCESSING_INTERRUPTED_OR_DEADLINE')
+    if workflow.get('code')=='ATTENTION_RESOLVED_BY_ITEMS':
+        dispatch={'state':'dispatched_by_items','scope':'workbench_only','resource_ids':workflow.get('resolved_task_ids',[]),'revision':0,'notifications_sent':False}
     workflow.setdefault('phase',None)
     workflow.update(terminal=workflow['state'] in TERMINAL,retry_allowed=False)
     if workflow.get('person_selection'):
