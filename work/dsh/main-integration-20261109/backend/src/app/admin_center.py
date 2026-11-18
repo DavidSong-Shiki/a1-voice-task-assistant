@@ -2623,6 +2623,9 @@ def register(app, *, auth):
         rows.sort(key=lambda item: item['at'] or '', reverse=True)
         return rows
 
+    from app.native_audio_probe import register as register_native_audio
+    register_native_audio(app, admin_user)
+
     return {'assignable': assignable, 'member_access': member_access, 'observe_outcome': observe_outcome}
 
 

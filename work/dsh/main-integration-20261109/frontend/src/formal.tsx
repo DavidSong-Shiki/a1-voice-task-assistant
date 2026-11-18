@@ -33,6 +33,7 @@ import './unified-completion.css';
 import './controls.css';
 import {UnifiedProfile} from './unified-profile';
 
+const NativeAudioProbe=lazy(()=>import('./native-audio-probe'));
 const TaskDetail=lazy(()=>import('./formal-features').then(m=>({default:m.TaskDetail})));
 const PersonSelection=lazy(()=>import('./formal-features').then(m=>({default:m.PersonSelection})));
 const Messages=lazy(()=>import('./formal-features').then(m=>({default:m.Messages})));
@@ -241,6 +242,7 @@ function Workspace({api,session,config,theme,preference,chooseTheme,logout,logou
     return ()=>{alive=false;clearTimeout(timer);};
   },[api,binding,canRecord,audioReadAttempt]);
   const active = tab === 'more' || fromMore ? 'more' : tab;
+  const [nativeAudioOpen,setNativeAudioOpen]=useState(false);
   const [adminAccess,setAdminAccess]=useState<'checking'|'allowed'|'denied'>(()=>session.capabilities?.can_open_admin===true?'allowed':'denied');
   useLayoutEffect(()=>{
     if(tab!=='more')return;
@@ -424,7 +426,7 @@ function Workspace({api,session,config,theme,preference,chooseTheme,logout,logou
         {tab==='drafts' && <DraftList {...{api,tick,refresh,open,session}}/>}
         {tab==='history' && <HistoryList {...{api,tick,refresh,open}}/>}
         {tab==='more' && <div className="more-page"><UnifiedProfile api={api} session={session} open={open}/>
-          {adminAccess==='allowed'&&<><h2 className="more-group-title">管理</h2><div className="more-group"><a className="more-admin-link" href="/admin/"><span className="more-icon"><Settings2 size={20}/></span><span className="more-copy"><strong>管理面板</strong><small>成员权限、任务数据与运行状态</small></span><ChevronRight size={17}/></a></div></>}
+          {adminAccess==='allowed'&&<><h2 className="more-group-title">管理</h2><div className="more-group"><a className="more-admin-link" href="/admin/"><span className="more-icon"><Settings2 size={20}/></span><span className="more-copy"><strong>管理面板</strong><small>成员权限、任务数据与运行状态</small></span><ChevronRight size={17}/></a><button onClick={()=>setNativeAudioOpen(value=>!value)} aria-expanded={nativeAudioOpen}><span className="more-icon"><AudioLines size={20}/></span><span className="more-copy"><strong>原生录音试验</strong><small>仅负责人 · 钉钉真机可行性验证</small></span><ChevronRight size={17}/></button></div>{nativeAudioOpen&&<NativeAudioProbe api={api}/>}</>}
           <h2 className="more-group-title">工作记录</h2><div className="more-group">{(['records','drafts','history','attention','notifications'] as Tab[]).map(key=>{const [label,Icon]=tabs[key];return <button key={key} onClick={()=>go(key,true)}><span className="more-icon"><Icon size={20}/></span><span className="more-copy"><strong>{label}</strong></span><ChevronRight size={17}/></button>;})}</div>
           <h2 className="more-group-title">偏好与帮助</h2><div className="more-group"><button onClick={()=>setAccessHelp(true)}><span className="more-icon"><ShieldCheck size={20}/></span><span className="more-copy"><strong>账号与访问状态</strong><small>登录、目录和功能权限说明</small></span><ChevronRight size={17}/></button>
           <button onClick={()=>setRecordHelp(true)}><span className="more-icon"><Info size={20}/></span><span className="more-copy"><strong>录音使用说明</strong><small>录音、取消与保存的操作方式</small></span><ChevronRight size={17}/></button><button onClick={()=>setAppearanceOpen(true)}><span className="more-icon">{theme==='dark'?<Moon size={20}/>:<Sun size={20}/>}</span><span className="more-copy"><strong>外观</strong><small>{themeLabels[preference]}</small></span><ChevronRight size={17}/></button>
