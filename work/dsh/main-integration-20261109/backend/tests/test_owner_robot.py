@@ -98,7 +98,8 @@ def test_shared_quota_cross_channel_claim_no_replay_and_exact_query(employee, mo
     assert result['provider_task_id'] is None
     card = json.loads(json.loads(calls[-1].content)['msgParam'])
     assert parse_qs(urlsplit(card['singleURL']).query)['redirect_url'][0].endswith('/employee/?task_id=' + task['id'])
-    assert card['text'] == '## 新任务待接收\n\n任务：' + task['title']
+    assert card['text'].split('\n\n[遇到问题？点此反馈](', 1)[0] == '## 新任务待接收\n\n任务：' + task['title']
+    assert '/app/?feedback=1' in card['text']
     monkeypatch.setattr(robot, 'RobotNotice', lambda code: reader if code == 'SYNTHETIC-ROBOT' else None)
     latest = next(row for row in outboxes() if row[0] == new[0])
     assert latest[2]['provider_task_id'] == QUERY_KEY

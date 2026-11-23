@@ -111,7 +111,7 @@ def test_explicit_daily_opt_in_mock_unknown_and_same_request_lookup(employee):
     wire = next(r for r in calls if r.url.path.endswith('/asyncsend_v2'))
     assert json.loads(wire.content)['msg']['action_card']['single_url'].endswith('/employee/?task_id=' + task['id'])
     card = json.loads(wire.content)['msg']['action_card']
-    assert card['markdown'] == '## 领导补充指令\n\n任务：' + task['title']
+    assert card['markdown'].split('\n\n[遇到问题？点此反馈](', 1)[0] == '## 领导补充指令\n\n任务：' + task['title']
     assert '合成私密指令' not in wire.content.decode()
     receipt = path(task) + '/receipts/' + first_req['idempotency_key']
     assert ok(c.get(receipt))['push']['state'] == 'unknown'

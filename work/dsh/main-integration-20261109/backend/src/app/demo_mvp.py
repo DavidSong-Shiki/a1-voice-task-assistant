@@ -664,12 +664,13 @@ async def workflow_lifespan(application):
     from app.archive_scheduler import loop as archive_loop
     task=asyncio.create_task(recover(application))
     text=asyncio.create_task(recover_text(application))
+    from app.user_feedback import feedback_sweep;feedback=asyncio.create_task(feedback_sweep())
     attachments=asyncio.create_task(sweep())
     archive=asyncio.create_task(archive_loop())
     try:yield
     finally:
-        for worker in (task,text,attachments,archive):worker.cancel()
-        await asyncio.gather(task,text,attachments,archive,return_exceptions=True)
+        for worker in (task,text,attachments,archive,feedback):worker.cancel()
+        await asyncio.gather(task,text,attachments,archive,feedback,return_exceptions=True)
 
 def build_app(*,instance_id:str,personal_code_resolver=None,recording_transcriber=None,recording_analyzer=None,employee_profile_provider=None):
     if not isinstance(instance_id,str) or not instance_id:raise ValueError('INSTANCE_REQUIRED')

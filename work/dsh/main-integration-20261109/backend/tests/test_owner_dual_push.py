@@ -163,7 +163,7 @@ def test_all_event_previews_use_visible_headings_and_role_bound_links(employee):
   card=payload['msg']['action_card']
   expected=(f'## {push.BRIEF[kind]}\n\n领导已确认「合成任务名」完成，任务已正式结束。可在 A1 中归档。'
             if kind=='accepted' else f'## {push.BRIEF[kind]}\n\n任务：合成任务名')
-  assert card['markdown']==expected
+  assert card['markdown'].split('\n\n[遇到问题？点此反馈](', 1)[0]==expected
   assert card['single_title']=='查看任务'
   assert 'PRIVATE' not in raw and payload['msg']['action_card']['single_url'].endswith('/'+role+'/?task_id='+identifier)
   assert payload['userid_list']==cfg['owner_user_id'] and payload['to_all_user'] is False
@@ -185,9 +185,9 @@ def test_member_departed_card_preview(employee):
   preview={**event,**fields}
   payload=push.wire_payload(cfg,{'agent_id':123},preview);raw=json.dumps(payload)
   card=payload['msg']['action_card']
-  if not fields:assert card['markdown']==expected
+  if not fields:assert card['markdown'].split('\n\n[遇到问题？点此反馈](', 1)[0]==expected
   elif fields['departed_member_name']=='合成*[同事]':
-   assert card['markdown']==expected.replace('合成同事',r'合成\*\[同事\]')
+   assert card['markdown'].split('\n\n[遇到问题？点此反馈](', 1)[0]==expected.replace('合成同事',r'合成\*\[同事\]')
   else:
    assert '任务名称暂不可用' not in card['markdown'] and '该同事已确认离职' in card['markdown']
    assert '已于' not in card['markdown'] and '未设截止时间' in card['markdown']

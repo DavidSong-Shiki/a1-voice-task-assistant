@@ -405,7 +405,7 @@ async def sweep():
         await asyncio.sleep(300)
 
 
-async def stream_upload(req,path,maximum):
+async def stream_upload(req,path,maximum,timeout=60):
     length=req.headers.get('content-length')
     if length is not None:
         if not length.isascii() or not length.isdecimal() or len(length)>10:
@@ -415,7 +415,7 @@ async def stream_upload(req,path,maximum):
     size=0
     checksum=hashlib.sha256()
     try:
-        async with asyncio.timeout(60):
+        async with asyncio.timeout(timeout):
             with path.open('wb') as file:
                 async for chunk in req.stream():
                     size+=len(chunk)

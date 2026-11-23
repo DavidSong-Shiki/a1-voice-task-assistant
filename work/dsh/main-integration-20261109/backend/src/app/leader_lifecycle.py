@@ -172,3 +172,6 @@ def register(app,employee_auth):
 
  from app import unified_tasks
  unified_tasks.register(app,snapshot_owner,employee_auth)
+
+ from app import user_feedback
+ user_feedback.register(app,owner)

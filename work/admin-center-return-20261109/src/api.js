@@ -54,6 +54,10 @@ const query = (params) => {
 };
 
 export const api = {
+  feedbackSummary: (signal) => request(admin + '/feedback/summary', { signal }),
+  feedbackList: (params, signal) => request(admin + '/feedback' + query(params), { signal }),
+  feedbackDetail: (id, signal) => request(admin + '/feedback/' + encodeURIComponent(id), { signal }),
+  feedbackStatus: (id, body) => request(admin + '/feedback/' + encodeURIComponent(id) + '/status', { method: 'POST', body }),
   logout: () => request(admin + '/auth/logout', { method: 'POST' }),
   model: () => request(admin + '/model'),
   activateModel: (body) => request(admin + '/model/activate', { method: 'POST', body }),

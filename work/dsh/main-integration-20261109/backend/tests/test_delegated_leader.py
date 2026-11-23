@@ -265,9 +265,9 @@ def test_two_way_owner_scope_peer_employee_and_role_routed_notices(employee):
             assert card['title']=='A1：'+owner_push.BRIEF[event['type']]
             if event['type']=='accepted':
                 assert card['markdown'].startswith('## 任务已验收完成\n\n')
-                assert card['markdown'].endswith('已确认「双向合成检查」完成，任务已正式结束。可在 A1 中归档。')
+                assert card['markdown'].split('\n\n[遇到问题？点此反馈](', 1)[0].endswith('已确认「双向合成检查」完成，任务已正式结束。可在 A1 中归档。')
             else:
-                assert card['markdown'].endswith('任务：双向合成检查')
+                assert card['markdown'].split('\n\n[遇到问题？点此反馈](', 1)[0].endswith('任务：双向合成检查')
             assert '合成成果' not in card['markdown']
         assignment=next(row for row in boxes if unpack(row)['event_type']=='assignment')
         assignment_id,assignment_version=assignment.id,assignment.version
@@ -281,7 +281,7 @@ def test_two_way_owner_scope_peer_employee_and_role_routed_notices(employee):
         payload=json.loads(request.content)
         sends.append(payload)
         assert payload['userid_list']==peer_native and payload['to_all_user'] is False
-        assert payload['msg']['action_card']['markdown'].endswith('任务：双向合成检查')
+        assert payload['msg']['action_card']['markdown'].split('\n\n[遇到问题？点此反馈](', 1)[0].endswith('任务：双向合成检查')
         return httpx.Response(200,json={'errcode':0,'task_id':811})
     sender=owner_push.DingTalkNotice(transport=httpx.MockTransport(transport))
     sent=asyncio.run(owner_push.dispatch_one(assignment_id,assignment_version,sender=sender))

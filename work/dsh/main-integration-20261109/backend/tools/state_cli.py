@@ -23,7 +23,7 @@ BUSINESS = frozenset({'input','task','task_request','mvp_source','mvp_idempotenc
 PERSONAL_IDENTITIES=frozenset({'personal_session','personal_login_challenge','personal_auth_code','personal_rate','personal_auth_audit','capture_pairing','capture_lease','capture_idempotency'})
 ATTENTION_BUSINESS=frozenset({'leader_attention_state','leader_attention_event'})
 PERSONAL_LEADER_GRANT='personal_leader_grant'
-ADMIN_BUSINESS=frozenset({'admin_access','admin_member_policy','admin_settings','admin_audit','admin_recording_observation','admin_member_employment','admin_departure_case'})
+ADMIN_BUSINESS=frozenset({'user_feedback','user_feedback_file','admin_access','admin_member_policy','admin_settings','admin_audit','admin_recording_observation','admin_member_employment','admin_departure_case'})
 # Text dispatch records share the existing personal provenance and owner-scope checks.
 PERSONAL_BUSINESS=ATTENTION_BUSINESS|{'task_attachment',PERSONAL_LEADER_GRANT,'text_command','assignment'}|ADMIN_BUSINESS
 try:

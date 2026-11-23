@@ -2656,6 +2656,8 @@ def register(app, *, auth):
     admin_password.register(app)
     from app import admin_model
     admin_model.register(app, admin_user)
+    from app import user_feedback
+    user_feedback.register_admin(app, admin_user)
     return {'assignable': assignable, 'member_access': member_access, 'observe_outcome': observe_outcome}
 
 

@@ -3,12 +3,13 @@ import { createRoot } from 'react-dom/client';
 import {
   Activity, ArrowLeft, ArrowUpRight, Building2, ChartNoAxesCombined, Check, CheckCheck, CheckCircle2, ChevronRight,
   ClipboardList, Clock3, Download, History, Inbox, Info, LayoutDashboard, Loader2, LogOut,
-  Cpu, Eye, EyeOff, Moon, RefreshCw, Search, Settings2, ShieldCheck, Sun, TriangleAlert, UserCheck, Users, UserX, X,
+  Cpu, Eye, EyeOff, MessageSquareWarning, Moon, RefreshCw, Search, Settings2, ShieldCheck, Sun, TriangleAlert, UserCheck, Users, UserX, X,
 } from 'lucide-react';
 import { api, ApiError, download } from './api';
 import { loginWithPassword } from './auth';
 import { bytes, clockLabel, labels, timeLabel, tone, employmentError } from './format';
 import Operations from './Operations';
+import Feedback from './feedback';
 import { Employment, EmploymentSummary } from './departure';
 import './style.css';
 
@@ -17,6 +18,7 @@ const PAGES = [
   ['people', '人员与权限', Users],
   ['data', '任务与数据', ChartNoAxesCombined],
   ['runs', '运行状态', Activity],
+  ['feedback', '问题反馈', MessageSquareWarning],
   ['model', '模型与密钥', Cpu],
   ['settings', '设置与记录', Settings2],
 ];
@@ -739,6 +741,7 @@ export default function App() {
   const [busy, setBusy] = useState(false);
   const [session, setSession] = useState(null);
   const [overview, setOverview] = useState(null);
+  const [feedbackCount, setFeedbackCount] = useState(null);
   const [settings, setSettings] = useState(null);
   const [page, setPage] = useState(() => (PAGES.some(([id]) => id === location.hash.slice(1)) ? location.hash.slice(1) : 'overview'));
   const [theme, setTheme] = useState(() => localStorage.getItem('a1-admin-theme') || 'light');
@@ -797,6 +800,22 @@ export default function App() {
       setPhase('disabled');
     }
   }, []);
+
+  useEffect(() => {
+    if (phase !== 'ready') return;
+    const controller = new AbortController();
+    const refresh = () => api.feedbackSummary(controller.signal).then(value => {
+      if (!controller.signal.aborted) setFeedbackCount(value.open_count);
+    }).catch(problem => {
+      if (!controller.signal.aborted) {
+        setFeedbackCount(null);
+        authError(problem);
+      }
+    });
+    refresh();
+    const timer = setInterval(refresh, 60000);
+    return () => { controller.abort(); clearInterval(timer); };
+  }, [phase, page, authError]);
 
   const members = useList(memberLoader, { query: '', department: '', status: 'all' }, authError, phase === 'ready');
   const tasks = useList(taskLoader, { days, department: '', status: 'all', query: '', scope: 'all' }, authError, phase === 'ready');
@@ -1182,6 +1201,7 @@ export default function App() {
     <>{PAGES.map(([id, label, Icon]) => (
       <a key={id} href={'#' + id} onClick={navLink(id)} aria-current={page === id ? 'page' : undefined} className={page === id ? 'active' : ''}>
         <Icon size={20} /><span>{label}</span>
+        {id === 'feedback' && feedbackCount > 0 && <b aria-label={`${feedbackCount} 条待处理反馈`}>{feedbackCount}</b>}
         {id === 'people' && pending > 0 && <b>{pending}</b>}
         {id === 'runs' && attention.dispatch_issues > 0 && <b>{attention.dispatch_issues}</b>}
       </a>
@@ -1232,6 +1252,7 @@ export default function App() {
                 people: '人员与权限',
                 data: '任务与数据',
                 runs: '运行状态',
+                feedback: '问题反馈',
                 model: '模型与密钥',
                 settings: '设置与操作记录',
               })[page]}</h1>
@@ -1240,6 +1261,7 @@ export default function App() {
                 people: '决定谁能使用、能做什么，以及能看到哪些数据。',
                 data: '查看任务进展，找到需要关注的人和事。',
                 runs: '区分任务处理与消息通知，及时发现异常。',
+                feedback: '员工在工作台提交的问题和建议',
                 model: '录音整理和自然语言下派使用的大模型。修改后立即对新请求生效。',
                 settings: '统一公司使用规则，让每一次调整都有记录。',
               })[page]}</p>
@@ -1257,6 +1279,7 @@ export default function App() {
             </div>
           </div>
 
+          {page === 'feedback' && <Feedback Badge={Badge} Empty={Empty} Dialog={Dialog} openCount={feedbackCount} onCount={setFeedbackCount} onAuthError={authError} />}
           {page === 'model' && <ModelSettings onToast={tell} onAuthError={authError} />}
           {page === 'overview' && (overviewLoad.loading || overviewLoad.error || !overview) && <section className="panel" aria-live="polite">
             <Section title={overviewLoad.error ? '管理数据暂未加载' : '正在读取管理数据'} />

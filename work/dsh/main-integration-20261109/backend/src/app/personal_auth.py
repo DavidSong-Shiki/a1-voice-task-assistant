@@ -129,6 +129,9 @@ def member_allowed(method,path):
     if path=='/api/v1/leader/native-audio/config':return method=='GET'
     if re.fullmatch(r'/api/v1/leader/recordings/'+uid+r'/native-audio',path):return method=='POST'
     if method=='GET' and (path=='/api/v1/tasks' or re.fullmatch('/api/v1/tasks/'+uid,path)):return True
+    if method=='GET' and path in ('/api/v1/feedback/capabilities','/api/v1/feedback/mine'):return True
+    if method=='POST' and path=='/api/v1/feedback':return True
+    if method in ('PUT','DELETE') and re.fullmatch('/api/v1/feedback/files/'+uid,path):return True
     if method in ('GET','POST') and re.fullmatch('/api/v1/leader/tasks/'+uid+'/departure-resolution',path):return True
     if path in ('/api/v1/auth/session','/api/v1/auth/logout'):return True
     if path.startswith('/api/v1/employee/'):return True
@@ -162,6 +165,9 @@ def delegate_allowed(method,path):
     if path=='/api/v1/leader/native-audio/config':return method=='GET'
     if re.fullmatch(r'/api/v1/leader/recordings/'+uid+r'/native-audio',path):return method=='POST'
     if method=='GET' and (path=='/api/v1/tasks' or re.fullmatch('/api/v1/tasks/'+uid,path)):return True
+    if method=='GET' and path in ('/api/v1/feedback/capabilities','/api/v1/feedback/mine'):return True
+    if method=='POST' and path=='/api/v1/feedback':return True
+    if method in ('PUT','DELETE') and re.fullmatch('/api/v1/feedback/files/'+uid,path):return True
     if method in ('GET','POST') and re.fullmatch('/api/v1/leader/tasks/'+uid+'/departure-resolution',path):return True
     if path in ('/api/v1/auth/session','/api/v1/auth/logout'):return True
     if path.startswith('/api/v1/demo-mvp/'):
@@ -205,6 +211,9 @@ def allowed(method,path):
     if path=='/api/v1/leader/native-audio/config':return method=='GET'
     if re.fullmatch(r'/api/v1/leader/recordings/'+uid+r'/native-audio',path):return method=='POST'
     if method=='GET' and (path=='/api/v1/tasks' or re.fullmatch('/api/v1/tasks/'+uid,path)):return True
+    if method=='GET' and path in ('/api/v1/feedback/capabilities','/api/v1/feedback/mine'):return True
+    if method=='POST' and path=='/api/v1/feedback':return True
+    if method in ('PUT','DELETE') and re.fullmatch('/api/v1/feedback/files/'+uid,path):return True
     if method in ('GET','POST') and re.fullmatch('/api/v1/leader/tasks/'+uid+'/departure-resolution',path):return True
     if method=='GET' and path in ('/api/v1/leader/revision','/api/v1/employee/revision','/api/v1/leader/workbench-snapshot'):return True
     if method=='GET' and (path in ('/api/v1/leader/messages','/api/v1/leader/push/status','/api/v1/leader/push/receipts','/api/v1/employee/push/status','/api/v1/employee/push/receipts') or re.fullmatch('/api/v1/leader/tasks/'+uid+'/review-receipts/'+uid,path)):return True
@@ -285,10 +294,12 @@ def install(app,*,identity_resolver=None):
                     raw=req.method=='PUT' and re.fullmatch(r'/api/v1/(?:leader|capture)/recordings/[a-f0-9-]{36}/audio',path)
                     from app.task_attachments import ROUTE
                     raw=raw or req.method in ('PUT','DELETE') and re.fullmatch(ROUTE,path)
+                    raw=raw or req.method in ('PUT','DELETE') and re.fullmatch(r'/api/v1/feedback/files/[a-f0-9-]{36}',path)
                     if not raw and not req.headers.get('content-type','').lower().startswith('application/json'):fail('JSON_REQUIRED',415)
             response=await call_next(req)
         except m.HTTPException as error:response=JSONResponse({'error':{'code':str(error.detail),'message':str(error.detail)}},status_code=error.status_code)
-        response.headers.update({'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer','X-Frame-Options':'DENY'})
+        feedback_download=req.method=='GET' and re.fullmatch(r'/api/v1/admin/feedback/[a-f0-9-]{36}/files/[a-f0-9-]{36}',req.url.path)
+        response.headers.update({'Cache-Control':'private, no-store' if feedback_download else 'no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer','X-Frame-Options':'DENY'})
         return response
 
     @app.get('/assets/dingtalk-sdk.js')

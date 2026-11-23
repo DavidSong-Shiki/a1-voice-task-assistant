@@ -387,6 +387,7 @@ def wire_payload(cfg,p,event):
             '」完成，任务已正式结束。可在 A1 中归档。')
  else:
   markdown='## '+heading+'\n\n任务：'+card_task_name(event.get('task_title'))
+ markdown+='\n\n[遇到问题？点此反馈]('+cfg['public_origin']+'/app/?feedback=1)'
  return {'agent_id':p['agent_id'],'userid_list':recipient,'to_all_user':False,'enable_id_trans':False,'msg':{'msgtype':'action_card','action_card':{'title':'A1：'+heading,'markdown':markdown,'single_title':'查看任务','single_url':cfg['public_origin']+('/app/?task_id=' if event['type']=='member_departed' else '/'+role+'/?task_id=')+identifier}}}
 
 class DingTalkNotice:

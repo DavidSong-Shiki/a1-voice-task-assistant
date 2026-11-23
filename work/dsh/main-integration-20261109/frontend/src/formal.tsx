@@ -4,7 +4,7 @@ import {ArchivePromptSheet} from './archive-prompt';
 import {Suspense,lazy,useCallback,useEffect,useLayoutEffect,useMemo,useRef,useState,type FormEvent,type MouseEvent,type ReactNode} from 'react';
 import {Button,Toast} from 'antd-mobile';
 import {createRoot} from 'react-dom/client';
-import {Activity,Archive,ArrowLeft,ArrowRight,ArrowUpRight,AudioLines,Bell,ChevronDown,ChevronLeft,ChevronRight,Download,FileText,History,Info,ListTodo,LogOut,Menu,MessageSquare,Moon,Plus,RefreshCw,Search,Settings2,ShieldCheck,SlidersHorizontal,Sun,TriangleAlert,Users,X} from 'lucide-react';
+import {Activity,Archive,ArrowLeft,ArrowRight,ArrowUpRight,AudioLines,Bell,ChevronDown,ChevronLeft,ChevronRight,Download,FileText,History,Info,ListTodo,LogOut,Menu,MessageSquare,MessageSquareWarning,Moon,Plus,RefreshCw,Search,Settings2,ShieldCheck,SlidersHorizontal,Sun,TriangleAlert,Users,X} from 'lucide-react';
 import {createPersonalLoginFlow,loginAvailability,loadSDK,preloadLoginSDK,readBootstrap} from './baseline/personal-auth.js';
 import {parseTaskLink} from './baseline/task-link.js';
 import {ApiError,isMember,scopedDirectory,FormalApi,leader,idPath,type Config,type Session} from './formal-api';
@@ -34,6 +34,7 @@ import './unified-completion.css';
 import './controls.css';
 import {UnifiedProfile} from './unified-profile';
 
+const Feedback=lazy(()=>import('./feedback'));
 const NativeAudioProbe=lazy(()=>import('./native-audio-probe'));
 const TaskDetail=lazy(()=>import('./formal-features').then(m=>({default:m.TaskDetail})));
 const PersonSelection=lazy(()=>import('./formal-features').then(m=>({default:m.PersonSelection})));
@@ -199,6 +200,7 @@ function Workspace({api,session,config,theme,preference,chooseTheme,logout,logou
   useEffect(()=>()=>clearTimeout(searchTimer.current),[]);
   const [recordHelp,setRecordHelp]=useState(false);
   const [accessHelp,setAccessHelp]=useState(false);
+  const [feedbackOpen,setFeedbackOpen]=useState(()=>new URLSearchParams(location.search).get('feedback')==='1');
   const [appearanceOpen,setAppearanceOpen]=useState(false);
   const navigation=useFormalHistory<Tab>({tab:pageFromHash(),target:initialTarget,fromMore:false,search:''},main,session.actor_binding_sha256??'');
   const {tab,target,fromMore,search,filterState}=navigation.route;
@@ -281,6 +283,7 @@ function Workspace({api,session,config,theme,preference,chooseTheme,logout,logou
   function doBack() {
     if (appearanceOpen) {setAppearanceOpen(false);return;}
     if (filtersOpen) {setFiltersOpen(false);return;}
+    if (feedbackOpen) {setFeedbackOpen(false);return;}
     if (accessHelp) {setAccessHelp(false);return;}
     if (recordHelp) {setRecordHelp(false);return;}
     if (audioHelp) {setAudioHelp(false);return;}
@@ -290,7 +293,7 @@ function Workspace({api,session,config,theme,preference,chooseTheme,logout,logou
     else if (fromMore) go('more');
     else go('overview');
   }
-  useEdgeBack(back,Boolean(audioHelp || compose || appearanceOpen || recordHelp || accessHelp || filtersOpen || target || tab!=='overview'));
+  useEdgeBack(back,Boolean(audioHelp || compose || appearanceOpen || recordHelp || accessHelp || feedbackOpen || filtersOpen || target || tab!=='overview'));
   function applySearch(value:string) {
     clearTimeout(searchTimer.current);
     if(usesLocalSearch(tab)){
@@ -385,7 +388,7 @@ function Workspace({api,session,config,theme,preference,chooseTheme,logout,logou
   const [promptSingle,setPromptSingle]=useState(false);
   const promptItems=prompts.value?.items??[];
   const promptKey=promptItems.map(item=>item.id).join('|');
-  const promptBlocked=Boolean(target||compose||recordHelp||accessHelp||appearanceOpen||audioHelp||retainedOpen||filtersOpen||sheetTarget||employeeId||audio||movingAudio||upload.busy);
+  const promptBlocked=Boolean(target||compose||recordHelp||accessHelp||feedbackOpen||appearanceOpen||audioHelp||retainedOpen||filtersOpen||sheetTarget||employeeId||audio||movingAudio||upload.busy);
   useEffect(()=>{
     if(!promptKey||promptBlocked||promptOpen||promptDismissedKey===promptKey)return;
     if(document.documentElement.classList.contains('formal-recording-lock'))return;
@@ -451,17 +454,18 @@ function Workspace({api,session,config,theme,preference,chooseTheme,logout,logou
         {tab==='more' && <div className="more-page"><UnifiedProfile api={api} session={session} open={open}/>
           {adminAccess==='allowed'&&<><h2 className="more-group-title">管理</h2><div className="more-group"><a className="more-admin-link" href="/admin/"><span className="more-icon"><Settings2 size={20}/></span><span className="more-copy"><strong>管理面板</strong><small>成员权限、任务数据与运行状态</small></span><ChevronRight size={17}/></a><button onClick={()=>setNativeAudioOpen(value=>!value)} aria-expanded={nativeAudioOpen}><span className="more-icon"><AudioLines size={20}/></span><span className="more-copy"><strong>原生录音试验</strong><small>仅负责人 · 钉钉真机可行性验证</small></span><ChevronRight size={17}/></button></div>{nativeAudioOpen&&<NativeAudioProbe api={api}/>}</>}
           <h2 className="more-group-title">工作记录</h2><div className="more-group">{(['records','drafts','history','attention','notifications'] as Tab[]).map(key=>{const [label,Icon]=tabs[key];return <button key={key} onClick={()=>go(key,true)}><span className="more-icon"><Icon size={20}/></span><span className="more-copy"><strong>{label}</strong></span><ChevronRight size={17}/></button>;})}</div>
-          <h2 className="more-group-title">偏好与帮助</h2><div className="more-group"><button onClick={()=>setAccessHelp(true)}><span className="more-icon"><ShieldCheck size={20}/></span><span className="more-copy"><strong>账号与访问状态</strong><small>登录、目录和功能权限说明</small></span><ChevronRight size={17}/></button>
+          <h2 className="more-group-title">偏好与帮助</h2><div className="more-group"><button onClick={()=>setFeedbackOpen(true)}><span className="more-icon"><MessageSquareWarning size={20}/></span><span className="more-copy"><strong>反馈问题</strong><small>遇到问题或有建议，发文字、截图、视频给管理员</small></span><ChevronRight size={17}/></button><button onClick={()=>setAccessHelp(true)}><span className="more-icon"><ShieldCheck size={20}/></span><span className="more-copy"><strong>账号与访问状态</strong><small>登录、目录和功能权限说明</small></span><ChevronRight size={17}/></button>
           <button onClick={()=>setRecordHelp(true)}><span className="more-icon"><Info size={20}/></span><span className="more-copy"><strong>录音使用说明</strong><small>录音、取消与保存的操作方式</small></span><ChevronRight size={17}/></button><button onClick={()=>setAppearanceOpen(true)}><span className="more-icon">{theme==='dark'?<Moon size={20}/>:<Sun size={20}/>}</span><span className="more-copy"><strong>外观</strong><small>{themeLabels[preference]}</small></span><ChevronRight size={17}/></button>
           </div>
           <button className="more-logout" onClick={logout}>退出登录</button></div>}
         </Suspense>
       </div>
     </main></div>
-    {canRecord&&inlineTarget?.kind!=='input'&&<HoldRecorder native={{available:nativeReady,onNative:handleNative}} onAudio={handleAudio} onText={()=>{if (canText) setCompose(true);}} textAvailable={canText} recovery={nativeUploading?{label:'录音上传中…',onOpen:()=>{}}:audio?{label:upload.busy?'录音上传中 · 查看进度':'有录音待核对 · 点击处理',onOpen:()=>setAudioHelp(true)}:audioStoreError?{label:'草稿读取失败 · 点击重试',onOpen:()=>setAudioReadAttempt(n=>n+1)}:!audioReady?{label:'正在读取录音草稿…',onOpen:()=>{}}:undefined} paused={Boolean(upload.busy || !audioReady || movingAudio || retainedOpen || compose || sheetTarget || employeeId || recordHelp || accessHelp || appearanceOpen || filtersOpen || audio)} formal/>}
+    {canRecord&&inlineTarget?.kind!=='input'&&<HoldRecorder native={{available:nativeReady,onNative:handleNative}} onAudio={handleAudio} onText={()=>{if (canText) setCompose(true);}} textAvailable={canText} recovery={nativeUploading?{label:'录音上传中…',onOpen:()=>{}}:audio?{label:upload.busy?'录音上传中 · 查看进度':'有录音待核对 · 点击处理',onOpen:()=>setAudioHelp(true)}:audioStoreError?{label:'草稿读取失败 · 点击重试',onOpen:()=>setAudioReadAttempt(n=>n+1)}:!audioReady?{label:'正在读取录音草稿…',onOpen:()=>{}}:undefined} paused={Boolean(upload.busy || !audioReady || movingAudio || retainedOpen || compose || sheetTarget || employeeId || recordHelp || accessHelp || feedbackOpen || appearanceOpen || filtersOpen || audio)} formal/>}
     {!canRecord&&canText&&inlineTarget?.kind!=='input'&&<button className="formal-mobile-text formal-primary" onClick={()=>setCompose(true)}>文字指令</button>}
     <nav className="mobile-tabs" aria-label="主要导航">{([['overview','概览'],['tasks','任务'],['messages','消息'],['people','团队'],['more','更多']] as [Tab,string][]).map(([key,label])=>{const Icon=tabs[key][1];return <a key={key} href={location.pathname+'#page='+key} className={active===key?'active':''} aria-current={active===key?'page':undefined} onClick={event=>navigateLink(event,()=>guardLeave(()=>go(key)))}><Icon aria-hidden="true" size={21}/><span>{label}</span></a>;})}</nav>
     </div>
+    {feedbackOpen&&<Suspense fallback={null}><Feedback api={api} onClose={()=>setFeedbackOpen(false)}/></Suspense>}
     <Popup visible={retainedOpen} position="bottom" bodyClassName="sheet-popup" onMaskClick={()=>{if(!movingAudio)setRetainedOpen(false);}} destroyOnClose>
       <div className="modal-shell"><div className="modal-head"><div><small>本机保存</small><h2>保留的录音草稿</h2></div><button className="icon-button" aria-label="关闭保留草稿" disabled={movingAudio} onClick={()=>setRetainedOpen(false)}><X size={21}/></button></div>
       <div className="modal-content formal-form"><p>恢复只打开原草稿，不会自动上传或下派。当前有待处理录音时，请先保留或核对它。</p>{audioStoreError&&<p role="alert">{audioStoreError}</p>}{retainedAudio.map(({key,draft})=><section className="panel formal-panel" key={key}><p>{draft.createdAt?new Date(draft.createdAt).toLocaleString('zh-CN'):'之前的录音'} · {draft.seconds} 秒</p><p>{draft.blob.size.toLocaleString()} 字节{draft.blob.size===0?' · 无有效音频':''}</p><button className="audio-action" disabled={movingAudio||!!audio||upload.busy} onClick={()=>void retainOrRestore(draft,key)}><RefreshCw size={18} aria-hidden="true"/>恢复并核对</button><AudioDraftDelete disabled={movingAudio||upload.busy} onDelete={()=>removeLocalAudio(draft,key)}/></section>)}</div></div>
