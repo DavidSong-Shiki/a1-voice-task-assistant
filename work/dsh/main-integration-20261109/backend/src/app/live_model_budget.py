@@ -35,6 +35,7 @@ def connect(file):
  try:
   db=sqlite3.connect(str(file),timeout=5,isolation_level=None);db.row_factory=sqlite3.Row
   db.execute('PRAGMA synchronous=FULL');db.execute('BEGIN IMMEDIATE')
+  if 'pricing_json' not in {r[1] for r in db.execute('PRAGMA table_info(attempts)')}:db.execute('ALTER TABLE attempts ADD COLUMN pricing_json TEXT')
   yield db
   db.commit()
  except ModelError:raise
@@ -90,15 +91,23 @@ def initialize(file,cfg):
  claim['state']='initialized';write_marker(marker,claim,replace=True)
  return summary(file,cfg)
 
+def charge(prompt,completion,pricing_json=None):
+ if pricing_json is None:return prompt*INPUT_RATE+completion*OUTPUT_RATE
+ try:
+  p=json.loads(pricing_json)
+  if not isinstance(p,dict) or set(p)!={'provider','model','in_cents','out_cents'} or any(not isinstance(p[k],str) or not p[k] for k in ('provider','model')) or any(type(p[k]) is not int or p[k]<0 for k in ('in_cents','out_cents')):raise ValueError()
+  return (prompt*p['in_cents']+completion*p['out_cents']+99)//100
+ except (ValueError,TypeError,KeyError):raise ModelError('MODEL_BUDGET_INVALID') from None
+
 def totals(db):
- rows=list(db.execute('SELECT state,held_micro_cny,usage_json FROM attempts'))
+ rows=list(db.execute('SELECT state,held_micro_cny,usage_json,pricing_json FROM attempts'))
  for row in rows:
   if row['state'] in ('reserved','unknown'):
-   if row['held_micro_cny']!=RESERVE:raise ModelError('MODEL_BUDGET_INVALID')
+   if row['held_micro_cny']!=charge(INPUT_BOUND,OUTPUT_CAP,row['pricing_json']):raise ModelError('MODEL_BUDGET_INVALID')
   elif row['state']=='settled':
    try:u=json.loads(row['usage_json'])
    except Exception:raise ModelError('MODEL_BUDGET_INVALID') from None
-   if not isinstance(u,dict) or any(type(u.get(k)) is not int for k in ('prompt_tokens','completion_tokens','total_tokens')) or not 0<u['prompt_tokens']<=INPUT_BOUND or not 0<u['completion_tokens']<=OUTPUT_CAP or u['total_tokens']!=u['prompt_tokens']+u['completion_tokens'] or row['held_micro_cny']!=u['prompt_tokens']*INPUT_RATE+u['completion_tokens']*OUTPUT_RATE:raise ModelError('MODEL_BUDGET_INVALID')
+   if not isinstance(u,dict) or any(type(u.get(k)) is not int for k in ('prompt_tokens','completion_tokens','total_tokens')) or not 0<u['prompt_tokens']<=INPUT_BOUND or not 0<u['completion_tokens']<=OUTPUT_CAP or u['total_tokens']!=u['prompt_tokens']+u['completion_tokens'] or row['held_micro_cny']!=charge(u['prompt_tokens'],u['completion_tokens'],row['pricing_json']):raise ModelError('MODEL_BUDGET_INVALID')
   else:raise ModelError('MODEL_BUDGET_INVALID')
  held=sum(r['held_micro_cny'] for r in rows)
  if held<0:raise ModelError('MODEL_BUDGET_INVALID')
@@ -108,14 +117,19 @@ def summary(file,cfg):
   v=metadata(db,cfg);count,held=totals(db)
   return {'stage_id':cfg['stage_id'],'cap_micro_cny':CAP,'held_or_settled_micro_cny':held,'remaining_micro_cny':None,'attempt_count':count,'request_limit':None,'unlimited':True,'legacy_cap_micro_cny':CAP,'legacy_request_limit':MAX_REQUESTS,'per_request_reserve_micro_cny':RESERVE,'stop_code':v['stop_code'],'next_request_allowed':not (v['stop_code'] and v['stop_code']!='MODEL_BUDGET_UNKNOWN_REQUIRES_REVIEW'),'unknown_attempts':db.execute("SELECT COUNT(*) FROM attempts WHERE state IN ('reserved','unknown')").fetchone()[0]}
 
-def reserve(file,cfg,request,wire):
+def reserve(file,cfg,request,wire,*,pricing=None):
  key=hashlib.sha256(canonical([binding(cfg),request['recording_id'],request['audio_sha256'],request['input_sha256']]).encode()).hexdigest()
  with connect(file) as db:
   v=metadata(db,cfg)
   if db.execute('SELECT 1 FROM attempts WHERE key=?',(key,)).fetchone():raise ModelError('MODEL_ATTEMPT_ALREADY_CLAIMED_NO_RETRY')
   totals(db)
   if v['stop_code'] and v['stop_code']!='MODEL_BUDGET_UNKNOWN_REQUIRES_REVIEW':raise ModelError(v['stop_code'])
-  db.execute('INSERT INTO attempts(key,recording_id,audio_sha256,text_sha256,request_sha256,pricing_ref,state,held_micro_cny,started_at) VALUES(?,?,?,?,?,?,?,?,?)',(key,request['recording_id'],request['audio_sha256'],request['input_sha256'],hashlib.sha256(wire).hexdigest(),cfg['pricing_ref'],'reserved',RESERVE,stamp()))
+  pricing_json=canonical(pricing) if pricing is not None else None
+  held=charge(INPUT_BOUND,OUTPUT_CAP,pricing_json)
+  if pricing is None:
+   db.execute('INSERT INTO attempts(key,recording_id,audio_sha256,text_sha256,request_sha256,pricing_ref,state,held_micro_cny,started_at) VALUES(?,?,?,?,?,?,?,?,?)',(key,request['recording_id'],request['audio_sha256'],request['input_sha256'],hashlib.sha256(wire).hexdigest(),cfg['pricing_ref'],'reserved',RESERVE,stamp()))
+  else:
+   db.execute('INSERT INTO attempts(key,recording_id,audio_sha256,text_sha256,request_sha256,pricing_ref,state,held_micro_cny,started_at,pricing_json) VALUES(?,?,?,?,?,?,?,?,?,?)',(key,request['recording_id'],request['audio_sha256'],request['input_sha256'],hashlib.sha256(wire).hexdigest(),cfg['pricing_ref'],'reserved',held,stamp(),pricing_json))
  return key
 
 # --- Typed source adapter for keyboard text commands ------------------------
@@ -151,8 +165,8 @@ def settle(file,cfg,key,*,usage=None,code=None):
   valid=isinstance(usage,dict) and all(type(usage.get(k)) is int for k in ('prompt_tokens','completion_tokens','total_tokens'))
   valid=valid and 0<usage['prompt_tokens']<=INPUT_BOUND and 0<usage['completion_tokens']<=OUTPUT_CAP and usage['total_tokens']==usage['prompt_tokens']+usage['completion_tokens']
   if valid:
-   held=usage['prompt_tokens']*INPUT_RATE+usage['completion_tokens']*OUTPUT_RATE;state='settled';saved=canonical({k:usage[k] for k in ('prompt_tokens','completion_tokens','total_tokens')})
+   held=charge(usage['prompt_tokens'],usage['completion_tokens'],row['pricing_json']);state='settled';saved=canonical({k:usage[k] for k in ('prompt_tokens','completion_tokens','total_tokens')})
   else:
-   held=RESERVE;state='unknown';saved=None
+   held=charge(INPUT_BOUND,OUTPUT_CAP,row['pricing_json']);state='unknown';saved=None
   db.execute('UPDATE attempts SET state=?,held_micro_cny=?,usage_json=?,finished_at=?,code=? WHERE key=?',(state,held,saved,stamp(),code,key))
  return valid

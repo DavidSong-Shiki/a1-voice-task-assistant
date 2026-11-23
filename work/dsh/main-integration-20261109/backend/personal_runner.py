@@ -22,8 +22,12 @@ def main():
         candidate=database_owner(state);candidate.__enter__();owner=candidate
         from app.personal_backup import validate_personal_state
         validate_personal_state(state,private_config=config)
+        settings=os.environ.get('A1_MODEL_SETTINGS_DIR')
         for key in list(os.environ):
             if key.startswith(('A1_','TRIAL_','DWS_','DEEPSEEK_','PILOT_')) or key.upper() in ('HTTP_PROXY','HTTPS_PROXY','ALL_PROXY','NO_PROXY','PYTHONPATH','PYTHONHOME'):os.environ.pop(key,None)
+        if settings is not None:
+            if not settings or not Path(settings).is_absolute() or Path(settings).is_relative_to(state):raise ValueError()
+            os.environ['A1_MODEL_SETTINGS_DIR']=settings
         os.environ.update(A1_RUNTIME_MODE='personal_pilot',PILOT_PRIVATE_CONFIG=str(config),TRIAL_STATE_DIR=str(state),TRIAL_DATABASE_PATH=str(state/'data/trial.sqlite3'),TRIAL_INSTANCE_ID=manifest['instance_id'],TRIAL_ALLOWED_ORIGINS=cfg['public_origin'],TRIAL_SECURE_COOKIES='true')
         from app.demo_mvp import build_app
         import app,uvicorn

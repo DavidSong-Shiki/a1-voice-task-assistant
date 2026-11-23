@@ -68,9 +68,10 @@ def validate(content,text):
 
 LIVE_MODEL = 'deepseek-flash'
 
-def request_payload(text,model=LIVE_MODEL,max_tokens=4096,*,context=None):
+def request_payload(text,model=LIVE_MODEL,max_tokens=4096,*,context=None,provider='deepseek'):
+    from app.model_catalog import lookup,payload_fields
     if type(text) is not str or not text.strip() or len(text)>10000:raise ModelError('MODEL_INPUT_INVALID')
-    if model!=LIVE_MODEL or type(max_tokens) is not int or not 256<=max_tokens<=4096:raise ModelError('MODEL_CONFIG_INVALID')
+    if not lookup(provider,model) or type(max_tokens) is not int or not 256<=max_tokens<=4096:raise ModelError('MODEL_CONFIG_INVALID')
     user={'text':text}
     if context is not None:
         if type(context) is not dict or set(context)!={'recorded_at','speaker_role','directory_names'}:raise ModelError('MODEL_INPUT_INVALID')
@@ -79,7 +80,7 @@ def request_payload(text,model=LIVE_MODEL,max_tokens=4096,*,context=None):
         names=context['directory_names']
         if type(names) is not list or len(names)>2000 or any(type(name) is not str or not 1<=len(name)<=80 for name in names):raise ModelError('MODEL_INPUT_INVALID')
         user.update(context,directory_names=sorted(set(names)))
-    payload={'model':model,'stream':False,'thinking':{'type':'disabled'},'temperature':0,'max_tokens':max_tokens,'response_format':{'type':'json_object'},
+    payload={'model':model,'stream':False,**payload_fields(provider),'temperature':0,'max_tokens':max_tokens,'response_format':{'type':'json_object'},
              'messages':[{'role':'system','content':SYSTEM+'\nSchema:\n'+json.dumps(Plan.model_json_schema(),ensure_ascii=False,separators=(',',':'))},{'role':'user','content':json.dumps(user,ensure_ascii=False)}]}
     wire=json.dumps(payload,ensure_ascii=False,separators=(',',':')).encode()
     upper=len(wire)+4096 # byte-fallback bound plus conservative framing reserve

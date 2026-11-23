@@ -2628,6 +2628,8 @@ def register(app, *, auth):
 
     from app import admin_password
     admin_password.register(app)
+    from app import admin_model
+    admin_model.register(app, admin_user)
     return {'assignable': assignable, 'member_access': member_access, 'observe_outcome': observe_outcome}
 
 

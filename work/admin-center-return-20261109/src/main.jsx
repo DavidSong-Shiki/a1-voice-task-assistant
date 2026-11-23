@@ -16,6 +16,7 @@ const PAGES = [
   ['people', '人员与权限', Users],
   ['data', '任务与数据', ChartNoAxesCombined],
   ['runs', '运行状态', Activity],
+  ['model', '模型与密钥', Cpu],
   ['settings', '设置与记录', Settings2],
 ];
 const STATUS_TABS = [['all', '全部'], ['active', '已启用'], ['pending', '待启用'], ['disabled', '已停用']];
@@ -175,83 +176,103 @@ function ModelSettings({ onToast, onAuthError }) {
   const [error, setError] = useState('');
   const [key, setKey] = useState('');
   const [busy, setBusy] = useState(false);
-  const [keyDialog, setKeyDialog] = useState(null);
-  const [password, setPassword] = useState('');
-  const [fullKey, setFullKey] = useState('');
-  const [dialogError, setDialogError] = useState('');
-  const [dialogBusy, setDialogBusy] = useState(false);
-  const dialogSession = useRef(0);
-  const closeKeyDialog = () => { dialogSession.current++; setKeyDialog(null); setPassword(''); setFullKey(''); setDialogError(''); setDialogBusy(false); };
-  useEffect(() => {
-    if (!fullKey) return;
-    const timer = setTimeout(() => { setFullKey(''); setPassword(''); }, 30000);
-    return () => clearTimeout(timer);
-  }, [fullKey]);
-  useEffect(() => () => { dialogSession.current++; }, []);
-  const reveal = async event => {
-    event.preventDefault();
-    const session = dialogSession.current;
-    setDialogBusy(true); setDialogError('');
-    try { const value = await api.revealApiKey(keyDialog.provider.id, password); if (session === dialogSession.current) { setFullKey(value.api_key); setPassword(''); } }
-    catch (problem) { if (session === dialogSession.current) { if (problem.code === 'ADMIN_PASSWORD_INVALID') setDialogError('密码不正确'); else { onAuthError(problem); setDialogError(problem.message); } } }
-    finally { if (session === dialogSession.current) setDialogBusy(false); }
-  };
-  const removeKey = async () => {
-    setDialogBusy(true); setDialogError('');
-    try { await api.deleteApiKey(keyDialog.provider.id, data.version); closeKeyDialog(); await load(); onToast('已删除'); }
-    catch (problem) { onAuthError(problem); if (problem.status === 409) { closeKeyDialog(); await load(); setError('设置已被他人修改，已重新读取。'); } else setDialogError(problem.message); }
-    finally { setDialogBusy(false); }
-  };
+  const [keyName, setKeyName] = useState('');
+  const [editing, setEditing] = useState(null);
+  const [rename, setRename] = useState('');
+  const [renameError, setRenameError] = useState('');
+  const [deleting, setDeleting] = useState(null);
+  const [mutationError, setMutationError] = useState('');
+  const renameInput = useRef(null);
+  const nameInput = useRef(null);
+  useEffect(() => { if (editing) renameInput.current?.focus(); }, [editing]);
+  const errorMessage = problem => ({
+    VERSION_CONFLICT: '设置已被他人修改，已重新读取。',
+    MODEL_KEY_IN_USE: '这把 Key 正在使用，先切换到其他 Key 再删除',
+    MODEL_KEY_NAME_INVALID: '名称不能为空、不超过 30 字，且同一服务商内不能重名',
+    MODEL_KEY_NOT_FOUND: '这把 Key 已不存在，已重新读取',
+    MODEL_KEY_LIMIT: '最多保存 20 把 Key',
+    MODEL_KEY_INVALID: 'API Key 无效，请检查后重试',
+    MODEL_UNREACHABLE: '连接模型失败，原设置未改变',
+    MODEL_PROVIDER_INVALID: '该模型暂未开放',
+    MODEL_SETTINGS_NOT_CONFIGURED: '服务器尚未开启模型设置',
+  }[problem.code] || problem.message);
   const load = useCallback(async () => {
     setLoading(true);
-    try { const value = await api.model(); setData(value); setForm({ provider: value.active.provider, model: value.active.model }); }
-    catch (problem) { onAuthError(problem); setError(problem.message); }
+    try { const value = await api.model(); setData(value); setForm({ provider: value.active.provider, model: value.active.model, key_id: value.active.key_id }); }
+    catch (problem) { onAuthError(problem); setError(errorMessage(problem)); }
     finally { setLoading(false); }
   }, [onAuthError]);
   useEffect(() => { load(); }, [load]);
-  const save = async () => {
-    setBusy(true); setError('');
+  const validName = (name, provider, id) => name.trim() && [...name.trim()].length <= 30 && !data.keys.some(item => item.provider === provider && item.id !== id && item.name.trim().toLowerCase() === name.trim().toLowerCase());
+  const manageKey = async (action, item) => {
+    if (busy) return;
+    if (action === 'rename' && !validName(rename, item.provider, item.id)) { setRenameError(errorMessage({ code: 'MODEL_KEY_NAME_INVALID' })); renameInput.current?.focus(); return; }
+    setBusy(true); setMutationError(''); setRenameError('');
     try {
-      const value = await api.activateModel({ version: data.version, provider: form.provider, model: form.model, ...(key.trim() ? { api_key: key.trim() } : {}) });
-      setData(value); setForm({ provider: value.active.provider, model: value.active.model }); setKey('');
-      onToast(`已切换到 ${value.providers.find(item => item.id === value.active.provider)?.label} · 模型 ${value.active.model}，连接正常`);
+      const value = action === 'rename' ? await api.renameModelKey(item.id, { version: data.version, name: rename.trim() }) : await api.deleteModelKey(item.id, data.version);
+      setData(value); setEditing(null); setDeleting(null);
+      if (form.key_id && !value.keys.some(key => key.id === form.key_id)) { setForm({ ...form, key_id: value.keys.find(key => key.provider === form.provider)?.id || '' }); setKey(''); setKeyName(''); }
+      onToast(action === 'rename' ? 'Key 名称已更新' : 'Key 已删除');
     } catch (problem) {
       onAuthError(problem);
-      if (problem.status === 409) { await load(); setKey(''); setError('设置已被他人修改，已重新读取。'); }
-      else setError(problem.message);
+      if (problem.status === 409 || problem.status === 404) { await load(); setEditing(null); setDeleting(null); setKey(''); setKeyName(''); }
+      if (action === 'rename' && problem.code === 'MODEL_KEY_NAME_INVALID') setRenameError(errorMessage(problem));
+      else setMutationError(errorMessage(problem));
+    } finally { setBusy(false); }
+  };
+  const save = async () => {
+    if (busy) return;
+    if (!form.key_id && !validName(keyName, form.provider)) { setError(errorMessage({ code: 'MODEL_KEY_NAME_INVALID' })); nameInput.current?.focus(); return; }
+    setBusy(true); setError('');
+    try {
+      const value = await api.activateModel({ version: data.version, provider: form.provider, model: form.model, ...(form.key_id ? { key_id: form.key_id } : { api_key: key, key_name: keyName.trim() }) });
+      setData(value); setForm({ provider: value.active.provider, model: value.active.model, key_id: value.active.key_id }); setKey(''); setKeyName('');
+      onToast(`已切换到 ${value.providers.find(item => item.id === value.active.provider)?.label} · 模型 ${value.providers.find(item => item.id === value.active.provider)?.models.find(item => item.id === value.active.model)?.label || value.active.model}，连接正常`);
+    } catch (problem) {
+      onAuthError(problem);
+      if (problem.status === 409 || problem.status === 404) { await load(); setKey(''); setKeyName(''); setError(errorMessage(problem)); }
+      else setError(errorMessage(problem));
     } finally { setBusy(false); }
   };
   if (loading) return <section className="panel"><p role="status">正在读取…</p></section>;
   if (!data) return <section className="panel"><p role="alert">{error}</p><button className="button" onClick={() => { setError(''); load(); }}>重试</button></section>;
   const provider = data.providers.find(item => item.id === form.provider);
+  const providerKeys = data.keys.filter(item => item.provider === form.provider);
   const status = { ok: ['green', '可用'], unverified: ['amber', '未验证'], error: ['red', '不可用'] }[data.status] || ['amber', '未验证'];
   return <div className="settings-grid model-settings">
     <div>
       <section className="panel"><Section title="当前使用" />
-        <div className="review-box"><p>服务商<b>{data.providers.find(item => item.id === data.active.provider)?.label}</b></p><p>模型<b>{data.active.model}</b></p><p>状态<span className={'badge ' + status[0]}><i />{status[1]}</span></p><p>最近检测<b>{data.checked_at ? clockLabel(data.checked_at) : '尚未检测'}</b></p></div>
+        <div className="review-box"><p>服务商<b>{data.providers.find(item => item.id === data.active.provider)?.label}</b></p><p>模型<b>{data.providers.find(item => item.id === data.active.provider)?.models.find(item => item.id === data.active.model)?.label || data.active.model}</b></p><p>状态<span className={'badge ' + status[0]}><i />{status[1]}</span></p><p>最近检测<b>{data.checked_at ? clockLabel(data.checked_at) : '尚未检测'}</b></p></div>
       </section>
-      <section className="panel"><Section title="① 选服务商" /><fieldset className="provider-grid" disabled={busy}><legend>选择服务商</legend>{data.providers.map(item => <label key={item.id} className={'provider-card' + (form.provider === item.id ? ' selected' : '')}><input type="radio" name="provider" value={item.id} checked={form.provider === item.id} onChange={() => { setForm({ provider: item.id, model: item.models[0].id }); setKey(''); setError(''); }} /><span><strong>{item.label}</strong><small className={item.api_key.configured ? 'provider-configured' : ''}>{item.api_key.configured ? `已配置 Key · 尾号 ${item.api_key.last4}` : '未配置'}</small>{data.active.provider === item.id && <em className="badge">使用中</em>}</span></label>)}</fieldset></section>
+      <section className="panel"><Section title="① 选服务商" /><fieldset className="provider-grid" disabled={busy}><legend>选择服务商</legend>{data.providers.map(item => <label key={item.id} className={'provider-card' + (form.provider === item.id ? ' selected' : '') + (!item.models.length ? ' unavailable' : '')}><input type="radio" name="provider" value={item.id} disabled={!item.models.length} checked={form.provider === item.id} onChange={() => { setForm({ provider: item.id, model: item.models[0].id, key_id: data.keys.find(key => key.provider === item.id && key.in_use)?.id || data.keys.find(key => key.provider === item.id)?.id || '' }); setKey(''); setKeyName(''); setError(''); }} /><span><strong>{item.label}</strong><small className={data.keys.some(key => key.provider === item.id) ? 'provider-configured' : ''}>{!item.models.length ? '暂未开放' : data.keys.some(key => key.provider === item.id) ? `已保存 ${data.keys.filter(key => key.provider === item.id).length} 把 Key` : '未配置'}</small>{data.active.provider === item.id && <em className="badge">使用中</em>}</span></label>)}</fieldset></section>
       <section className="panel provider-form">
         <Section title="② 选模型" />
-        <label className="field">模型<select name="model" value={form.model} disabled={busy} onChange={event => { setForm({ ...form, model: event.target.value }); setError(''); }}>{provider.models.map(item => <option key={item.id} value={item.id}>{item.label}</option>)}</select></label>
-        <Section title="③ 填 API Key" />
-        <label className="field">API Key<input name="api_key" autoComplete="off" spellCheck={false} type="password" value={key} disabled={busy} aria-describedby="key-help" onChange={event => { setKey(event.target.value); setError(''); }} /><small id="key-help">{provider.api_key.configured ? `已配置 · 尾号 ${provider.api_key.last4}，留空沿用` : '请填写 API Key'}</small></label>
+        <label className="field">模型<select name="model" value={form.model} disabled={busy || !provider.models.length} onChange={event => { setForm({ ...form, model: event.target.value }); setError(''); }}>{provider.models.map(item => <option key={item.id} value={item.id}>{item.label}</option>)}</select></label>
+        <Section title="③ API Key" />
+        {providerKeys.length > 0 && <fieldset className="key-options" disabled={busy}><legend>选择 API Key</legend>
+          {providerKeys.map(item => <label className="key-choice" key={item.id}><input type="radio" name="key_id" value={item.id} checked={form.key_id === item.id} onChange={() => { setForm({ ...form, key_id: item.id }); setKey(''); setKeyName(''); setError(''); }} /><span><strong>{item.name}</strong><code>{item.masked || `••••${item.last4}`}</code><small>更新时间：{item.updated_at ? clockLabel(item.updated_at) : '尚无记录'}</small></span></label>)}
+          <label className="key-choice"><input type="radio" name="key_id" value="" checked={!form.key_id} onChange={() => { setForm({ ...form, key_id: '' }); setError(''); }} /><span>新增 Key</span></label>
+        </fieldset>}
+        {!form.key_id && <><label className="field">名称<input ref={nameInput} name="key_name" autoComplete="off" required placeholder="例如：正式账号…" value={keyName} disabled={busy} onChange={event => { setKeyName(event.target.value); setError(''); }} /></label>
+        <label className="field">API Key<input name="api_key" autoComplete="off" spellCheck={false} type="password" required value={key} disabled={busy} onChange={event => { setKey(event.target.value); setError(''); }} /></label></>}
         {error && <div className="notice error" role="alert">{error}</div>}
-        <div className="savebar"><span>{!provider.api_key.configured && !key.trim() ? '请填写 API Key' : '保存时自动检测连接，成功后启用。'}</span><button className="primary" disabled={busy || (!provider.api_key.configured && !key.trim())} onClick={save}>{busy && <Loader2 className="spin" size={18} aria-hidden="true" />}{busy ? '正在检测连接…' : '保存并启用'}</button></div>
+        <div className="savebar"><span>保存时自动检测连接，成功后启用。</span><button className="primary" disabled={busy || !provider.models.length || (!form.key_id && !key.trim())} onClick={save}>{busy && <Loader2 className="spin" size={18} aria-hidden="true" />}{busy ? '正在检测连接…' : '保存并启用'}</button></div>
       </section>
       <section className="panel stored-keys"><Section title="已存储的密钥" />
-        {data.providers.filter(item => item.api_key.configured).length ? <div className="stored-key-list">{data.providers.filter(item => item.api_key.configured).map(item => <div className="stored-key-row" key={item.id} data-provider={item.id}>
-          <div className="stored-key-info"><strong>{item.label}</strong>{data.active.provider === item.id && <span className="badge">使用中</span>}<code>{item.api_key.masked}</code><small>更新时间：{clockLabel(item.api_key.updated_at)}</small></div>
-          <div className="stored-key-actions"><button className="button" onClick={() => { setKeyDialog({ type: 'reveal', provider: item }); setDialogError(''); }}>显示</button><button className="button" disabled={data.active.provider === item.id} aria-describedby={data.active.provider === item.id ? 'active-key-help' : undefined} onClick={() => { setKeyDialog({ type: 'delete', provider: item }); setDialogError(''); }}>删除</button></div>
-          {data.active.provider === item.id && <small id="active-key-help" className="stored-key-help">使用中的密钥不能删除，请先切换服务商</small>}
+        {mutationError && <div className="notice error" role="alert">{mutationError}</div>}
+        {data.keys.length ? <div className="stored-key-list">{data.keys.map(item => <div className="stored-key-row" key={item.id} data-key-id={item.id}>
+          <div className="stored-key-info"><strong>{data.providers.find(provider => provider.id === item.provider)?.label} · {item.name}</strong>{item.in_use && <span className="badge">使用中</span>}{item.id === 'legacy' && <span className="badge">服务器文件</span>}<code>{item.masked || `••••${item.last4 || ''}`}</code><small>更新时间：{item.updated_at ? clockLabel(item.updated_at) : '尚无记录'}</small></div>
+          {item.id !== 'legacy' && (editing === item.id ? <form className="key-rename" onSubmit={event => { event.preventDefault(); manageKey('rename', item); }}>
+            <label className="field">新名称<input ref={renameInput} name="rename_key" autoComplete="off" value={rename} disabled={busy} aria-invalid={!!renameError} aria-describedby={renameError ? 'rename-error' : undefined} onChange={event => { setRename(event.target.value); setRenameError(''); }} onKeyDown={event => { if (event.key === 'Escape' && !busy) { event.preventDefault(); setEditing(null); } }} /></label>
+            {renameError && <p id="rename-error" className="notice error" role="alert">{renameError}</p>}
+            <div className="stored-key-actions"><button className="button" disabled={busy} type="submit">保存</button><button className="button" disabled={busy} type="button" onClick={() => setEditing(null)}>取消</button></div>
+          </form> : <div className="stored-key-actions"><button className="button" disabled={busy} onClick={() => { setEditing(item.id); setRename(item.name); setRenameError(''); setMutationError(''); }}>重命名</button><button className="button key-delete" disabled={busy || item.in_use} title={item.in_use ? '正在使用，先切换到其他 Key 再删除' : undefined} onClick={() => { setDeleting(item); setMutationError(''); }}>删除</button></div>)}
         </div>)}</div> : <Empty title="还没有保存任何 API Key" text="保存并启用服务商后，密钥会显示在这里。" />}
+        {deleting && <Dialog title="删除 Key" onClose={() => { if (!busy) setDeleting(null); }} footer={<><button className="button" disabled={busy} onClick={() => setDeleting(null)}>取消</button><button className="button key-delete" disabled={busy} onClick={() => manageKey('delete', deleting)}>{busy ? '正在删除…' : '确认删除'}</button></>}><p className="key-delete-name">{deleting.name}</p><p>删除后无法恢复，用到这把 Key 的设置需要重新填写。</p>{mutationError && <p role="alert" className="notice error">{mutationError}</p>}</Dialog>}
       </section>
-      {keyDialog && <Dialog title={keyDialog.type === 'reveal' ? '显示 API Key' : '删除 API Key'} subtitle={keyDialog.provider.label} onClose={closeKeyDialog} footer={keyDialog.type === 'delete' && <><button className="button" disabled={dialogBusy} onClick={closeKeyDialog}>取消</button><button className="primary" disabled={dialogBusy} onClick={removeKey}>{dialogBusy ? '正在删除…' : '确认删除'}</button></>}>
-        {keyDialog.type === 'reveal' ? fullKey ? <><p>30 秒后自动隐藏，关闭对话框后立即清除。</p><code className="revealed-key">{fullKey}</code><button className="button" onClick={async () => { try { await navigator.clipboard.writeText(fullKey); onToast('已复制'); } catch { setDialogError('复制失败，请手动选择密钥复制'); } }}>复制</button></> : <form onSubmit={reveal}><label className="field">管理员密码<input type="password" name="admin_password" autoComplete="current-password" value={password} onChange={event => setPassword(event.target.value)} disabled={dialogBusy} /></label><button className="primary" disabled={dialogBusy || !password}>{dialogBusy ? '正在验证…' : '确认显示'}</button></form> : <p>确定删除此服务商已保存的 API Key？删除后需要重新填写才能启用。</p>}
-        {dialogError && <div className="notice error" role="alert">{dialogError}</div>}
-      </Dialog>}
+
     </div>
-    <aside className="panel scope-guide"><Section title="说明" /><ul><li>只有管理员能修改</li><li>每次修改都会记入「设置与记录 › 操作记录」</li><li>Key 无效时录音会转为人工确认，不会丢失</li><li>保存时会自动检测连接，失败不会切换</li></ul></aside>
+    <aside className="panel scope-guide"><Section title="说明" /><ul><li>只有管理员能修改</li><li>服务器会保存最近 50 次修改的时间和操作人</li><li>Key 无效时录音会转为人工确认，不会丢失</li><li>保存时会自动检测连接，失败不会切换</li></ul></aside>
   </div>;
 }
 

@@ -11,6 +11,7 @@ from app.voice_model import LIVE_MODEL,ModelError,request_payload,validate
 from app.live_enable_checkpoint import fingerprint
 from app.personal_policy import private_bytes,decode,scope_hash
 from app import live_model_budget as budget
+from app import model_settings
 STAGE='a1-live-real-transcript-20261028'
 KEYS={'version','enabled','mode','stage_id','authorization_ref','account_ref','owner_scope_sha256','authorized_after','pricing_verified_at','pricing_valid_until','pricing_ref','asr_socket','api_key_file','budget_state_dir'}
 
@@ -82,10 +83,14 @@ class LiveAnalyzer:
  def status(self):
   try:
    self.policy_check()
-   try:
-    info=Path(self.cfg['api_key_file']).stat()
-    if not stat.S_ISREG(info.st_mode) or info.st_mode&0o077:raise ValueError()
-   except Exception:raise ModelError('MODEL_KEY_NOT_CONFIGURED') from None
+   settings=model_settings.load()
+   if settings is not None:
+    if not model_settings.valid_key(next(entry['key'] for entry in settings['keys'] if entry['id']==settings['active']['key_id'])):raise ModelError('MODEL_KEY_NOT_CONFIGURED')
+   else:
+    try:
+     info=Path(self.cfg['api_key_file']).stat()
+     if not stat.S_ISREG(info.st_mode) or info.st_mode&0o077:raise ValueError()
+    except Exception:raise ModelError('MODEL_KEY_NOT_CONFIGURED') from None
    s=budget.summary(budget.path(self.budget_state),self.cfg)
    code=s['stop_code'] if s['stop_code']!='MODEL_BUDGET_UNKNOWN_REQUIRES_REVIEW' else None
    return {**s,'live_model_requests_enabled':code is None,'code':code,'currency':'CNY','scope':'this_application_current_stage','pricing_valid_until':self.cfg['pricing_valid_until'],'pricing_mode':'long_term' if 'pricing_long_term' in self.cfg else 'finite'}
@@ -163,8 +168,7 @@ class LiveAnalyzer:
   from app.service import unpack
   if type(request) is not dict or set(request)!={'text','input_sha256','text_command_id'} or hashlib.sha256(request['text'].encode()).hexdigest()!=request['input_sha256']:raise ModelError('LIVE_CHECKPOINT_MISMATCH')
   request_payload(request['text'],max_tokens=budget.OUTPUT_CAP)
-  try:key=private_bytes(self.cfg['api_key_file'],4096).decode().strip()
-  except Exception:raise ModelError('MODEL_KEY_NOT_CONFIGURED') from None
+  snap=model_settings.snapshot(self.cfg['api_key_file']);key=snap['key']
   if not re.fullmatch('[!-~]{8,512}',key):raise ModelError('MODEL_KEY_NOT_CONFIGURED')
   with Session() as db:
    personal,_=policy()
@@ -189,27 +193,27 @@ class LiveAnalyzer:
    bind_delegated_workflow(db,flow,user)
    self.preflight_text(row,user,db,value['entered_at']);assert_authorization(flow)
    if flow.get('live_stage_id')!=self.cfg['stage_id'] or flow.get('live_profile_sha256')!=self.sha or flow.get('model_result') or flow.get('model_claim',{}).get('attempts')!=1 or value.get('text')!=request['text'] or value.get('text_sha256')!=request['input_sha256']:raise ModelError('LIVE_CHECKPOINT_MISMATCH')
-   _,wire,_=request_payload(request['text'],max_tokens=budget.OUTPUT_CAP,context=directory_context(db,user,value['entered_at']))
+   _,wire,_=request_payload(request['text'],model=snap['model'],provider=snap['provider'],max_tokens=budget.OUTPUT_CAP,context=directory_context(db,user,value['entered_at']))
    payload=json.loads(wire);payload['user_id']='a1-'+self.cfg['owner_scope_sha256'];wire=json.dumps(payload,ensure_ascii=False,separators=(',',':')).encode()
   budget_request=budget.text_command_identity(request['text_command_id'],request['input_sha256'])
-  claim=budget.reserve(budget.path(self.budget_state),self.cfg,budget_request,wire);settled=False;usage=None
+  claim=budget.reserve(budget.path(self.budget_state),self.cfg,budget_request,wire,pricing=None if snap['provider']=='deepseek' else {'provider':snap['provider'],'model':snap['model'],'in_cents':snap['price_in'],'out_cents':snap['price_out']});settled=False;usage=None
   try:
    async with httpx.AsyncClient(timeout=45,follow_redirects=False,trust_env=False,transport=self.transport or httpx.AsyncHTTPTransport(retries=0)) as client:
-    async with client.stream('POST','https://api.deepseek.com/chat/completions',headers={'Authorization':'Bearer '+key,'Content-Type':'application/json'},content=wire) as r:
+    async with client.stream('POST',snap['url'],headers={'Authorization':'Bearer '+key,'Content-Type':'application/json'},content=wire) as r:
      if r.status_code!=200:raise ModelError('MODEL_PROVIDER_RESULT_UNKNOWN')
      raw=b''
      async for chunk in r.aiter_bytes():
       raw+=chunk
       if len(raw)>262144:raise ModelError('MODEL_RESPONSE_TOO_LARGE')
    data=decode(raw)
-   if not isinstance(data,dict) or data.get('model')!=LIVE_MODEL:raise ModelError('MODEL_PROVIDER_REVISION_UNKNOWN')
+   if not isinstance(data,dict) or data.get('model')!=snap['model']:raise ModelError('MODEL_PROVIDER_REVISION_UNKNOWN')
    usage=data.get('usage');valid=budget.settle(budget.path(self.budget_state),self.cfg,claim,usage=usage);settled=True
    if not valid:raise ModelError('MODEL_USAGE_OUT_OF_BOUNDS')
    choice=data['choices'][0]
    if choice.get('finish_reason')!='stop':raise ModelError('MODEL_OUTPUT_INCOMPLETE')
    if choice['message'].get('tool_calls') or choice['message'].get('reasoning_content'):raise ModelError('MODEL_UNEXPECTED_REASONING_OR_TOOL')
    plan=validate(choice['message']['content'],request['text'])
-   return {'plan':plan.model_dump(),'evidence_kind':'live_model_transcript','model_execution':'live_deepseek_transcript','response_model':LIVE_MODEL,'live_model_request':True,'budget_claim_id':claim,'usage':{k:usage[k] for k in ('prompt_tokens','completion_tokens','total_tokens')}}
+   return {'plan':plan.model_dump(),'evidence_kind':'live_model_transcript','model_execution':'live_deepseek_transcript','response_model':data['model'],'provider':snap['provider'],'requested_model':snap['model'],'settings_version':snap['settings_version'],'live_model_request':True,'budget_claim_id':claim,'usage':{k:usage[k] for k in ('prompt_tokens','completion_tokens','total_tokens')}}
   except BaseException as error:
    if not settled:
     budget.settle(budget.path(self.budget_state),self.cfg,claim,usage=None,code='MODEL_PROVIDER_RESULT_UNKNOWN')
@@ -225,8 +229,7 @@ class LiveAnalyzer:
   from app.service import unpack
   if type(request) is not dict or set(request)!={'text','input_sha256','recording_id','audio_sha256'} or hashlib.sha256(request['text'].encode()).hexdigest()!=request['input_sha256']:raise ModelError('LIVE_CHECKPOINT_MISMATCH')
   request_payload(request['text'],max_tokens=budget.OUTPUT_CAP)
-  try:key=private_bytes(self.cfg['api_key_file'],4096).decode().strip()
-  except Exception:raise ModelError('MODEL_KEY_NOT_CONFIGURED') from None
+  snap=model_settings.snapshot(self.cfg['api_key_file']);key=snap['key']
   if not re.fullmatch('[!-~]{8,512}',key):raise ModelError('MODEL_KEY_NOT_CONFIGURED')
   with Session() as db:
    personal,_=policy()
@@ -252,28 +255,28 @@ class LiveAnalyzer:
    self.preflight(row,user,db);assert_authorization(flow)
    saved=flow.get('asr_result',{})
    if flow.get('live_stage_id')!=self.cfg['stage_id'] or flow.get('live_profile_sha256')!=self.sha or flow.get('model_result') or (flow.get('model_claim',{}).get('attempts') not in (1,2) or flow.get('model_claim',{}).get('attempts')==2 and flow.get('retry',{}).get('count')!=1) or value.get('sha256')!=request['audio_sha256'] or saved.get('audio_sha256')!=request['audio_sha256'] or saved.get('text')!=request['text'] or saved.get('evidence_kind')!='local_asr' or saved.get('completeness')!='full':raise ModelError('LIVE_CHECKPOINT_MISMATCH')
-   _,wire,_=request_payload(request['text'],max_tokens=budget.OUTPUT_CAP,context=directory_context(db,user,row.created_at))
+   _,wire,_=request_payload(request['text'],model=snap['model'],provider=snap['provider'],max_tokens=budget.OUTPUT_CAP,context=directory_context(db,user,row.created_at))
    payload=json.loads(wire);payload['user_id']='a1-'+self.cfg['owner_scope_sha256'];wire=json.dumps(payload,ensure_ascii=False,separators=(',',':')).encode()
   budget_request=dict(request)
   if flow['model_claim']['attempts']==2:budget_request['recording_id']+=':retry1'
-  claim=budget.reserve(budget.path(self.budget_state),self.cfg,budget_request,wire);settled=False;usage=None
+  claim=budget.reserve(budget.path(self.budget_state),self.cfg,budget_request,wire,pricing=None if snap['provider']=='deepseek' else {'provider':snap['provider'],'model':snap['model'],'in_cents':snap['price_in'],'out_cents':snap['price_out']});settled=False;usage=None
   try:
    async with httpx.AsyncClient(timeout=45,follow_redirects=False,trust_env=False,transport=self.transport or httpx.AsyncHTTPTransport(retries=0)) as client:
-    async with client.stream('POST','https://api.deepseek.com/chat/completions',headers={'Authorization':'Bearer '+key,'Content-Type':'application/json'},content=wire) as r:
+    async with client.stream('POST',snap['url'],headers={'Authorization':'Bearer '+key,'Content-Type':'application/json'},content=wire) as r:
      if r.status_code!=200:raise ModelError('MODEL_PROVIDER_RESULT_UNKNOWN')
      raw=b''
      async for chunk in r.aiter_bytes():
       raw+=chunk
       if len(raw)>262144:raise ModelError('MODEL_RESPONSE_TOO_LARGE')
    data=decode(raw)
-   if not isinstance(data,dict) or data.get('model')!=LIVE_MODEL:raise ModelError('MODEL_PROVIDER_REVISION_UNKNOWN')
+   if not isinstance(data,dict) or data.get('model')!=snap['model']:raise ModelError('MODEL_PROVIDER_REVISION_UNKNOWN')
    usage=data.get('usage');valid=budget.settle(budget.path(self.budget_state),self.cfg,claim,usage=usage);settled=True
    if not valid:raise ModelError('MODEL_USAGE_OUT_OF_BOUNDS')
    choice=data['choices'][0]
    if choice.get('finish_reason')!='stop':raise ModelError('MODEL_OUTPUT_INCOMPLETE')
    if choice['message'].get('tool_calls') or choice['message'].get('reasoning_content'):raise ModelError('MODEL_UNEXPECTED_REASONING_OR_TOOL')
    plan=validate(choice['message']['content'],request['text'])
-   return {'plan':plan.model_dump(),'evidence_kind':'live_model_transcript','model_execution':'live_deepseek_transcript','response_model':LIVE_MODEL,'live_model_request':True,'budget_claim_id':claim,'usage':{k:usage[k] for k in ('prompt_tokens','completion_tokens','total_tokens')}}
+   return {'plan':plan.model_dump(),'evidence_kind':'live_model_transcript','model_execution':'live_deepseek_transcript','response_model':data['model'],'provider':snap['provider'],'requested_model':snap['model'],'settings_version':snap['settings_version'],'live_model_request':True,'budget_claim_id':claim,'usage':{k:usage[k] for k in ('prompt_tokens','completion_tokens','total_tokens')}}
   except BaseException as error:
    if not settled:
     budget.settle(budget.path(self.budget_state),self.cfg,claim,usage=None,code='MODEL_PROVIDER_RESULT_UNKNOWN')
