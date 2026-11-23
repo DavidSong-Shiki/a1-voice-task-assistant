@@ -51,8 +51,8 @@ const dayFmt=new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Shanghai',year:'num
 const fullFmt=new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Shanghai',year:'numeric',month:'long',day:'numeric',hour:'2-digit',minute:'2-digit',hour12:false});
 const shortFmt=new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Shanghai',month:'numeric',day:'numeric'});
 
-const categoryOf=(kind?:string)=>String(messageCategory(kind)||'other');
-const typeLabelOf=(kind?:string)=>String(messageTypeLabel(kind)||CATEGORY_LABEL.other);
+const categoryOf=(kind?:string)=>kind==='member_departed'?'attention':String(messageCategory(kind)||'other');
+const typeLabelOf=(kind?:string)=>kind==='member_departed'?'成员离职':String(messageTypeLabel(kind)||CATEGORY_LABEL.other);
 const iconOf=(kind?:string)=>CATEGORY_ICON[categoryOf(kind)]??CATEGORY_ICON.other;
 const slotFor=(role:Role,binding:string)=>'a1-'+role+'-inbox.v1:'+binding;
 const at=(item:MessageItem)=>{const t=Date.parse(item.created_at);return Number.isFinite(t)?t:0;};

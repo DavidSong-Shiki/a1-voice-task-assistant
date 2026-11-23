@@ -6,8 +6,8 @@ from app.models import Record,now
 from app.service import unpack
 
 EMPLOYEE_EVENTS={'assignment','instruction','returned','accepted'}
-LEADER_EVENTS={'acknowledged','progress','submitted'}
-TITLES={'assignment':'收到任务','instruction':'指令已更新','returned':'任务已退回补充','accepted':'任务已验收完成','acknowledged':'员工已接收任务','progress':'员工更新进度','submitted':'待领导验收'}
+LEADER_EVENTS={'acknowledged','progress','submitted','member_departed'}
+TITLES={'member_departed':'员工离职待处理','assignment':'收到任务','instruction':'指令已更新','returned':'任务已退回补充','accepted':'任务已验收完成','acknowledged':'员工已接收任务','progress':'员工更新进度','submitted':'待领导验收'}
 
 def context():
  from app.personal_auth import policy
@@ -92,9 +92,19 @@ def flush(db):
    if receiver==recipient:enqueue(db,event,[role],receiver,ctl)
 
 
-def route(db,cfg,owner,task,role):
+def route(db,cfg,owner,task,role,*,departure_case=None):
  """Map a task role to its inbox and, for the approved pair, its push target."""
  from app.delegate_grant import active, employee_for_actor, task_delegates
+ if departure_case is not None:
+  from app.member_employment import directory_id
+  decider=departure_case.get('decider_id')
+  physical=directory_id(decider)
+  if physical==owner:decider='pilot-owner'
+  elif physical and physical.startswith('dt-user-'):
+   from app.delegate_grant import actor_for_employee
+   actor=actor_for_employee(physical)
+   decider=actor if active(db,cfg,actor) else physical
+  return decider,physical,None
  creator=task.get('created_by',{}).get('id')
  assignee=task.get('assignee',{})
  verified=(assignee.get('identity_evidence')=='dingtalk_readonly'

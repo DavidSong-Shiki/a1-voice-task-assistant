@@ -1,0 +1,22 @@
+.departure-card{border:1px solid color-mix(in srgb,var(--adm-color-warning) 55%,var(--ui-border));background:color-mix(in srgb,var(--adm-color-warning) 7%,var(--ui-surface))!important}
+.departure-card h2{font-size:18px;line-height:1.5;overflow-wrap:anywhere;margin:8px 0 12px}
+.departure-card>small{color:var(--ui-muted);font-weight:600}
+.departure-actions{display:flex;flex-wrap:wrap;gap:12px;margin-top:16px}
+.departure-card .adm-button,.departure-sheet .adm-button,.departure-sheet .icon-button{min-height:44px;min-width:44px}
+.departure-actions>.adm-button{flex:1;white-space:nowrap}
+.departure-sheet{color:var(--ui-text);background:var(--ui-surface);overflow-y:auto;overscroll-behavior:contain}
+.departure-sheet p{line-height:1.6}
+.departure-search{display:flex;flex-wrap:wrap;gap:8px;margin:16px 0}
+.departure-search label{width:100%;font-weight:600}
+.departure-search input{flex:1;min-width:0;min-height:44px;border:1px solid var(--ui-input-border);border-radius:10px;background:var(--ui-raised);color:var(--ui-text);padding:0 12px;font-size:16px}
+.departure-people label{display:flex;align-items:center;gap:12px;min-height:48px;overflow-wrap:anywhere;cursor:pointer}
+.departure-people input{accent-color:var(--blue);width:20px;height:20px;flex-shrink:0}
+.departure-sheet :focus-visible,.departure-card :focus-visible{outline:2px solid var(--blue);outline-offset:3px}
+.departure-card button,.departure-sheet button{touch-action:manipulation}
+.departure-card{margin-bottom:16px}
+.departure-sheet{padding:24px 20px max(24px,env(safe-area-inset-bottom))}
+.departure-sheet .modal-head{padding:0 0 16px}
+
+.departure-card .departure-primary,.departure-sheet .departure-primary{background:var(--blue)!important;color:#fff!important;border-color:var(--blue)!important}
+.departure-sheet .departure-danger{background:var(--adm-color-danger)!important;color:#fff!important;border-color:var(--adm-color-danger)!important}
+.departure-card .adm-button:disabled,.departure-sheet .adm-button:disabled{opacity:.45}

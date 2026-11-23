@@ -36,7 +36,7 @@ def test_detail_parity(employee):
   assert actual['relationship']==('received' if role=='employee' else 'sent')
   assert actual['sent_by_me'] is True
   expected.pop('contract_version',None)
-  expected.update(kind='execution',status='open',relationship='received' if role=='employee' else 'sent',sent_by_me=True)
+  expected.update(departure_case=None,kind='execution',status='open',relationship='received' if role=='employee' else 'sent',sent_by_me=True)
   if role=='employee':expected['attention']=[]
   assert actual==expected
  assert c.get(URL+'/'+str(uuid4())).status_code==404

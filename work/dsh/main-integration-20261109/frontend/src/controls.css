@@ -61,3 +61,6 @@
 /* 2026-11-17 任务卡片进度百分比加大 */
 .task-row-foot b{font-size:16px;font-weight:700;line-height:1.2;font-variant-numeric:tabular-nums;letter-spacing:-.01em}
 @media(max-width:760px){.task-row-foot b{font-size:15px}}
+
+/* 离职事项与逾期分别标注；列表首屏无需加载详情分片。 */
+.departure-badge{display:inline-block;font-size:11px;font-weight:600;padding:3px 8px;border-radius:6px;color:color-mix(in srgb,var(--adm-color-warning) 65%,var(--ui-text));background:color-mix(in srgb,var(--adm-color-warning) 14%,var(--ui-surface));white-space:nowrap;vertical-align:middle;margin-left:8px}

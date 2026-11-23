@@ -32,7 +32,7 @@ export function bytes(value) {
 }
 
 const STATE_LABELS = { open: '待处理', in_progress: '进行中', returned: '待补全', awaiting_acceptance: '待验收', completed: '已完成', cancelled: '已取消' };
-const STATUS_LABELS = { active: '已启用', disabled: '已停用', pending: '待启用' };
+const STATUS_LABELS = { active: '已启用', disabled: '已停用', pending: '待启用', absent: '不在通讯录', departed: '已离职', return_pending: '返岗待确认' };
 const MEMBER_ROLES = { admin: '管理员', delegate: '负责人', employee: '员工', viewer: '只读' };
 const CATEGORY_LABELS = { photo: '照片', document: '文件', audio: '录音音频', temp: '临时文件' };
 
@@ -46,9 +46,23 @@ export const labels = {
 export const tone = (value) => ({
   已启用: 'green', 可登录: 'green', 直接下派成功: 'green', 已完成: 'green', 通知正常: 'green',
   待开通: 'amber', 待补全: 'amber', 通知异常: 'amber', 通知失败: 'amber',
+  不在通讯录: 'amber', 已离职: 'neutral', 返岗待确认: 'blue',
   已停用: 'neutral', 待处理: 'neutral', 已取消: 'neutral', 临时文件: 'neutral',
   进行中: 'blue', 录音音频: 'blue',
   待验收: 'violet',
   已逾期: 'red', 处理失败: 'red', 处理受阻: 'red', 结果待核对: 'amber',
   人工补全后已下派: 'violet', 只读: 'neutral',
 })[value] || 'neutral';
+
+export function employmentError(problem) {
+  return ({
+    MEMBER_NOT_FOUND: '成员已不存在，请刷新成员列表。',
+    VERSION_CONFLICT: '成员状态已被其他管理员更新，请重新读取后再确认。',
+    ADMIN_VERSION_CONFLICT: '任务已被更新，请重新读取后再确认。',
+    OWNER_DEPARTURE_FORBIDDEN: '所有者不能被确认离职。',
+    MEMBER_NOT_DEPARTED: '成员当前未离职，请重新读取状态。',
+    MEMBER_DEPARTED: '已离职，需先撤销离职或确认返岗。',
+    DEPARTURE_REASON_INVALID: '离职理由不得超过 200 字。',
+    CUSTODIAN_INVALID: '请选择可接收任务、未离职且非本人的接管人。',
+  })[problem.code] || (problem.status && problem.status < 500 ? problem.message : '操作结果尚未确认，请先重新读取状态；不会自动重发。');
+}

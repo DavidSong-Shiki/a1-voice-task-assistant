@@ -923,6 +923,8 @@ def build_app(*,instance_id:str,personal_code_resolver=None,recording_transcribe
         entry={**body.model_dump(exclude={'version','idempotency_key'}),'result':result,'result_schema':schema,'confirmation_outcome':outcome,'outcome_recorded':outcome is not None,'author':actor(user),'submitted_at':submitted_at}
         value['reply']=entry;terminal_task(value,'completed',submitted_at)
         _cas(db,row,body.version,value)
+        from app.member_departure import completed
+        completed(db,row)
         if value['linked_task_id']:
             target=db.get(Record,value['linked_task_id'])
             if not target or target.kind!='task' or target.organization_id!=ORG:fail('LINKED_TASK_UNAVAILABLE',409)
@@ -980,11 +982,11 @@ def build_app(*,instance_id:str,personal_code_resolver=None,recording_transcribe
 
 
 def review_business(identifier,body,req,user,db,*,require_leader):
-    """Accept or return an awaiting task through the caller's creator scope.
+    """Accept or return an awaiting task through creator or active custodian scope.
 
     The owner/delegate route keeps its original _leader gate; the member route
     calls this with require_leader=False after _workspace and gets the same
-    creator-only lookup, CAS, receipts and task_events behaviour.
+    creator lookup with active custodian fallback, CAS, receipts and task_events behaviour.
     """
     expected=None
     if settings.mode=='personal_pilot':
@@ -992,7 +994,13 @@ def review_business(identifier,body,req,user,db,*,require_leader):
         expected,db.info['employee_commit_guard']=review_fence(db,req)
     if require_leader:_leader(user)
     else:_workspace(user)
-    row=_get(db,identifier,'task',user,creator_only=True)
+    try:
+        row=_get(db,identifier,'task',user,creator_only=True)
+    except HTTPException as error:
+        from app.member_departure import custodian_case
+        if error.status_code!=404 or custodian_case(db,user,identifier) is None:raise
+        row=db.get(Record,identifier)
+        if not row or row.organization_id!=ORG or row.kind!='task' or unpack(row).get('source_kind')!=SOURCE:raise
     key,signature,replay=_request(db,user,'review:'+identifier,body)
     if replay is not None:return replay
     value=unpack(row);reject_archived(value,user);nonblank(body.reason)
@@ -1004,6 +1012,9 @@ def review_business(identifier,body,req,user,db,*,require_leader):
     if body.decision=='accept':terminal_task(value,'completed',timestamp)
     else:value['status']='returned';value['returned_at']=timestamp
     _cas(db,row,body.version,value)
+    if body.decision=='accept':
+        from app.member_departure import completed
+        completed(db,row)
     rec=_receipt(db,kind='review',creator=actor(user),author=actor(user),content=body.reason,task_id=identifier,result={'decision':body.decision},event_id=uid())
     leader=str((entry.get('author') or {}).get('name') or '领导')
     if body.decision=='accept':

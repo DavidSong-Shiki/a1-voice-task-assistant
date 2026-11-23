@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
   Activity, ArrowLeft, ArrowUpRight, Building2, ChartNoAxesCombined, Check, CheckCheck, CheckCircle2, ChevronRight,
@@ -7,8 +7,9 @@ import {
 } from 'lucide-react';
 import { api, ApiError, download } from './api';
 import { loginWithPassword } from './auth';
-import { bytes, clockLabel, labels, timeLabel, tone } from './format';
+import { bytes, clockLabel, labels, timeLabel, tone, employmentError } from './format';
 import Operations from './Operations';
+import { Employment, EmploymentSummary } from './departure';
 import './style.css';
 
 const PAGES = [
@@ -19,7 +20,7 @@ const PAGES = [
   ['model', '模型与密钥', Cpu],
   ['settings', '设置与记录', Settings2],
 ];
-const STATUS_TABS = [['all', '全部'], ['active', '已启用'], ['pending', '待启用'], ['disabled', '已停用']];
+const STATUS_TABS = [['all', '全部'], ['active', '已启用'], ['pending', '待启用'], ['disabled', '已停用'], ['absent', '不在通讯录'], ['departed', '已离职'], ['return_pending', '返岗待确认']];
 const TASK_STATES = [
   ['all', '全部状态'], ['open', '待处理'], ['in_progress', '进行中'],
   ['returned', '待补全'], ['awaiting_acceptance', '待验收'], ['completed', '已完成'], ['overdue', '已逾期'],
@@ -35,12 +36,14 @@ function Empty({ title = '没有符合条件的结果', text = '试试其他关�
 
 function Dialog({ title, subtitle, children, footer, onClose, drawer = false }) {
   const ref = useRef();
+  const titleId = useId();
   useEffect(() => {
     const focus = document.activeElement;
     ref.current.showModal();
+    const overflow = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
     return () => {
-      document.body.style.overflow = '';
+      document.body.style.overflow = overflow;
       focus?.focus?.();
     };
   }, []);
@@ -48,12 +51,12 @@ function Dialog({ title, subtitle, children, footer, onClose, drawer = false }) 
     <dialog
       ref={ref}
       className={drawer ? 'drawer' : ''}
-      aria-labelledby="dialog-title"
+      aria-labelledby={titleId}
       onCancel={(event) => { event.preventDefault(); onClose(); }}
       onClick={(event) => { if (event.target === event.currentTarget) onClose(); }}
     >
       <div className="dialog-head">
-        <div><h2 id="dialog-title">{title}</h2>{subtitle && <p>{subtitle}</p>}</div>
+        <div><h2 id={titleId}>{title}</h2>{subtitle && <p>{subtitle}</p>}</div>
         <button className="icon-btn" aria-label="关闭" onClick={onClose}><X size={20} /></button>
       </div>
       <div className="dialog-body">{children}</div>
@@ -345,7 +348,9 @@ function newGrantKey() {
   return 'admin-center-grant-' + random;
 }
 
-function PersonEditor({ person, members, onClose, onSave, onRevoke, onGrant, busy, grantBusy }) {
+function PersonEditor({ person: initialPerson, members, onClose, onSave, onRevoke, onGrant, busy, grantBusy }) {
+  const [person, setPerson] = useState(initialPerson);
+  const employmentBlocked = ['departed', 'return_pending'].includes(person.status) || ['departed', 'return_pending'].includes(person.employment?.status);
   const [draft, setDraft] = useState({
     enabled: person.status === 'active',
     role: person.role === 'viewer' ? 'viewer' : 'employee',
@@ -380,7 +385,7 @@ function PersonEditor({ person, members, onClose, onSave, onRevoke, onGrant, bus
     || draft.role !== (person.role === 'viewer' ? 'viewer' : 'employee')
     || draft.dispatch_scope !== person.dispatch_scope
     || (draft.note || '') !== (person.note || '');
-  const grantDisabled = !person.delegate_grantable || dirty || busy || granting;
+  const grantDisabled = employmentBlocked || !person.delegate_grantable || dirty || busy || granting;
 
   useEffect(() => {
     if (step) {
@@ -480,7 +485,7 @@ function PersonEditor({ person, members, onClose, onSave, onRevoke, onGrant, bus
           <button className="button" onClick={onClose}>取消</button>
           <button
             className="primary"
-            disabled={!dirty || busy || (needsHandover && handover === 'reassign' && !target)}
+            disabled={employmentBlocked || !dirty || busy || (needsHandover && handover === 'reassign' && !target)}
             onClick={() => onSave({
               version: person.policy_version,
               enabled: draft.enabled,
@@ -551,6 +556,7 @@ function PersonEditor({ person, members, onClose, onSave, onRevoke, onGrant, bus
         </>
       ) : (
         <>
+          <Employment person={person} onMember={value => { setPerson(value); setDraft({ enabled: value.status === 'active', role: value.role === 'viewer' ? 'viewer' : 'employee', dispatch_scope: value.dispatch_scope, note: value.note || '' }); }} onClose={onClose} Dialog={Dialog} Badge={Badge} SearchBox={SearchBox} />
           <div className="review-box">
             <p><span>角色</span><b>{labels.role(person.role)}</b></p>
             <p><span>数据范围</span><b>仅本人</b></p>
@@ -585,10 +591,11 @@ function PersonEditor({ person, members, onClose, onSave, onRevoke, onGrant, bus
           ) : (
             <>
               <label className="field">任务权限状态
-                <select aria-label="任务权限状态" value={draft.enabled ? 'active' : 'disabled'} onChange={(event) => setDraft({ ...draft, enabled: event.target.value === 'active' })}>
+                <select aria-label="任务权限状态" disabled={employmentBlocked} value={draft.enabled ? 'active' : 'disabled'} onChange={(event) => setDraft({ ...draft, enabled: event.target.value === 'active' })}>
                   <option value="active">已启用任务权限</option>
                   <option value="disabled">已停用</option>
                 </select>
+                {employmentBlocked && <small>已离职，需先撤销离职或确认返岗</small>}
                 <small>此设置同时控制工作台登录与任务权限：停用后该成员不能登录，也不能被指派新任务。历史记录保留，所有者不能停用。</small>
               </label>
               <label className="field">角色
@@ -658,9 +665,35 @@ function PersonEditor({ person, members, onClose, onSave, onRevoke, onGrant, bus
   );
 }
 
-function TaskDetail({ task, onClose }) {
+function TaskDetail({ task: initialTask, onClose, onChanged }) {
+  const [task, setTask] = useState(initialTask);
+  const [confirm, setConfirm] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [needsRead, setNeedsRead] = useState(false);
+  const lock = useRef(false);
+  const closed = ['completed', 'cancelled'].includes(task.status);
+  const mutate = async () => {
+    if (lock.current || needsRead) return;
+    lock.current = true; setBusy(true); setError('');
+    try {
+      const value = await api.archiveTask(task.id, { version: task.version, idempotency_key: 'admin-archive-' + crypto.randomUUID() }, task.archived);
+      setTask(previous => ({ ...previous, ...value.item, archived: value.archived }));
+      setConfirm(false); onChanged();
+    } catch (problem) { setError(employmentError(problem)); setNeedsRead(true); }
+    finally { lock.current = false; setBusy(false); }
+  };
+  const read = async () => {
+    if (lock.current) return;
+    lock.current = true; setBusy(true);
+    try { setTask(await api.task(task.id)); setNeedsRead(false); setConfirm(false); setError(''); }
+    catch (problem) { setError(employmentError(problem)); }
+    finally { lock.current = false; setBusy(false); }
+  };
   return (
-    <Dialog drawer title="任务详情" subtitle={task.id} onClose={onClose} footer={<button className="button" onClick={onClose}>关闭详情</button>}>
+    <Dialog drawer title="任务详情" subtitle={task.id} onClose={onClose} footer={<><button className="button" onClick={onClose}>关闭详情</button>{closed && <button className="button" disabled={busy || needsRead} onClick={() => setConfirm(true)}>{task.archived ? '恢复' : '归档'}</button>}{needsRead && <button className="button" disabled={busy} onClick={read}>重新读取状态</button>}</>}>
+      {error && <p className="notice error" role="alert">{error}</p>}
+      {confirm && <Dialog title={task.archived ? '恢复任务' : '归档任务'} onClose={() => { if (!lock.current) setConfirm(false); }} footer={<><button className="button" disabled={busy} onClick={() => setConfirm(false)}>取消</button>{needsRead ? <button className="button" disabled={busy} onClick={read}>重新读取状态</button> : <button className="primary" disabled={busy} onClick={mutate}>{busy ? '正在提交…' : task.archived ? '确认恢复' : '确认归档'}</button>}</>}><p className="body-copy">{task.archived ? '恢复后，任务将回到双方的当前任务列表，原有状态保留。' : '将同时为创建人与接收人归档，任务数据保留，可在历史归档中查看。'}</p>{error && <p className="notice error" role="alert">{error}</p>}</Dialog>}
       <div className="task-detail-head">
         <Badge>{task.overdue ? '已逾期' : labels.state(task.status)}</Badge>
         <h3 className="detail-title">{task.title}</h3>
@@ -695,7 +728,7 @@ function TaskDetail({ task, onClose }) {
           ))}
         </ol>
       ) : <p className="body-copy">没有可见的审计记录。</p>}
-      <div className="notice"><Info size={18} />管理页只读查看。任务执行、验收和附件在工作台完成。</div>
+      <div className="notice"><Info size={18} />管理页可为双方归档或恢复已闭环任务。任务执行、验收和附件在工作台完成。</div>
     </Dialog>
   );
 }
@@ -1237,6 +1270,7 @@ export default function App() {
                 <button onClick={() => { setTaskState('overdue'); setDepartment('全部部门'); setQuery(''); go('data'); }}><span>逾期任务</span><b>{attention.overdue_tasks}</b><ChevronRight size={16} /></button>
                 <button onClick={() => { go('runs'); }}><span>处理异常</span><b>{attention.dispatch_issues}</b><ChevronRight size={16} /></button>
               </section>
+              <EmploymentSummary absent={counts.absent || 0} />
               <div className="stat-grid">
                 <Stat label="已启用任务权限" value={opened} unit="人" note={`公司目录共 ${counts.all} 人`} icon={Users} onClick={() => { setPeopleStatus('active'); setActiveOnly(false); setDepartment('全部部门'); setQuery(''); go('people'); }} />
                 <Stat label="活跃人员" value={overviewStats.active_members || 0} unit="人" note="近 7 天有真实记录" icon={UserCheck} onClick={() => { setPeopleStatus('active'); setActiveOnly(true); setDepartment('全部部门'); setQuery(''); go('people'); }} />
@@ -1320,16 +1354,16 @@ export default function App() {
                 <div className="people-table">
                   <div className="table-head">
                     <label className="check"><input type="checkbox" aria-label="选择当前筛选的全部人员"
-                      ref={(node) => { if (node) node.indeterminate = people.some((item) => !item.is_owner && !item.is_delegate && selected.includes(item.id)) && !people.every((item) => item.is_owner || item.is_delegate || selected.includes(item.id)); }}
-                      checked={!!people.filter((item) => !item.is_owner && !item.is_delegate).length && people.filter((item) => !item.is_owner && !item.is_delegate).every((item) => selected.includes(item.id))}
-                      onChange={(event) => setSelected(event.target.checked ? people.filter((item) => !item.is_owner && !item.is_delegate).map((item) => item.id) : [])} /></label>
+                      ref={(node) => { if (node) node.indeterminate = people.some((item) => !item.is_owner && !item.is_delegate && !['departed', 'return_pending'].includes(item.status) && selected.includes(item.id)) && !people.every((item) => item.is_owner || item.is_delegate || ['departed', 'return_pending'].includes(item.status) || selected.includes(item.id)); }}
+                      checked={!!people.filter((item) => !item.is_owner && !item.is_delegate && !['departed', 'return_pending'].includes(item.status)).length && people.filter((item) => !item.is_owner && !item.is_delegate && !['departed', 'return_pending'].includes(item.status)).every((item) => selected.includes(item.id))}
+                      onChange={(event) => setSelected(event.target.checked ? people.filter((item) => !item.is_owner && !item.is_delegate && !['departed', 'return_pending'].includes(item.status)).map((item) => item.id) : [])} /></label>
                     <span>成员</span><span>工作台登录 / 任务权限</span><span>角色</span><span>数据范围</span><span>最近活动</span><span>操作</span>
                   </div>
                   {people.map((item) => (
                     <div className="person-row" key={item.id}>
-                      <label className="check"><input type="checkbox" aria-label={'选择' + item.name} disabled={item.is_owner || item.is_delegate} checked={selected.includes(item.id)} onChange={(event) => setSelected(event.target.checked ? [...selected, item.id] : selected.filter((id) => id !== item.id))} /></label>
+                      <label className="check"><input type="checkbox" aria-label={'选择' + item.name} disabled={item.is_owner || item.is_delegate || ['departed', 'return_pending'].includes(item.status)} checked={selected.includes(item.id)} onChange={(event) => setSelected(event.target.checked ? [...selected, item.id] : selected.filter((id) => id !== item.id))} /></label>
                       <button className="person-name" onClick={() => setModal({ kind: 'person', id: item.id })}><Avatar person={item} /><span><strong>{item.name}</strong><small>{item.is_owner ? '管理空间' : (item.department || '未分配部门')}</small></span></button>
-                      <div className="person-status"><Badge>{item.login_enabled ? '可登录' : '不可登录'}</Badge><small className="muted">{item.assignable ? '可接收任务' : '不可接收任务'}</small></div>
+                      <div className="person-status"><Badge>{labels.status(item.status)}</Badge><Badge>{item.login_enabled ? '可登录' : '不可登录'}</Badge><small className="muted">{item.assignable ? '可接收任务' : '不可接收任务'}</small></div>
                       <span className="person-role">{item.roleLabel}</span>
                       <span className="person-scope">{item.scope}</span>
                       <span className="person-last muted">{item.last}</span>
@@ -1548,11 +1582,12 @@ export default function App() {
 
       {modal?.kind === 'person' && (
         <PersonEditor
+          key={modal.id}
           person={people.find((item) => item.id === modal.id) || members.items.find((item) => item.id === modal.id)}
           members={members.items}
           busy={saveBusy}
           grantBusy={grantBusy}
-          onClose={() => setModal(null)}
+          onClose={() => { setModal(null); members.reload(); }}
           onSave={saveMember}
           onRevoke={revokeDelegate}
           onGrant={grantDelegate}
@@ -1567,7 +1602,7 @@ export default function App() {
           onConfirm={saveBulk}
         />
       )}
-      {taskDetail && <TaskDetail task={taskDetail} onClose={() => setTaskDetail(null)} />}
+      {taskDetail && <TaskDetail key={taskDetail.id} task={taskDetail} onChanged={() => tasks.reload()} onClose={() => setTaskDetail(null)} />}
       {caseDetail && (
         <Dialog drawer title="未直接成功案例" subtitle={caseDetail.id.slice(0, 8) + ' · ' + (caseDetail.date || '')} onClose={() => setCaseDetail(null)} footer={<button className="button" onClick={() => setCaseDetail(null)}>关闭详情</button>}>
           <div className="notice amber">首次未成功：{caseDetail.reason_label}</div>

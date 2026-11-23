@@ -157,6 +157,7 @@ def test_all_event_previews_use_visible_headings_and_role_bound_links(employee):
  from app import owner_push as push
  cfg=employee['pilot'].cfg
  for kind,role in push.EVENT_ROLES.items():
+  if kind=='member_departed':continue
   identifier=str(uuid4());event={'type':kind,'recipient_role':role,'task_id':identifier,'title':'PRIVATE-EVENT-TITLE','task_title':'合成任务名','message':'PRIVATE-NAME-TRANSCRIPT'}
   payload=push.wire_payload(cfg,{'agent_id':123},event);raw=json.dumps(payload)
   card=payload['msg']['action_card']
@@ -166,6 +167,35 @@ def test_all_event_previews_use_visible_headings_and_role_bound_links(employee):
   assert card['single_title']=='查看任务'
   assert 'PRIVATE' not in raw and payload['msg']['action_card']['single_url'].endswith('/'+role+'/?task_id='+identifier)
   assert payload['userid_list']==cfg['owner_user_id'] and payload['to_all_user'] is False
+
+def test_member_departed_card_preview(employee):
+ from app import owner_push as push
+ cfg=employee['pilot'].cfg;identifier=str(uuid4())
+ assert push.EVENT_ROLES['member_departed']=='leader'
+ event={'type':'member_departed','recipient_role':'leader','task_id':identifier,
+        'title':'PRIVATE-EVENT-TITLE','message':'PRIVATE-NAME-TRANSCRIPT','task_title':'合成任务名',
+        'departed_member_name':'合成同事','departed_date':'2026-11-23','task_status':'待验收','deadline':'11-24 18:00'}
+ expected=('## 员工离职待处理\n\n合成同事 已于 '+r'2026\-11\-23'+
+           ' 确认离职。你下派的「合成任务名」尚未完成（待验收，截止 '+r'11\-24 18\:00'+
+           '）。请在任务详情里选择【结束并归档】或【换人继续】。')
+ for fields in ({}, {'departed_member_name':None,'departed_date':None,'task_status':None,'deadline':None},
+                {'departed_member_name':'','departed_date':'','task_status':'','deadline':''},
+                {'departed_member_name':' \n ','departed_date':' \n ','task_status':' \n ','deadline':' \n '},
+                {'departed_member_name':'合成*[同事]'}):
+  preview={**event,**fields}
+  payload=push.wire_payload(cfg,{'agent_id':123},preview);raw=json.dumps(payload)
+  card=payload['msg']['action_card']
+  if not fields:assert card['markdown']==expected
+  elif fields['departed_member_name']=='合成*[同事]':
+   assert card['markdown']==expected.replace('合成同事',r'合成\*\[同事\]')
+  else:
+   assert '任务名称暂不可用' not in card['markdown'] and '该同事已确认离职' in card['markdown']
+   assert '已于' not in card['markdown'] and '未设截止时间' in card['markdown']
+  assert card['single_title']=='查看任务'
+  assert 'PRIVATE' not in raw and payload['msg']['action_card']['single_url'].endswith('/app/?task_id='+identifier)
+  assert payload['userid_list']==cfg['owner_user_id'] and payload['to_all_user'] is False
+ missing={key:value for key,value in event.items() if key not in ('departed_member_name','departed_date','task_status','deadline')}
+ assert push.wire_payload(cfg,{'agent_id':123},missing)==push.wire_payload(cfg,{'agent_id':123},{**event,'departed_member_name':None,'departed_date':None,'task_status':None,'deadline':None})
 
 def test_card_task_name_escapes_markup_and_handles_missing_and_long_values():
  from app.owner_push import card_task_name

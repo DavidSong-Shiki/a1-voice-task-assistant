@@ -24,6 +24,7 @@ from sqlalchemy import select, text
 from app import app_visibility
 from app import demo_mvp as m
 from app import task_index, task_trend
+from app import member_employment
 from app.models import Record, Session, now
 from app.service import unpack
 
@@ -291,7 +292,8 @@ def _policy(db, member_id):
 def assignable(db, member_id):
     """Business-side gate: may this member receive a new assignment?"""
     policy = _policy(db, member_id)
-    return (policy['enabled'] and policy['role'] == 'employee'
+    return (not member_employment.blocked(db, member_id)
+            and policy['enabled'] and policy['role'] == 'employee'
             and policy['dispatch_scope'] == 'assigned' and not policy['invalid'])
 
 
@@ -304,6 +306,9 @@ def assignable_map(db, member_ids):
     rows = {row.dedup: row for row in db.scalars(select(Record).where(
         Record.organization_id == ORG, Record.kind == POLICY,
         Record.dedup.in_(ids))).all()}
+    departed = {row.dedup for row in db.scalars(select(Record).where(
+        Record.organization_id == ORG, Record.kind == member_employment.KIND,
+        Record.dedup.in_(ids))) if unpack(row).get('status') != 'active'}
     cache = db.info.setdefault('admin_policy_cache', {})
     result = {}
     for member_id in ids:
@@ -311,14 +316,17 @@ def assignable_map(db, member_ids):
         if policy is None:
             policy = _policy_from_row(defaults, member_id, rows.get(member_id))
             cache[member_id] = policy
-        result[member_id] = (policy['enabled'] and policy['role'] == 'employee'
+        result[member_id] = (member_id not in departed and policy['enabled'] and policy['role'] == 'employee'
                              and policy['dispatch_scope'] == 'assigned'
                              and not policy['invalid'])
     return result
 
 
 def member_access(db, member_id):
-    return _policy(db, member_id)
+    policy = _policy(db, member_id)
+    if member_employment.blocked(db, member_id):
+        return {**policy, 'enabled': False}
+    return policy
 
 
 def login_allowed(db, member_id):
@@ -336,6 +344,8 @@ def login_allowed(db, member_id):
         return False
     if member_id == _owner_id(cfg):
         return True
+    if member_employment.blocked(db, member_id):
+        return False
     policy = _policy(db, member_id)
     return policy['enabled'] is True and policy.get('invalid') is not True
 
@@ -388,6 +398,7 @@ def _candidates(db, cfg):
                 'id': identifier, 'name': person['name'],
                 'department': names[0] if len(names) == 1 else (' / '.join(names) if names else None),
                 'departments': names, 'availability': person['availability'],
+                'missing_since': person.get('missing_since'),
                 'account_activated': person.get('account_activated'),
                 'identity_source': person.get('identity_source', 'dingtalk'),
                 'source': 'directory', 'synthetic': state['snapshot'].get('synthetic', False),
@@ -671,6 +682,12 @@ def _member_views(db, cfg, candidates):
             status, role = 'active', policy['role']
         if item['id'] in delegates and not is_owner:
             role = 'delegate'
+        employment = member_employment.view(db, item)
+        if not is_owner:
+            if employment['status'] in ('departed', 'return_pending'):
+                status = employment['status']
+            elif item['availability'] != 'present':
+                status = 'absent'
         open_rows = open_index.get(item['id'], [])
         can_assign = item['availability'] == 'present' and assignable(db, item['id'])
         grant_slot = grant_index.get(item['id'])
@@ -689,12 +706,13 @@ def _member_views(db, cfg, candidates):
         views.append({
             'id': item['id'], 'name': item['name'],
             'department': item['department'], 'departments': item['departments'],
-            'status': status, 'role': role,
+            'status': status, 'role': role, 'employment': employment,
             'role_label': {'admin': '管理员', 'delegate': '负责人', 'viewer': '只读', 'employee': '员工'}[role],
             'view_scope': policy['view_scope'], 'dispatch_scope': policy['dispatch_scope'],
             'assignable': can_assign,
             'login_enabled': is_owner or (
                 policy['enabled'] and not policy['invalid']
+                and employment['status'] == 'active'
                 and item['availability'] == 'present' and not item.get('synthetic', False)),
             'availability': item['availability'],
             'account_activated': item.get('account_activated'),
@@ -941,6 +959,8 @@ def _paginate(items, page, page_size):
 def _member_counts(views):
     return {
         'all': len(views),
+        **{status: sum(v['status'] == status for v in views)
+           for status in ('absent', 'departed', 'return_pending')},
         'login_enabled': sum(v.get('login_enabled') is True for v in views),
         'active': sum(v['status'] == 'active' for v in views),
         'disabled': sum(v['status'] == 'disabled' for v in views),
@@ -1590,6 +1610,8 @@ def register(app, *, auth):
         return user
 
     prefix = '/api/v1/admin'
+    from app import member_departure
+    member_departure.register(app, prefix, admin_user)
     from fastapi.staticfiles import StaticFiles
     static = m.ROOT / 'web/admin'
     if static.is_dir():
@@ -1759,6 +1781,8 @@ def register(app, *, auth):
             _problem('ADMIN_MEMBER_UNKNOWN', 404)
         if identifier == _owner_id(cfg):
             _problem('ADMIN_OWNER_READ_ONLY', 403)
+        if body.enabled is True and member_employment.blocked(db, identifier):
+            _problem('MEMBER_DEPARTED', 409)
         if identifier in _delegate_ids(db, cfg):
             _problem('ADMIN_DELEGATE_READ_ONLY', 403)
         row = _policy_row(db, identifier)
@@ -2036,6 +2060,8 @@ def register(app, *, auth):
         owner = _owner_id(cfg)
         if owner in body.ids:
             _problem('ADMIN_OWNER_READ_ONLY', 403)
+        if body.action == 'enable' and any(member_employment.blocked(db, identifier) for identifier in body.ids):
+            _problem('MEMBER_DEPARTED', 409)
         delegates = _delegate_ids(db, cfg)
         if any(identifier in delegates for identifier in body.ids):
             _problem('ADMIN_DELEGATE_READ_ONLY', 403)

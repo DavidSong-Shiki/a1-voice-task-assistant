@@ -129,6 +129,7 @@ def member_allowed(method,path):
     if path=='/api/v1/leader/native-audio/config':return method=='GET'
     if re.fullmatch(r'/api/v1/leader/recordings/'+uid+r'/native-audio',path):return method=='POST'
     if method=='GET' and (path=='/api/v1/tasks' or re.fullmatch('/api/v1/tasks/'+uid,path)):return True
+    if method in ('GET','POST') and re.fullmatch('/api/v1/leader/tasks/'+uid+'/departure-resolution',path):return True
     if path in ('/api/v1/auth/session','/api/v1/auth/logout'):return True
     if path.startswith('/api/v1/employee/'):return True
     from app.task_attachments import ROUTE
@@ -161,6 +162,7 @@ def delegate_allowed(method,path):
     if path=='/api/v1/leader/native-audio/config':return method=='GET'
     if re.fullmatch(r'/api/v1/leader/recordings/'+uid+r'/native-audio',path):return method=='POST'
     if method=='GET' and (path=='/api/v1/tasks' or re.fullmatch('/api/v1/tasks/'+uid,path)):return True
+    if method in ('GET','POST') and re.fullmatch('/api/v1/leader/tasks/'+uid+'/departure-resolution',path):return True
     if path in ('/api/v1/auth/session','/api/v1/auth/logout'):return True
     if path.startswith('/api/v1/demo-mvp/'):
         if method=='GET' and path.rsplit('/',1)[-1] in ('members','tasks','requests'):return True
@@ -203,6 +205,7 @@ def allowed(method,path):
     if path=='/api/v1/leader/native-audio/config':return method=='GET'
     if re.fullmatch(r'/api/v1/leader/recordings/'+uid+r'/native-audio',path):return method=='POST'
     if method=='GET' and (path=='/api/v1/tasks' or re.fullmatch('/api/v1/tasks/'+uid,path)):return True
+    if method in ('GET','POST') and re.fullmatch('/api/v1/leader/tasks/'+uid+'/departure-resolution',path):return True
     if method=='GET' and path in ('/api/v1/leader/revision','/api/v1/employee/revision','/api/v1/leader/workbench-snapshot'):return True
     if method=='GET' and (path in ('/api/v1/leader/messages','/api/v1/leader/push/status','/api/v1/leader/push/receipts','/api/v1/employee/push/status','/api/v1/employee/push/receipts') or re.fullmatch('/api/v1/leader/tasks/'+uid+'/review-receipts/'+uid,path)):return True
     if method=='GET' and re.fullmatch('/api/v1/(?:(?:leader|employee)/messages|leader/notifications)/bulk-receipts/'+uid,path):return True

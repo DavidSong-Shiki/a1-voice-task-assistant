@@ -23,7 +23,7 @@ BUSINESS = frozenset({'input','task','task_request','mvp_source','mvp_idempotenc
 PERSONAL_IDENTITIES=frozenset({'personal_session','personal_login_challenge','personal_auth_code','personal_rate','personal_auth_audit','capture_pairing','capture_lease','capture_idempotency'})
 ATTENTION_BUSINESS=frozenset({'leader_attention_state','leader_attention_event'})
 PERSONAL_LEADER_GRANT='personal_leader_grant'
-ADMIN_BUSINESS=frozenset({'admin_access','admin_member_policy','admin_settings','admin_audit','admin_recording_observation'})
+ADMIN_BUSINESS=frozenset({'admin_access','admin_member_policy','admin_settings','admin_audit','admin_recording_observation','admin_member_employment','admin_departure_case'})
 # Text dispatch records share the existing personal provenance and owner-scope checks.
 PERSONAL_BUSINESS=ATTENTION_BUSINESS|{'task_attachment',PERSONAL_LEADER_GRANT,'text_command','assignment'}|ADMIN_BUSINESS
 try:
@@ -171,6 +171,44 @@ def grant_metadata(data):
       or type(result['added']) is not int or result['added']<0 or type(result['removed']) is not int or result['removed']<0):return False
  return True
 
+def validate_departure(kind,data,dedup):
+ def timestamp(value,nullable=False):
+  if value is None:return nullable
+  if not isinstance(value,str):return False
+  try:return datetime.fromisoformat(value.replace('Z','+00:00')).tzinfo is not None
+  except ValueError:return False
+ def actor(value,nullable=False):
+  return value is None and nullable or (isinstance(value,dict) and set(value)=={'id','name'} and all(isinstance(value[k],str) and value[k] for k in ('id','name')))
+ def identifier(value):return isinstance(value,str) and bool(value)
+ if not isinstance(data,dict):raise StateError('ADMIN_DEPARTURE_INVALID')
+ episode=data.get('episode_id')
+ if not isinstance(episode,str) or not re.fullmatch(r'dep_[a-f0-9]{12}',episode):raise StateError('ADMIN_DEPARTURE_EPISODE_INVALID')
+ if kind=='admin_member_employment':
+  fields={'status','episode_id','confirmed_at','confirmed_by','reason','missing_since','revoked_at','revoked_by','returned_at','returned_by'}
+  if (set(data)!=fields or not identifier(dedup) or data.get('status') not in ('active','departed','return_pending')
+      or not timestamp(data.get('confirmed_at')) or not actor(data.get('confirmed_by'))
+      or not (data.get('reason') is None or isinstance(data['reason'],str) and len(data['reason'])<=200)
+      or any(not timestamp(data.get(k),True) for k in ('missing_since','revoked_at','returned_at'))
+      or any(not actor(data.get(k),True) for k in ('revoked_by','returned_by'))
+      or any((data.get(prefix+'_at') is None)!=(data.get(prefix+'_by') is None) for prefix in ('revoked','returned'))):
+   raise StateError('ADMIN_MEMBER_EMPLOYMENT_INVALID')
+ else:
+  fields={'episode_id','task_id','task_kind','departed_member_id','role','decider_id','status','created_at','resolution'}
+  if (set(data)!=fields or not identifier(data.get('task_id')) or dedup!=episode+':'+data['task_id']
+      or data.get('task_kind') not in ('task','task_request') or not identifier(data.get('departed_member_id'))
+      or data.get('role') not in ('assignee','creator') or data.get('status') not in ('pending','resolved','revoked')
+      or not (data.get('decider_id') is None or identifier(data['decider_id'])) or not timestamp(data.get('created_at'))):
+   raise StateError('ADMIN_DEPARTURE_CASE_INVALID')
+  resolution=data.get('resolution')
+  if data['status']=='resolved':
+   if (not isinstance(resolution,dict) or set(resolution)!={'action','at','by','target'}
+       or resolution.get('action') not in ('cancel_archive','reassign','closed_normally') or not timestamp(resolution.get('at'))
+       or (resolution.get('by') is not None if resolution.get('action')=='closed_normally' else not actor(resolution.get('by'))) or not actor(resolution.get('target'),True)
+       or (resolution['action']=='reassign' and resolution['target'] is None)
+       or (resolution['action'] in ('cancel_archive','closed_normally') and resolution['target'] is not None)):
+    raise StateError('ADMIN_DEPARTURE_CASE_INVALID')
+  elif resolution is not None:raise StateError('ADMIN_DEPARTURE_CASE_INVALID')
+
 def validate_db(path,*,instance_id=None,legacy=False,sessionless=False):
  try:
   with closing(ro_db(path)) as db:
@@ -204,6 +242,8 @@ def validate_db(path,*,instance_id=None,legacy=False,sessionless=False):
       raise StateError('ARCHIVE_JOB_RUN_INVALID')
     elif kind in DIRECTORY_BUSINESS:
      if not isinstance(data,dict) or data.get('source_kind')!='dingtalk_directory' or type(data.get('synthetic')) is not bool:raise StateError('UNSUPPORTED_RECORD_PROVENANCE')
+    elif kind in ('admin_member_employment','admin_departure_case'):
+     validate_departure(kind,data,dedup)
     elif kind in ADMIN_BUSINESS:
      if (not isinstance(data,dict) or data.get('organization_id')!=personal['organization_id']
          or data.get('owner_scope_sha256')!=personal['owner_scope_sha256']):

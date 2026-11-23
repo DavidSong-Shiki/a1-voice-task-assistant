@@ -10,8 +10,8 @@ from app.service import unpack
 from app.personal_policy import private_bytes,decode,authorization_commit
 
 OTHER_EMPLOYEE_DELIVERY_ENABLED=False
-EVENT_ROLES={'assignment':'employee','instruction':'employee','returned':'employee','accepted':'employee','acknowledged':'leader','progress':'leader','submitted':'leader'}
-BRIEF={'assignment':'新任务待接收','instruction':'任务指令有更新','returned':'任务已退回补充','accepted':'任务已验收完成','acknowledged':'任务已接收','progress':'任务进度有更新','submitted':'成果待验收'}
+EVENT_ROLES={'member_departed':'leader','assignment':'employee','instruction':'employee','returned':'employee','accepted':'employee','acknowledged':'leader','progress':'leader','submitted':'leader'}
+BRIEF={'member_departed':'员工离职待处理','assignment':'新任务待接收','instruction':'任务指令有更新','returned':'任务已退回补充','accepted':'任务已验收完成','acknowledged':'任务已接收','progress':'任务进度有更新','submitted':'成果待验收'}
 TASK_MESSAGE_EVENTS={'reminder','supplemental_instruction'}
 EVENT_ROLES.update(dict.fromkeys(TASK_MESSAGE_EVENTS,'employee'))
 BRIEF.update({'reminder':'领导催办','supplemental_instruction':'领导补充指令'})
@@ -177,9 +177,25 @@ def eligible(db,row,*,for_send=True):
  if ev.get('authorization_generation')!=ctl['generation'] or ev.get('authorization_configuration_sha256')!=ctl['configuration_sha256']:raise Rejected('EVENT_AUTHORIZATION_CHANGED')
  if not task or task.organization_id!=m.ORG or task.kind!=ev.get('resource_kind','task') or task.kind not in ('task','task_request') or tv.get('source_kind')!=m.SOURCE or tv.get('acceptance_run_id'):raise Rejected('TASK_SCOPE_MISMATCH')
  from app.task_events import route
- inbox,target,revisions=route(db,cfg,owner,tv,role)
+ departure=None
+ if ev.get('type')=='member_departed':
+  from app import member_departure as departure_module, member_employment
+  case=db.get(Record,ev.get('case_id')) if ev.get('case_id') else None
+  departure=unpack(case) if case else {}
+  if (not case or case.organization_id!=m.ORG or case.kind!=departure_module.KIND
+      or departure.get('task_id')!=task.id or departure.get('episode_id')!=ev.get('episode_id')):raise Rejected('EVENT_SCOPE_MISMATCH')
+  if departure.get('status')!='pending':raise Rejected('CASE_REVOKED' if departure.get('status')=='revoked' else 'CASE_RESOLVED')
+  employment=member_employment.employment_row(db,departure.get('departed_member_id'))
+  employment_value=unpack(employment) if employment else {}
+  if employment_value.get('episode_id')!=departure.get('episode_id') or employment_value.get('status') not in ('departed','return_pending'):raise Rejected('CASE_REVOKED')
+  if tv.get('status') in m.ARCHIVED_STATUSES:raise Rejected('TASK_NOT_ACTIVE')
+ inbox,target,revisions=route(db,cfg,owner,tv,role,departure_case=departure)
  delivery=target
- if target:
+ if departure is not None:
+  from app.admin_center import login_allowed
+  if not inbox or ev.get('recipient_id')!=inbox or v.get('recipient_stable_id')!=target or ev.get('owner_recipient_eligible') is not True:raise Rejected('TASK_SCOPE_MISMATCH')
+  if target!=owner and (not member_receiver_enabled(p) or not login_allowed(db,target)):raise Rejected('RECEIVER_DELIVERY_DISABLED')
+ elif target:
   if ev.get('owner_recipient_eligible') is not True or v.get('recipient_stable_id')!=target or ev.get('recipient_id')!=inbox:
    raise Rejected('TASK_SCOPE_MISMATCH')
   if tv.get('two_person_actor') or tv.get('trial_pair'):
@@ -353,7 +369,17 @@ def wire_payload(cfg,p,event):
  recipient=p.get('recipient_user_id',cfg['owner_user_id'])
  if not recipient or any(c in recipient for c in ',; \t\r\n'):raise Rejected('OWNER_USER_ID_NOT_SINGLE')
  heading=event['title'] if event.get('resource_kind')=='task_request' else BRIEF[event['type']]
- if event['type']=='accepted':
+ if event['type']=='member_departed':
+  name=card_task_name(event.get('departed_member_name'))
+  date=card_task_name(event.get('departed_date'))
+  status=card_task_name(event.get('task_status'))
+  deadline=card_task_name(event.get('deadline'))
+  markdown=('## '+heading+'\n\n'+(name if name!='任务名称暂不可用' else '该同事')+
+            (' 已于 '+date+' 确认离职' if date!='任务名称暂不可用' else '已确认离职')+'。你下派的「'+
+            card_task_name(event.get('task_title'))+'」尚未完成（'+(status if status!='任务名称暂不可用' else '状态暂不可用')+
+            ('，截止 '+deadline if deadline!='任务名称暂不可用' else '，未设截止时间')+
+            '）。请在任务详情里选择【结束并归档】或【换人继续】。')
+ elif event['type']=='accepted':
   # Build the completion message from safe fields only: never echo an arbitrary
   # event message (it may contain transcript text) into the bot card.
   leader=card_task_name((event.get('actor') or {}).get('name') or '领导')
@@ -361,7 +387,7 @@ def wire_payload(cfg,p,event):
             '」完成，任务已正式结束。可在 A1 中归档。')
  else:
   markdown='## '+heading+'\n\n任务：'+card_task_name(event.get('task_title'))
- return {'agent_id':p['agent_id'],'userid_list':recipient,'to_all_user':False,'enable_id_trans':False,'msg':{'msgtype':'action_card','action_card':{'title':'A1：'+heading,'markdown':markdown,'single_title':'查看任务','single_url':cfg['public_origin']+'/'+role+'/?task_id='+identifier}}}
+ return {'agent_id':p['agent_id'],'userid_list':recipient,'to_all_user':False,'enable_id_trans':False,'msg':{'msgtype':'action_card','action_card':{'title':'A1：'+heading,'markdown':markdown,'single_title':'查看任务','single_url':cfg['public_origin']+('/app/?task_id=' if event['type']=='member_departed' else '/'+role+'/?task_id=')+identifier}}}
 
 class DingTalkNotice:
  def __init__(self,*,transport=None):self.transport=transport

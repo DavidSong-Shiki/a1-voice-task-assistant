@@ -4,6 +4,8 @@ from fastapi import Depends,HTTPException
 from fastapi.responses import JSONResponse
 from app import demo_mvp as m,employee_api,leader_console,leader_lifecycle
 from app.service import unpack
+from app.models import Record
+from app import member_departure as departure
 
 
 def received_attention(value):
@@ -14,6 +16,7 @@ def received_attention(value):
 
 
 def register(app,snapshot_owner,employee_auth):
+ departure.register_resolution(app,snapshot_owner,employee_auth)
  @app.get('/api/v1/tasks')
  def listing(scope:str='all',leader_scope=Depends(snapshot_owner),employee=Depends(employee_auth),db=Depends(m.dbdep)):
   user,leader_guard=leader_scope
@@ -29,6 +32,17 @@ def register(app,snapshot_owner,employee_auth):
    items[value['id']]={**value,'status':'pending_reply' if value.get('kind')!='execution' and value['status']=='open' else value['status'],'relationship':'sent','sent_by_me':value.get('created_by',{}).get('id')==user['id']}
   for value in incoming+requests:
    items[value['id']]={**value,'attention':received_attention(value),'kind':value.get('request_kind') or 'execution','status':'pending_reply' if value.get('request_kind') and value['status']=='open' else value['status'],'relationship':'received','sent_by_me':value.get('created_by',{}).get('id')==user['id']}
+  case_map={}
+  for case in reversed(departure.visible_cases(db,user)):
+   identifier=unpack(case)['task_id'];case_map[identifier]=case
+   if identifier not in items:
+    row=db.get(Record,identifier)
+    if row and row.organization_id==m.ORG and row.kind in ('task','task_request'):
+     value=m._view(row)
+     if archived is not None and bool(m.archive_mark(value,user))!=archived:continue
+     items[identifier]={**value,**m.archive_state(value,user),'kind':value.get('request_kind') or 'execution','status':'pending_reply' if row.kind=='task_request' and value['status']=='open' else value['status'],'attention':received_attention(value),'relationship':'sent','sent_by_me':value.get('created_by',{}).get('id')==user['id']}
+  for identifier,value in items.items():
+   value['departure_case']=departure.summary(db,case_map[identifier]) if identifier in case_map else None
   ordered=sorted(items.values(),key=lambda value:value['id'])
   ordered.sort(key=lambda value:value.get('created_at') or '',reverse=True)
   after=[leader_lifecycle.visible_revision(db,user,'leader'),leader_lifecycle.visible_revision(db,employee,'employee')]
@@ -49,7 +63,17 @@ def register(app,snapshot_owner,employee_auth):
    value.pop('contract_version',None)
    if relationship=='received':value['attention']=received_attention(value)
    kind=(value.get('request_kind') or 'execution') if relationship=='received' else value.get('kind')
+   case=next((case for case in departure.visible_cases(db,user) if unpack(case)['task_id']==identifier),None)
+   value['departure_case']=departure.summary(db,case) if case else None
    value.update(kind=kind,status='pending_reply' if kind!='execution' and value['status']=='open' else value['status'],relationship=relationship,sent_by_me=value.get('created_by',{}).get('id')==user['id'])
+   leader_guard();employee_guard()
+   return {'contract_version':'tasks.v1','item':value}
+  case=next((case for case in departure.visible_cases(db,user) if unpack(case)['task_id']==identifier),None)
+  row=db.get(Record,identifier) if case else None
+  if row and row.organization_id==m.ORG and row.kind in ('task','task_request'):
+   value=m._view(row);kind=value.get('request_kind') or 'execution'
+   value.update(m.archive_state(value,user))
+   value.update(kind=kind,status='pending_reply' if kind!='execution' and value['status']=='open' else value['status'],relationship='sent',sent_by_me=False,attention=received_attention(value),departure_case=departure.summary(db,case))
    leader_guard();employee_guard()
    return {'contract_version':'tasks.v1','item':value}
   m.fail('NOT_FOUND',404)

@@ -18,6 +18,7 @@ export type Task = {
   preview_files?:{name:string;submitted_at:string}[]; input_id?:string; timeline?:Event[]; attachments?:unknown[];
   created_at?:string; updated_at?:string; completed_at?:string; cancelled_at?:string;
   archived_at?:string; archived_by?:Person; restored_at?:string; restored_by?:Person; archived?:boolean;
+  departure_case?:{id:string;status:"pending"|"resolved"|"revoked";role:"assignee"|"creator";departed_member_name:string}|null;
   archive_prompt?:{eligible:boolean;dismissed:boolean};
 };
 export type Page<T> = {items:T[]; total:number; page:number; page_size:number};
@@ -80,7 +81,7 @@ export function TaskRows({items,open}:{items:Task[];open:(target:Target)=>void})
     return <a className="task-row formal-task-row" key={task.id} href={task.kind==='draft'?'#page=drafts':'?task_id='+idPath(task.id)}
       onClick={event=>{if(event.button===0&&!event.metaKey&&!event.ctrlKey&&!event.shiftKey&&!event.altKey){event.preventDefault();open({kind:task.kind==='draft'?'input':'task',id:task.id,taskHint:task.kind==='draft'?undefined:{kind:task.kind,relationship:task.relationship,sent_by_me:task.sent_by_me}});}}}>
       <div className="task-row-head"><span className={'status '+task.status}>{(task.kind==='execution'&&task.status==='open'&&task.receipt?.state==='unacknowledged'?'待接受':task.relationship==='received'&&task.status==='awaiting_acceptance'?'待对方验收':statuses[task.status])||'状态待核对'}</span><span className="kind-label" title={(task.relationship==='received'?`${task.created_by?.name?.trim()||'同事'}发出的 · `:'我发出的 · ')+(kinds[task.kind]||'工作台事项')}>{task.relationship==='received'?`${task.created_by?.name?.trim()||'同事'}发出的 · `:'我发出的 · '}{kinds[task.kind]||'工作台事项'}</span><ChevronRight aria-hidden="true" size={16}/></div>
-      <div className="task-row-title"><h3>{task.title}</h3>{cd&&<span className={'due-countdown '+cd.tone} aria-label={cd.label}>{cd.tone!=='overdue'&&<small>剩余</small>}{cd.text}</span>}</div>
+      <div className="task-row-title"><h3>{task.title}{task.departure_case?.status==='pending'&&<span className="departure-badge">接收人已离职</span>}</h3>{cd&&<span className={'due-countdown '+cd.tone} aria-label={cd.label}>{cd.tone!=='overdue'&&<small>剩余</small>}{cd.text}</span>}</div>
       <div className="task-tags">{flags.map(flag=>flagStyles[flag]&&<span key={flag} className={'tag '+flagStyles[flag][0]}>{flag==='review'&&task.relationship==='received'?'待对方验收':flagStyles[flag][1]}</span>)}{(task.archived||task.archived_at)&&<span className="tag gold">已归档</span>}</div>
       <div className="task-row-foot">{task.assignee?.name&&<><span className="avatar small">{task.assignee.name.slice(-2)}</span><span>{task.assignee.name}</span></>}
         {task.due_at&&<span className="due"><Clock aria-hidden="true" size={12}/>{fmt(task.due_at)}</span>}

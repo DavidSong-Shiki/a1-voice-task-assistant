@@ -1,3 +1,4 @@
+import {DepartureResolution} from './departure-resolution';
 import {SwipeDraft} from './SwipeDraft';
 import './draft-workflow.css';
 import {PeopleDirectory,type PeopleProps} from './formal-people';
@@ -101,6 +102,7 @@ export function TaskDetail({api,session,id,refresh,open,reviewOpen=false,supplem
     const audio=sameAudio(task.source?.audio_url);
     const archived=Boolean(task.archived||task.archived_at);
     return <div className="detail-grid"><div>
+      {task.departure_case&&<DepartureResolution key={task.id+task.departure_case.id} api={api} task={task} onChanged={()=>{retry();refresh();}}/>}
       <section className="panel detail-summary"><div className="task-row-head"><span className={'status '+task.status}>{(task.kind==='execution'&&task.status==='open'&&task.receipt?.state==='unacknowledged'?'待接受':statuses[task.status])||'状态待核对'}</span><span className="kind-label">{kinds[task.kind]||'工作台事项'}</span></div>{archiveError&&<p className="error-banner" role="alert">{archiveError}</p>}<h2>{task.title}</h2><p className="subnote">{task.relationship==='received'?`${task.created_by?.name??'同事'} → 我 · 我负责处理`:`我 → ${task.assignee?.name??'负责人'} · 我发起的安排`}</p>
         {archived&&<p className="subnote detail-archived-label" role="status"><span className="tag gold">已归档</span> 任务为只读，恢复后可继续处理。</p>}
         <div className="detail-meta">{task.assignee?.name&&<><span className="avatar">{task.assignee.name.slice(-2)}</span><div><strong>{task.assignee.name}</strong><small>{task.assignee.department} · 负责人</small></div></>}<span>截止时间<strong>{task.no_due?'无截止时间':fmt(task.due_at)||'未提供'}</strong></span></div>
