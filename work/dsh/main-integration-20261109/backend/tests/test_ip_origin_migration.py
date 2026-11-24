@@ -21,8 +21,8 @@ def test_configuration_only_canonical_authorized_ip_or_existing_dns(origin_pilot
  from app.personal_policy import configuration,PolicyError
  from app.bridge_protocol import publish
  lab=origin_pilot
- accepted=[IP,OLD]
- rejected=['https://47.242.109.218','https://47.242.109.220','https://127.0.0.1','https://192.168.1.2','http://47.242.109.219','https://47.242.109.219:443','https://47.242.109.219:80','https://47.242.109.219:8443','https://47.242.109.219/','https://47.242.109.219/path','https://47.242.109.219?x=1','https://47.242.109.219#x','https://user@47.242.109.219','https://47.242.109.219.','https://047.242.109.219','https://0x2f.242.109.219','https://47.242.109.0333','https://[::1]']
+ accepted=[IP,OLD,'https://47.242.109.218','https://47.242.109.220','https://101.132.195.93']
+ rejected=['https://10.0.0.1','https://169.254.1.1','https://0.0.0.0','https://224.0.0.1','https://100.64.0.1','https://127.0.0.1','https://192.168.1.2','http://47.242.109.219','https://47.242.109.219:443','https://47.242.109.219:80','https://47.242.109.219:8443','https://47.242.109.219/','https://47.242.109.219/path','https://47.242.109.219?x=1','https://47.242.109.219#x','https://user@47.242.109.219','https://47.242.109.219.','https://047.242.109.219','https://0x2f.242.109.219','https://47.242.109.0333','https://[::1]']
  for index,origin in enumerate(accepted+rejected):
   cfg={**lab.cfg,'public_origin':origin};p=tmp_path/f'cfg-{index}.json';publish(p,cfg)
   if origin in accepted:assert configuration(p)[0]['public_origin']==origin

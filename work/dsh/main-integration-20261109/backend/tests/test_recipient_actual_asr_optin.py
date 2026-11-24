@@ -20,8 +20,15 @@ def test_actual_uploaded_synthetic_audio_directory_and_single_action(pilot,monke
  from app.local_asr import LocalAsr
  from app.automation_profile import ApprovedModelReplay
  from app.models import Session,Record
- from app.service import unpack
+ from app.service import unpack,dump
  from sqlalchemy import select
+ from datetime import datetime,timedelta,timezone
+ from app import models,recording_workflow
+ # Cover both Record.created_at's retained now() default and the past-due check.
+ fixed=datetime(2026,10,30,8,tzinfo=timezone(timedelta(hours=8)))
+ class FixedDatetime(datetime):
+  @classmethod
+  def now(cls,tz=None):return fixed.astimezone(tz) if tz is not None else fixed.replace(tzinfo=None)
  # Only this fixed Unix socket transport is restored; native identity remains fake.
  async def fixed_uds_only(transport,request):
   assert request.url.host=='asr.internal' and request.url.path in ('/healthz','/v1/transcribe')
@@ -31,6 +38,9 @@ def test_actual_uploaded_synthetic_audio_directory_and_single_action(pilot,monke
   async def children(self,parent):return [{'dept_id':2,'parent_id':1,'name':'安装部'},{'dept_id':3,'parent_id':1,'name':'采购部'}] if parent=='1' else []
   async def members(self,department,cursor):return {'list':[{'userid':'synthetic-a' if department=='2' else 'synthetic-b','name':'王志明'}] if department in ('2','3') else [],'has_more':False}
  grant(pilot);asyncio.run(sync(ApprovedDirectory(pilot.cfg['organization_id'])))
+ # Sync must finish with real timestamps before fixing recording/deadline time.
+ monkeypatch.setattr(models,'datetime',FixedDatetime)
+ monkeypatch.setattr(recording_workflow,'datetime',FixedDatetime)
  manifest=Path(__file__).resolve().parents[1]/'src/app/approved-synthetic-model-results.json'
  replay=ApprovedModelReplay(manifest,hashlib.sha256(manifest.read_bytes()).hexdigest());asr=LocalAsr('/run/asr/service.sock');calls=[]
  async def transcriber(request):
@@ -47,7 +57,11 @@ def test_actual_uploaded_synthetic_audio_directory_and_single_action(pilot,monke
  assert any(n.get('type')=='person_selection' for n in ok(c.get(L+'/notifications'))['items'])
  selected=ok(c.post(L+'/person-selections/'+ambiguous['id']+'/select',json={'idempotency_key':uuid4().hex,'recording_version':g['recording_version'],'selection_version':g['selection_version'],'roster_revision':g['roster_revision'],'authorization_revision':g['authorization_revision'],'action_id':g['action_id'],'candidate_id':g['candidates'][0]['id']}));assert selected['selection']['state']=='applied'
  proof['ambiguous']={'recording_id':ambiguous['id'],'candidates':2,'internal_bell':True,'explicit_choice_dispatched':True}
- bad=recording(c);ok(upload(c,bad,data=(fixtures/'unknown-anchor-must-block.wav').read_bytes()));failed=ok(c.get(L+'/recordings/'+bad['id']));assert failed['workflow']['code']=='DEADLINE_UNRESOLVED' and c.get(failed['audio_url']).status_code==200
+ bad=recording(c)
+ with Session() as db:
+  row=db.get(Record,bad['id']);value=unpack(row)
+  value['recording_time_verified']=False;row.data=dump(value);db.commit()
+ ok(upload(c,bad,data=(fixtures/'unknown-anchor-must-block.wav').read_bytes()));failed=ok(c.get(L+'/recordings/'+bad['id']));assert failed['workflow']['code']=='DEADLINE_UNRESOLVED' and c.get(failed['audio_url']).status_code==200
  proof['blocked']={'recording_id':bad['id'],'code':failed['workflow']['code'],'audio_preserved':True}
  assert len(calls)==3 and len(ok(c.get('/api/v1/demo-mvp/tasks'))['items'])==2 and ok(c.get('/api/v1/demo-mvp/notifications'))['items']==[]
  with Session() as db:

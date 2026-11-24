@@ -41,12 +41,12 @@ def configuration(path,*,verify_secret=True):
     if type(cfg['public_origin']) is not str:raise PolicyError('AUTH_NOT_CONFIGURED')
     parsed=urlsplit(cfg['public_origin'])
     if parsed.scheme!='https' or not parsed.hostname or parsed.netloc!=parsed.hostname or parsed.path or parsed.query or parsed.fragment or not re.fullmatch('[a-z0-9.-]{1,253}',parsed.hostname) or '.' not in parsed.hostname:raise PolicyError('AUTH_NOT_CONFIGURED')
-    try:ipaddress.ip_address(parsed.hostname)
+    try:ip=ipaddress.IPv4Address(parsed.hostname)
     except ValueError:
         # Numeric final labels can be interpreted as noncanonical IPv4 by browsers.
         if re.fullmatch(r'(?:[0-9]+|0x[0-9a-f]+)',parsed.hostname.rstrip('.').rsplit('.',1)[-1]):raise PolicyError('AUTH_NOT_CONFIGURED')
     else:
-        if cfg['public_origin']!='https://47.242.109.219':raise PolicyError('AUTH_NOT_CONFIGURED')
+        if str(ip)!=parsed.hostname or not ip.is_global or ip.is_multicast:raise PolicyError('AUTH_NOT_CONFIGURED')
     if type(cfg['session_seconds']) is not int or not 900<=cfg['session_seconds']<=28800:raise PolicyError('AUTH_NOT_CONFIGURED')
     proxies=cfg['trusted_proxy_ips']
     if type(proxies) is not list or not proxies or len(proxies)>2 or any(v not in ('127.0.0.1','::1') for v in proxies):raise PolicyError('AUTH_NOT_CONFIGURED')
