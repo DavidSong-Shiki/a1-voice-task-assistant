@@ -1,5 +1,5 @@
 """Fixed private Unix-socket ASR transport. No shell or remote URL input."""
-import hashlib,json,math,os,stat
+import hashlib,json,math,os,re,stat
 from pathlib import Path
 import httpx
 MODEL='FunAudioLLM/SenseVoiceSmall'
@@ -35,6 +35,8 @@ def response_error(status, raw):
     if type(data) is dict:
         code = data.get('code')
         if isinstance(code, str):
+            if status == 401 and code == 'ASR_TOKEN_REJECTED':
+                return AsrError('ASR_SOCKET_REJECTED', 'local_validation')
             if data.get('state') == 'blocked' and code in REJECTED_CODES.get(status, ()):
                 return AsrError(code, 'service_rejection')
             if data.get('state') == 'unknown' and code == UNKNOWN_CODES.get(status):
@@ -59,13 +61,38 @@ def failure_details(error):
             return code, error.category
     return 'PROVIDER_RESULT_UNKNOWN', 'unknown'
 
+def from_environment(default_socket='/run/asr/service.sock'):
+    url=os.environ.get('A1_ASR_URL')
+    token_file=os.environ.get('A1_ASR_TOKEN_FILE')
+    if url is None and token_file is None:return LocalAsr(default_socket)
+    if url is None or token_file is None:raise AsrError('ASR_SOCKET_REJECTED')
+    return LocalAsr(default_socket,url=url,token_file=token_file)
+
+
 class LocalAsr:
     evidence_kind='local_asr'
-    def __init__(self,socket_path='/run/asr/service.sock',*,transport=None):
+    def __init__(self,socket_path='/run/asr/service.sock',*,transport=None,url=None,token_file=None):
+        self.url=url;self.token_file=token_file;self.transport=transport
+        if url is not None:
+            match=re.fullmatch(r'http://127\.0\.0\.1:(\d{4,5})',url)
+            if match is None or not 1024<=int(match[1])<=65535 or token_file is None:raise AsrError('ASR_SOCKET_REJECTED')
+            self.token_file=Path(token_file)
+            self.read_token()
+            return
         path=Path(socket_path)
         if not path.is_absolute() or any(p.is_symlink() for p in (path,*path.parents)):raise AsrError('ASR_SOCKET_REJECTED')
         self.path=path;self.transport=transport
+    def read_token(self):
+        path=self.token_file
+        if not path.is_absolute() or any(p.is_symlink() for p in (path,*path.parents)):raise AsrError('ASR_SOCKET_REJECTED')
+        try:token=path.read_text(encoding='utf-8').strip()
+        except OSError:raise AsrError('ASR_NOT_READY') from None
+        except UnicodeError:raise AsrError('ASR_SOCKET_REJECTED') from None
+        if not re.fullmatch(r'[a-f0-9]{64}',token):raise AsrError('ASR_SOCKET_REJECTED')
+        return token
     def client(self,timeout):
+        if self.url is not None:
+            return httpx.AsyncClient(base_url=self.url,headers={'X-A1-ASR-Token':self.read_token()},timeout=timeout,follow_redirects=False,trust_env=False,transport=self.transport or httpx.AsyncHTTPTransport(retries=0))
         if self.transport is None:
             try:s=self.path.stat();parent=self.path.parent.stat()
             except OSError:raise AsrError('ASR_NOT_READY') from None

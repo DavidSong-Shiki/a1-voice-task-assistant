@@ -3,7 +3,7 @@ import copy,hashlib,re,json
 from pathlib import Path
 from app.personal_policy import private_bytes,decode
 from app.voice_model import validate,ModelError
-from app.local_asr import LocalAsr
+from app.local_asr import from_environment
 class ProfileError(ValueError):pass
 class ApprovedModelReplay:
     evidence_kind='approved_result_replay'
@@ -33,7 +33,7 @@ def load(path,state):
     cfg=decode(private_bytes(p))
     if isinstance(cfg,dict) and cfg.get('mode')=='live_deepseek_transcript':
         from app.live_model import LiveAnalyzer
-        return LocalAsr('/run/asr/service.sock'),LiveAnalyzer(p,state)
+        return from_environment('/run/asr/service.sock'),LiveAnalyzer(p,state)
     keys={'version','enabled','mode','asr_socket','model_replay_manifest','model_replay_manifest_sha256'}
     if type(cfg) is not dict or set(cfg)!=keys or type(cfg['version']) is not int or cfg['version']!=1 or cfg['enabled'] is not True or cfg['mode']!='approved_synthetic_replay' or cfg['asr_socket']!='/run/asr/service.sock':raise ProfileError('AUTOMATION_CONFIG_REJECTED')
-    return LocalAsr(cfg['asr_socket']),ApprovedModelReplay(cfg['model_replay_manifest'],cfg['model_replay_manifest_sha256'])
+    return from_environment(cfg['asr_socket']),ApprovedModelReplay(cfg['model_replay_manifest'],cfg['model_replay_manifest_sha256'])
