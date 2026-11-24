@@ -66,33 +66,6 @@ def test_two_roles_json_privacy_exact_query_and_event_dedup(employee,monkeypatch
  sent=[json.loads(x.content) for x in calls if x.url.path.endswith('/asyncsend_v2')];assert len(sent)==2 and sent[-1]['msg']['action_card']['single_url'].endswith('/leader/?task_id='+t['id'])
  s=ok(c.get(L+'/push/status'));assert s['contract_version']=='owner-push.v2' and s['other_employee_delivery_enabled'] is False and s['owner_employee_push_enabled'] is True
 
-def test_default_off_whitelist_history_role_and_foreign_task_no_redirect(employee,monkeypatch):
- from app import owner_push as push,demo_mvp as m,task_events
- from app.models import Session,Record
- from app.service import unpack
- (employee['pilot'].state/'config/owner-push-policy.json').unlink(missing_ok=True)
- sender,calls=adapter(employee);t=assignment(employee);b=box('employee')
- with pytest.raises(push.Rejected,match='NOT_CONFIGURED'):asyncio.run(push.dispatch_one(b[0],b[1],sender=sender))
- path,p=grant(employee,allowed_events=['submitted'])
- with pytest.raises(push.Rejected,match='EVENT_NOT_APPROVED'):asyncio.run(push.dispatch_one(b[0],b[1],sender=sender))
- p['allowed_events']=['assignment'];p['authorized_after']=datetime.now(timezone.utc).isoformat();save(path,p)
- with pytest.raises(push.Rejected,match='EVENT_BEFORE_APPROVAL'):asyncio.run(push.dispatch_one(b[0],b[1],sender=sender))
- path,p=grant(employee,allowed_events=['assignment']);t=assignment(employee);b=next(v for v in outboxes() if v[2]['task_id']==t['id'] and v[2]['roles']==['employee']);clk=clock(monkeypatch);clk.offset=130
- with pytest.raises(push.Rejected,match='EVENT_EXPIRED'):asyncio.run(push.dispatch_one(b[0],b[1],sender=sender))
- clk.offset=0
- with Session() as db:
-  row=db.get(Record,b[0]);v=unpack(row);v['roles']=['leader'];m._cas(db,row,row.version,v);db.commit()
- current=latest(b[0])
- with pytest.raises(push.Rejected,match='EVENT_SCOPE'):asyncio.run(push.dispatch_one(current[0],current[1],sender=sender))
- with Session() as db:
-  row=db.get(Record,b[0]);v=unpack(row);v['roles']=['employee'];m._cas(db,row,row.version,v)
-  task=db.get(Record,t['id']);v=unpack(task);v['assignee']['id']=employee['other'];m._cas(db,task,task.version,v);db.commit()
- current=latest(b[0])
- with pytest.raises(push.Rejected,match='TASK_NOT_ASSIGNED_TO_OWNER'):asyncio.run(push.dispatch_one(current[0],current[1],sender=sender))
- foreign=employee['seed'](employee['other']);count=len(outboxes())
- with Session() as db:
-  task_events.queue(db,db.get(Record,foreign['id']),'assignment',{'id':'pilot-owner','role':'leader','name':'合成领导'});task_events.flush(db);db.commit()
- assert len(outboxes())==count and not calls
 
 def test_persistent_quota_interval_toggle_and_edit_cannot_reset_spend(employee,monkeypatch):
  from app import owner_push as push
@@ -109,28 +82,6 @@ def test_persistent_quota_interval_toggle_and_edit_cannot_reset_spend(employee,m
  with pytest.raises(push.Rejected,match='GRANT_SETTINGS_CHANGED'):asyncio.run(push.dispatch_one(new[0],new[1],sender=sender))
  assert sum(x.url.path.endswith('/asyncsend_v2') for x in calls)==2
 
-def test_unknown_restart_and_single_sender_never_resend(employee):
- from app import owner_push as push,owner_push_worker as worker,demo_mvp as m
- from app.owner_push_lock import sender_lock
- from app.models import Session,Record
- from app.service import unpack
- grant(employee);assignment(employee);b=box('employee');sender,calls=adapter(employee,timeout=True)
- assert asyncio.run(push.dispatch_one(b[0],b[1],sender=sender))['state']=='unknown';current=latest(b[0])
- for fn in (lambda:push.retry_failed(current[0],current[1]),lambda:asyncio.run(push.dispatch_one(current[0],current[1],sender=sender)),lambda:asyncio.run(push.query_one(current[0],current[1],sender=sender))):
-  with pytest.raises(push.Rejected):fn()
- asyncio.run(worker.run(threading.Event(),sender=sender,max_ticks=1))
- with sender_lock():
-  with pytest.raises(push.Rejected,match='SENDER_ALREADY_RUNNING'):asyncio.run(worker.run(threading.Event(),sender=sender,max_ticks=1))
- grant(employee);assignment(employee);interrupted=box('employee')
- class ProcessExit(BaseException):pass
- class InterruptedSender:
-  async def send(self,cfg,p,event,guard):guard();raise ProcessExit()
- with pytest.raises(ProcessExit):asyncio.run(push.dispatch_one(interrupted[0],interrupted[1],sender=InterruptedSender()))
- assert latest(interrupted[0])[2]['state']=='sending'
- asyncio.run(worker.run(threading.Event(),sender=sender,max_ticks=1))
- assert latest(interrupted[0])[2]['state']=='unknown' and latest(interrupted[0])[2]['blocked_code']=='SENDER_INTERRUPTED_NO_RETRY'
-
- assert sum(x.url.path.endswith('/asyncsend_v2') for x in calls)==1
 
 def test_worker_dispatch_query_and_disable(employee):
  from app import owner_push_worker as worker

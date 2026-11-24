@@ -87,7 +87,7 @@ def users(setup):
 def test_leader_config_and_recording_creation_never_claim_real_asr(users):
     client = users['leader']
     config = ok(client.get(L + '/config'))
-    assert config['contract_version'] == 'leader.v1'
+    assert config['contract_version'] == 'leader.v2'
     assert config['scope']['visibility'] == 'created_by_current_leader'
     assert config['recording']['max_bytes'] == MAX_AUDIO
     assert config['recording']['transcription_provider'] == 'not_configured'

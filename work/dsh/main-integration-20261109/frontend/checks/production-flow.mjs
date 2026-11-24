@@ -3,8 +3,9 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import {fileURLToPath} from 'node:url';
 const [base,task,report,confirmation,legacy]=process.argv.slice(2);
-const browser=await chromium.launch({channel:'chrome',headless:true});
-const page=await browser.newPage({viewport:{width:390,height:844}});const errors=[];
+const browser=process.env.A1_BROWSER_CDP?await chromium.connectOverCDP(process.env.A1_BROWSER_CDP):await chromium.launch({channel:'chrome',headless:true});
+const context=await browser.newContext({viewport:{width:390,height:844}});
+const page=await context.newPage();const errors=[];
 page.on('pageerror',e=>errors.push(e.message));
 try{
  await page.goto(base+'/app/');
@@ -45,8 +46,9 @@ try{
  await page.getByRole('button',{name:'提交确认',exact:true}).click();
  await page.getByText('历史格式回复：无法核实',{exact:true}).waitFor();
  await page.goto(base+'/app/#page=messages');
- await page.getByRole('heading',{name:'收到的安排与反馈',exact:true}).waitFor();
- await page.getByRole('heading',{name:'发出事项的处理反馈',exact:true}).waitFor();
+ await page.getByRole('heading',{name:'任务消息收件箱',exact:true}).waitFor();
+ await page.getByRole('tab',{name:/^待我处理/}).waitFor();
+ await page.getByRole('tab',{name:/^我发出的/}).waitFor();
  await page.getByRole('navigation',{name:'主要导航',exact:true}).getByRole('link',{name:'更多',exact:true}).click();
  await page.locator('.unified-profile > .profile-disclosure').click();
  await page.getByText('当前授权资料',{exact:true}).waitFor();
@@ -67,5 +69,5 @@ try{
  assert.equal(await page.locator('header.topbar').count(),1);
  await page.screenshot({path:frontendEvidence()+'/tasks-mobile.png',animations:'disabled'});
  console.log('Real backend isolated browser workflow passed');
-}catch(e){console.error('PAGE',await page.locator('body').innerText());console.error('ERRORS',errors);throw e;}finally{await browser.close();}
-function frontendEvidence(){return fileURLToPath(new URL('../evidence-production',import.meta.url));}
+}catch(e){console.error('PAGE',await page.locator('body').innerText());console.error('ERRORS',errors);throw e;}finally{await context.close();await browser.close();}
+function frontendEvidence(){return process.env.A1_BROWSER_EVIDENCE||fileURLToPath(new URL('../evidence-production',import.meta.url));}
