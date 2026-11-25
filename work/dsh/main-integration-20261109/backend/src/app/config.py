@@ -19,7 +19,7 @@ def _configuration():
                 if key in result:raise ValueError()
                 result[key]=value
             return result
-        manifest=json.loads((state/'state.json').read_text(),object_pairs_hook=pairs)
+        manifest=json.loads((state/'state.json').read_text(encoding='utf-8'),object_pairs_hook=pairs)
         if set(manifest)!={'format_version','schema_version','app_snapshot_version','instance_id','source_kind'} or any(type(manifest[k]) is not int or manifest[k]!=1 for k in ('format_version','schema_version','app_snapshot_version')):raise ValueError()
         if manifest['source_kind']!='local_trial' or manifest['instance_id']!=os.environ['TRIAL_INSTANCE_ID']:raise ValueError()
         origins=tuple(filter(None,os.getenv('TRIAL_ALLOWED_ORIGINS','').split(',')))

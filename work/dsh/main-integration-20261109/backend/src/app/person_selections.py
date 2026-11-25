@@ -51,7 +51,7 @@ def prepare(db,user,row):
     people=[{'id':p['id'],'name':p['name'],'department':p['department'],'organization_id':directory['organization_id'],'active':p['active']} for p in directory['people']]
     roster_doc={'format':'a1-local-roster.1','organization_id':directory['organization_id'],'owner_id':user['id'],'people':people,'aliases':[]}
     with tempfile.TemporaryDirectory(prefix='people-evidence-',dir=m.settings.state_dir/'config') as temp:
-        rp=Path(temp)/'roster.json';pp=Path(temp)/'plan.json';rp.write_text(m.canonical(roster_doc));pp.write_text(m.canonical(current));rp.chmod(0o600);pp.chmod(0o600)
+        rp=Path(temp)/'roster.json';pp=Path(temp)/'plan.json';rp.write_text(m.canonical(roster_doc), encoding='utf-8');pp.write_text(m.canonical(current), encoding='utf-8');rp.chmod(0o600);pp.chmod(0o600)
         allowed=frozenset(p['id'] for p in directory['people'] if p['active'] and p['authorized'])
         anchor=TrustAnchor(rp,hashlib.sha256(rp.read_bytes()).hexdigest(),directory['organization_id'],user['id'],directory['revision'],allowed,datetime.fromisoformat(directory['expires_at']))
         plan=PlanAnchor(pp,hashlib.sha256(pp.read_bytes()).hexdigest(),current['input_version'],row.version,tuple(sorted(current['resource_versions'].items())))

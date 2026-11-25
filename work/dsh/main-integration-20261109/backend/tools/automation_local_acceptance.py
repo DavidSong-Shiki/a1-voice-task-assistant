@@ -11,10 +11,10 @@ def main():
  if os.geteuid()==0:raise ValueError('NONROOT_REQUIRED')
  root=Path(a.evidence_root);audio=Path(a.audio_root)
  if not root.is_absolute() or not audio.is_absolute() or any(x.is_symlink() for x in (root,*root.parents,audio,*audio.parents)):raise ValueError('UNSAFE_PATH')
- root.mkdir(mode=0o700,exist_ok=False);private=root/'private';private.mkdir(mode=0o700);secret=private/'fake-secret';secret.write_text('SYNTHETIC-NOT-A-REAL-CREDENTIAL');secret.chmod(0o600)
+ root.mkdir(mode=0o700,exist_ok=False);private=root/'private';private.mkdir(mode=0o700);secret=private/'fake-secret';secret.write_text('SYNTHETIC-NOT-A-REAL-CREDENTIAL', encoding='utf-8');secret.chmod(0o600)
  origin='https://synthetic-acceptance.example.invalid'
  cfg={'version':1,'enabled':True,'organization_id':'synthetic-asr-acceptance','owner_user_id':'synthetic-acceptance-owner','client_id':'synthetic-acceptance-app','app_secret_file':str(secret),'app_corp_binding_ref':'synthetic-app-evidence','owner_identity_binding_ref':'synthetic-owner-evidence','public_origin':origin,'display_name':'合成隔离验收','session_seconds':900,'trusted_proxy_ips':['127.0.0.1']}
- config=private/'config.json';config.write_text(json.dumps(cfg));config.chmod(0o600)
+ config=private/'config.json';config.write_text(json.dumps(cfg), encoding='utf-8');config.chmod(0o600)
  from app.personal_admin import initialize_personal
  initialize_personal(root/'state',private_config=config)
  from app import demo_mvp as m
@@ -24,7 +24,7 @@ def main():
  from app.automation_profile import ApprovedModelReplay
  import app,httpx
  if Path(app.__file__).resolve()!=SOURCE/'src/app/__init__.py':raise ValueError('WRONG_SOURCE')
- manifest=SOURCE/'src/app/approved-synthetic-model-results.json';entries=json.loads(manifest.read_text())['cases'];replay=ApprovedModelReplay(str(manifest),hashlib.sha256(manifest.read_bytes()).hexdigest())
+ manifest=SOURCE/'src/app/approved-synthetic-model-results.json';entries=json.loads(manifest.read_text(encoding='utf-8'))['cases'];replay=ApprovedModelReplay(str(manifest),hashlib.sha256(manifest.read_bytes()).hexdigest())
  # Enforce a no-paid-network boundary even if future app code changes.
  original_send=httpx.AsyncClient.send
  async def local_only(self,request,*args,**kwargs):
@@ -61,6 +61,6 @@ def main():
    assert counts=={'leader_recording':2,'input':1,'task':1,'task_request':0,'mvp_notice':0}
   result.update(aggregate=counts,original_task_id_preserved=True,same_key_replay_no_duplicate=True,changed_payload_same_key_rejected=True,history_preserved=bool(updated['instruction']['history']))
  path=root/'result.json';fd=os.open(path,os.O_CREAT|os.O_EXCL|os.O_WRONLY,0o600)
- with os.fdopen(fd,'w') as f:json.dump(result,f,ensure_ascii=False,indent=2);f.flush();os.fsync(f.fileno())
+ with os.fdopen(fd,'w', encoding='utf-8') as f:json.dump(result,f,ensure_ascii=False,indent=2);f.flush();os.fsync(f.fileno())
  print(json.dumps({'state':'passed','evidence_kind':result['evidence_kind'],'actual_asr_cases':2,'live_model_requests':0,'task_count':1,'evidence_file':str(path)}))
 if __name__=='__main__':main()

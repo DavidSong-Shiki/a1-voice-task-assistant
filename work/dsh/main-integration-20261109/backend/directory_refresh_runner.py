@@ -8,7 +8,7 @@ from app.personal_policy import scope_hash
 import directory_admin
 
 if __name__ == '__main__':
-    cfg=json.loads(Path('/run/pilot/private.json').read_text())
+    cfg=json.loads(Path('/run/pilot/private.json').read_text(encoding='utf-8'))
     sys.argv=[str(ROOT/'directory_admin.py'),'refresh','--state-dir','/state',
               '--private-config','/run/pilot/private.json','--organization-id',cfg['organization_id'],
               '--owner-scope-sha256',scope_hash(cfg),'--approve-readonly']

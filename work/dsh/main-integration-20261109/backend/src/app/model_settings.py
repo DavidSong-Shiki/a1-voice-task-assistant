@@ -156,7 +156,7 @@ def save(value, *, expected_version=None):
         if len(raw) > 65536:
             raise ValueError()
         fd = os.open(folder / '.lock', os.O_CREAT | os.O_RDWR | pfs.NOFOLLOW | pfs.NONBLOCK, 0o600)
-        with os.fdopen(fd, 'a') as lock:
+        with os.fdopen(fd, 'a', encoding='utf-8') as lock:
             info = os.fstat(lock.fileno())
             if not stat.S_ISREG(info.st_mode) or not pfs.private_mode(info.st_mode, exact=True):
                 raise ValueError()

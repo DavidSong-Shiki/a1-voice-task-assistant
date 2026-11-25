@@ -117,7 +117,7 @@ def read_json(path):
    if k in out:raise StateError('DUPLICATE_KEY')
    out[k]=v
   return out
- try:return json.loads(path.read_text(),object_pairs_hook=pairs)
+ try:return json.loads(path.read_text(encoding='utf-8'),object_pairs_hook=pairs)
  except (OSError,ValueError,TypeError):raise StateError('INVALID_MANIFEST') from None
 
 def validate_state(path):
@@ -132,7 +132,7 @@ def validate_state(path):
 
 def private_json(path,value):
  fd=os.open(path,os.O_WRONLY|os.O_CREAT|os.O_EXCL|(getattr(os,'O_NOFOLLOW',0)|getattr(os,'O_BINARY',0)),0o600)
- with os.fdopen(fd,'w') as f:f.write(canonical(value)+'\n');f.flush();os.fsync(f.fileno())
+ with os.fdopen(fd,'w', encoding='utf-8') as f:f.write(canonical(value)+'\n');f.flush();os.fsync(f.fileno())
 
 def prepare(path,*,instance_id=None):
  target=safe_path(path)

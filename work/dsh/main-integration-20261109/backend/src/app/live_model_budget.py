@@ -68,7 +68,7 @@ def read_anchor(file):
 def write_marker(file,value,*,replace=False):
  destination=Path(file);target=Path(str(destination)+'.ready-'+secrets.token_hex(8)) if replace else destination
  fd=os.open(target,os.O_CREAT|os.O_EXCL|os.O_WRONLY|pfs.NOFOLLOW,0o600)
- with os.fdopen(fd,'w') as stream:stream.write(canonical(value));stream.flush();os.fsync(stream.fileno())
+ with os.fdopen(fd,'w', encoding='utf-8') as stream:stream.write(canonical(value));stream.flush();os.fsync(stream.fileno())
  if replace:os.replace(target,destination)
  pfs.fsync_dir(destination.parent, directory=False)
 

@@ -1,11 +1,11 @@
 """ASR diagnosis through the recording upload workflow, using synthetic HTTP responses."""
-import os
 import httpx
 import pytest
 
 from test_leader_console import ok, recording, upload
 from test_live_model_author import L, setup_live
 from test_personal_pilot import pilot
+from test_local_asr_author import MODES, asr_client
 
 
 @pytest.mark.parametrize('scenario,code,category,expected_state', [
@@ -16,9 +16,9 @@ from test_personal_pilot import pilot
     ('bad_response', 'ASR_RESPONSE_INVALID', 'response_validation', 'unknown'),
     ('file', 'AUDIO_FILE_UNAVAILABLE', 'local_validation', 'blocked'),
 ])
-@pytest.mark.skipif(os.name == 'nt', reason='Unix socket 模式，Windows 用 TCP 模式（test_local_asr_tcp 覆盖）')
-def test_asr_failure_persists_safe_code_without_replay(pilot, tmp_path, scenario, code, category, expected_state):
-    from app.local_asr import LocalAsr, MODEL, REVISION
+@pytest.mark.parametrize('mode',MODES)
+def test_asr_failure_persists_safe_code_without_replay(pilot, tmp_path, scenario, code, category, expected_state, mode):
+    from app.local_asr import MODEL, REVISION
     from app.models import Record, Session
     from app.service import unpack
     import asyncio
@@ -45,7 +45,7 @@ def test_asr_failure_persists_safe_code_without_replay(pilot, tmp_path, scenario
             return httpx.Response(200, json={'provider': provider, 'text': 'DO-NOT-EXPOSE'})
         pytest.fail('local file rejection reached the provider')
 
-    adapter = LocalAsr(transport=httpx.MockTransport(handler))
+    adapter = asr_client(mode,tmp_path,httpx.MockTransport(handler))
     if scenario == 'file':
         class MissingFile:
             evidence_kind = 'local_asr'

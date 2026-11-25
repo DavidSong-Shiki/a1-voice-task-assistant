@@ -62,7 +62,7 @@ def fence(state,generation):
     p=Path(state)/'config'/('personal-revoked-'+generation+'.json')
     try:
         fd=os.open(p,os.O_WRONLY|os.O_CREAT|os.O_EXCL|pfs.NOFOLLOW,0o600)
-        with os.fdopen(fd,'w') as out:out.write('{"revoked":true}');out.flush();os.fsync(out.fileno())
+        with os.fdopen(fd,'w', encoding='utf-8') as out:out.write('{"revoked":true}');out.flush();os.fsync(out.fileno())
     except FileExistsError:pass
 
 def active(state,path):

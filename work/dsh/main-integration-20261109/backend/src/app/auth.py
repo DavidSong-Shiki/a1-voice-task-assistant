@@ -152,7 +152,7 @@ def demo_configuration():
         parent=settings.state_dir/'config';path=parent/'demo-quick-login.json'
         if parent.is_symlink() or not pfs.private_mode(parent.stat().st_mode):return None
         fd=os.open(path,os.O_RDONLY|pfs.NOFOLLOW)
-        with os.fdopen(fd,'r') as stream:
+        with os.fdopen(fd,'r', encoding='utf-8') as stream:
             info=os.fstat(stream.fileno())
             if not stat.S_ISREG(info.st_mode) or not pfs.private_mode(info.st_mode) or info.st_size>65536:return None
             def pairs(items):

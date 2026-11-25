@@ -29,7 +29,7 @@ def private_json(path):
     try:
         stat=os.fstat(descriptor)
         if (not _WINDOWS and stat.st_mode & 0o077) or stat.st_size>65536:raise ValueError('UNSAFE_PRIVATE_FILE')
-        with os.fdopen(descriptor,'r') as file:descriptor=None;return json.load(file,object_pairs_hook=pairs)
+        with os.fdopen(descriptor,'r', encoding='utf-8') as file:descriptor=None;return json.load(file,object_pairs_hook=pairs)
     finally:
         if descriptor is not None:os.close(descriptor)
 
@@ -57,7 +57,7 @@ def save_private(path,value):
     if path.exists() or path.is_symlink():raise ValueError('CREDENTIAL_FILE_ALREADY_EXISTS')
     if any(p.is_symlink() for p in path.parents):raise ValueError('UNSAFE_PRIVATE_FILE')
     descriptor=os.open(path,os.O_CREAT|os.O_EXCL|os.O_WRONLY|_NOFOLLOW,0o600)
-    with os.fdopen(descriptor,'w') as file:
+    with os.fdopen(descriptor,'w', encoding='utf-8') as file:
         json.dump(value,file,ensure_ascii=False,indent=2);file.write('\n');file.flush();os.fsync(file.fileno())
         return (os.fstat(file.fileno()).st_dev,os.fstat(file.fileno()).st_ino)
 

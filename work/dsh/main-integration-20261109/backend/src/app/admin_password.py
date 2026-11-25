@@ -28,7 +28,7 @@ from app.service import unpack
 def read_config(path):
     try:
         fd = os.open(path, os.O_RDONLY | pfs.NOFOLLOW | pfs.NONBLOCK)
-        with os.fdopen(fd) as stream:
+        with os.fdopen(fd, encoding='utf-8') as stream:
             mode = os.fstat(stream.fileno()).st_mode
             if not stat.S_ISREG(mode) or not pfs.private_mode(mode):
                 return None
@@ -171,7 +171,7 @@ if __name__ == '__main__':
             fd = os.open(target, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
         except FileExistsError:
             fd, temporary = tempfile.mkstemp(prefix='.admin-password-', dir=target.parent)
-        with os.fdopen(fd, 'w') as stream:
+        with os.fdopen(fd, 'w', encoding='utf-8') as stream:
             pfs.chmod_private(stream.fileno())
             json.dump(config, stream)
         if temporary:
