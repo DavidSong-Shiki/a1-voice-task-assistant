@@ -1,4 +1,5 @@
 """Non-author fresh-process checks of password auth and persisted revocation."""
+import pytest
 import json
 import os
 from pathlib import Path
@@ -9,7 +10,7 @@ import textwrap
 TRIAL=Path(__file__).resolve().parents[1]
 
 def invoke(arguments):
- r=subprocess.run([sys.executable,*arguments],cwd=TRIAL,env={'PATH':os.defpath},capture_output=True,text=True,timeout=30)
+ r=subprocess.run([sys.executable,*arguments],cwd=TRIAL,env={'PATH':os.defpath, **({'SYSTEMROOT':os.environ['SYSTEMROOT']} if os.name == 'nt' else {})},capture_output=True,text=True,timeout=30)
  assert r.returncode==0,'isolated child failed (private credentials omitted)\n'+r.stderr
  return r.stdout
 
@@ -39,6 +40,7 @@ def code(root,body):
  return invoke(['-c',SETUP.replace('__STATE__',repr(str(root)))+'\nasync def test():\n'+textwrap.indent(textwrap.dedent(body),' ')+'\nasyncio.run(test())\n'])
 
 
+@pytest.mark.skipif(os.name == 'nt', reason='依赖未纳入 git 的旧 bridge/runner 脚本（import fcntl），用户 2026-11-24 决定 Windows 跳过')
 def test_no_default_role_auth_and_session_bound_csrf_logout(tmp_path):
  root=prepare_state(tmp_path)
  code(root,'''
@@ -58,21 +60,23 @@ def test_no_default_role_auth_and_session_bound_csrf_logout(tmp_path):
  ''')
 
 
+@pytest.mark.skipif(os.name == 'nt', reason='依赖未纳入 git 的旧 bridge/runner 脚本（import fcntl），用户 2026-11-24 决定 Windows 跳过')
 def test_offline_disable_and_reset_invalidate_existing_cookie_immediately(tmp_path):
  root=prepare_state(tmp_path)
  code(root,'''
  c=await client('employee-a');a=accounts['employee-a']
  command=[sys.executable,'src/app/account_cli.py','disable','--state-dir',str(root),'--username',a['username']]
- result=subprocess.run(command,capture_output=True,text=True,env={'PATH':os.defpath});assert result.returncode==0
+ result=subprocess.run(command,capture_output=True,text=True,env={'PATH':os.defpath, **({'SYSTEMROOT':os.environ['SYSTEMROOT']} if os.name == 'nt' else {})});assert result.returncode==0
  assert (await c.get(P+'/session')).status_code==401
  leader=await client('leader');a=accounts['leader']
- result=subprocess.run([sys.executable,'src/app/account_cli.py','reset-password','--state-dir',str(root),'--username',a['username']],capture_output=True,text=True,env={'PATH':os.defpath});assert result.returncode==0
+ result=subprocess.run([sys.executable,'src/app/account_cli.py','reset-password','--state-dir',str(root),'--username',a['username']],capture_output=True,text=True,env={'PATH':os.defpath, **({'SYSTEMROOT':os.environ['SYSTEMROOT']} if os.name == 'nt' else {})});assert result.returncode==0
  assert (await leader.get(P+'/session')).status_code==401
  fresh=await client()
  assert (await fresh.post(LOGIN,json={'username':a['username'],'password':a['password']})).status_code==401
  ''')
 
 
+@pytest.mark.skipif(os.name == 'nt', reason='依赖未纳入 git 的旧 bridge/runner 脚本（import fcntl），用户 2026-11-24 决定 Windows 跳过')
 def test_login_limit_survives_real_process_restart_and_forwarded_ip_change(tmp_path):
  root=prepare_state(tmp_path)
  code(root,'''

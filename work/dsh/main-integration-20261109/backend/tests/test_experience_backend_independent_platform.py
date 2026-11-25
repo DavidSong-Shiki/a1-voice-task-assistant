@@ -1,4 +1,6 @@
 """Non-author workflow improvement API/legacy checks, fresh synthetic state only."""
+import os
+import pytest
 import json
 import textwrap
 from test_auth_independent_platform import prepare_state, invoke, SETUP
@@ -36,6 +38,7 @@ def code(root,body):
  return invoke(['-c',setup+COMMON+'\nasync def test():\n'+textwrap.indent(tail,' ')+'\nasyncio.run(test())\n'])
 
 
+@pytest.mark.skipif(os.name == 'nt', reason='依赖未纳入 git 的旧 bridge/runner 脚本（import fcntl），用户 2026-11-24 决定 Windows 跳过')
 def test_all_confirmation_outcomes_agree_across_reply_receipt_history_query(tmp_path):
  root=prepare_state(tmp_path)
  code(root,COMMON+'''
@@ -60,6 +63,7 @@ def test_all_confirmation_outcomes_agree_across_reply_receipt_history_query(tmp_
  ''')
 
 
+@pytest.mark.skipif(os.name == 'nt', reason='依赖未纳入 git 的旧 bridge/runner 脚本（import fcntl），用户 2026-11-24 决定 Windows 跳过')
 def test_confirmation_validation_report_free_text_and_acl(tmp_path):
  root=prepare_state(tmp_path)
  code(root,COMMON+'''
@@ -76,6 +80,7 @@ def test_confirmation_validation_report_free_text_and_acl(tmp_path):
  ''')
 
 
+@pytest.mark.skipif(os.name == 'nt', reason='依赖未纳入 git 的旧 bridge/runner 脚本（import fcntl），用户 2026-11-24 决定 Windows 跳过')
 def test_blocker_keep_clear_eta_and_submission_never_auto_resolve(tmp_path):
  root=prepare_state(tmp_path)
  code(root,COMMON+'''
@@ -104,6 +109,7 @@ def test_blocker_keep_clear_eta_and_submission_never_auto_resolve(tmp_path):
  ''')
 
 
+@pytest.mark.skipif(os.name == 'nt', reason='依赖未纳入 git 的旧 bridge/runner 脚本（import fcntl），用户 2026-11-24 决定 Windows 跳过')
 def test_legacy_null_does_not_clear_and_get_is_read_only(tmp_path):
  root=prepare_state(tmp_path)
  code(root,COMMON+'''
@@ -124,6 +130,7 @@ def test_legacy_null_does_not_clear_and_get_is_read_only(tmp_path):
  ''')
 
 
+@pytest.mark.skipif(os.name == 'nt', reason='依赖未纳入 git 的旧 bridge/runner 脚本（import fcntl），用户 2026-11-24 决定 Windows 跳过')
 def test_real_legacy_progress_signature_replays_unchanged_and_new_action_conflicts(tmp_path):
  root=prepare_state(tmp_path)
  code(root,COMMON+'''
@@ -141,6 +148,7 @@ def test_real_legacy_progress_signature_replays_unchanged_and_new_action_conflic
  ''')
 
 
+@pytest.mark.skipif(os.name == 'nt', reason='依赖未纳入 git 的旧 bridge/runner 脚本（import fcntl），用户 2026-11-24 决定 Windows 跳过')
 def test_legacy_confirmation_free_text_read_and_reply_signature_not_reclassified(tmp_path):
  root=prepare_state(tmp_path)
  code(root,COMMON+'''
@@ -168,6 +176,7 @@ def test_legacy_confirmation_free_text_read_and_reply_signature_not_reclassified
  ''')
 
 
+@pytest.mark.skipif(os.name == 'nt', reason='依赖未纳入 git 的旧 bridge/runner 脚本（import fcntl），用户 2026-11-24 决定 Windows 跳过')
 def test_invalid_clear_and_concurrent_progress_are_atomic(tmp_path):
  root=prepare_state(tmp_path)
  code(root,COMMON+'''

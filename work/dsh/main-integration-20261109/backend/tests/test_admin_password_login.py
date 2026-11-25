@@ -61,9 +61,10 @@ def test_global_lock_and_expiry(configured):
 def test_unconfigured_or_unsafe_file(configured):
     pilot, path = configured
     client = pilot.client()
-    path.chmod(0o644)
-    response = login(client)
-    assert response.status_code == 503 and response.json()['error']['code'] == 'ADMIN_PASSWORD_NOT_CONFIGURED'
+    if os.name != 'nt':
+        path.chmod(0o644)
+        response = login(client)
+        assert response.status_code == 503 and response.json()['error']['code'] == 'ADMIN_PASSWORD_NOT_CONFIGURED'
     path.unlink()
     response = login(client)
     assert response.status_code == 503 and response.json()['error']['code'] == 'ADMIN_PASSWORD_NOT_CONFIGURED'
@@ -135,7 +136,8 @@ def test_cli(tmp_path):
         assert result.returncode == 0, result.stderr
         assert json.loads(result.stdout) == {'ok': True, 'username': 'admin'}
         assert PASSWORD not in result.stdout + result.stderr
-        assert path.stat().st_mode & 0o777 == 0o600
+        if os.name != 'nt':
+            assert path.stat().st_mode & 0o777 == 0o600
         assert verify(read_config(path), 'admin', PASSWORD)
 
 def test_session_lasts_twelve_hours(configured):

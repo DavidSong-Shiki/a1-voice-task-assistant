@@ -1,4 +1,5 @@
 """Fresh-process runner contract and network guard tests, no existing instances."""
+import pytest
 import os
 from pathlib import Path
 import subprocess
@@ -7,11 +8,12 @@ import sys
 TRIAL=Path(__file__).resolve().parents[1]
 
 def child(code):
- result=subprocess.run([sys.executable,'-c',code],cwd=TRIAL,env={'PATH':os.defpath},capture_output=True,text=True,timeout=20)
+ result=subprocess.run([sys.executable,'-c',code],cwd=TRIAL,env={'PATH':os.defpath, **({'SYSTEMROOT':os.environ['SYSTEMROOT']} if os.name == 'nt' else {})},capture_output=True,text=True,timeout=20)
  assert result.returncode==0,result.stdout+result.stderr
  return result.stdout
 
 
+@pytest.mark.skipif(os.name == 'nt', reason='依赖未纳入 git 的旧 bridge/runner 脚本（import fcntl），用户 2026-11-24 决定 Windows 跳过')
 def test_import_is_side_effect_free_and_guard_blocks_external_without_send():
  child('''import sys,socket,httpx,asyncio
 import runner
@@ -24,6 +26,7 @@ assert 'app' not in sys.modules
 ''')
 
 
+@pytest.mark.skipif(os.name == 'nt', reason='依赖未纳入 git 的旧 bridge/runner 脚本（import fcntl），用户 2026-11-24 决定 Windows 跳过')
 def test_config_prevents_root_app_and_foreign_db_before_import(tmp_path):
  child('''import runner,sys
 from pathlib import Path
@@ -53,7 +56,8 @@ def test_compose_context_has_no_source_database_or_credentials():
  assert 'restart: "no"' in compose
 
 
+@pytest.mark.skipif(os.name == 'nt', reason='依赖未纳入 git 的旧 bridge/runner 脚本（import fcntl），用户 2026-11-24 决定 Windows 跳过')
 def test_container_root_uid_is_rejected_before_preparing_state(tmp_path):
- result=subprocess.run([sys.executable,'-c',"import runner,sys;runner.os.geteuid=lambda:0;sys.argv=['runner.py','--container','--prepare-only','--state-dir',"+repr(str(tmp_path/'not-created'))+"];runner.main()"],cwd=TRIAL,env={'PATH':os.defpath},capture_output=True,text=True,timeout=10)
+ result=subprocess.run([sys.executable,'-c',"import runner,sys;runner.os.geteuid=lambda:0;sys.argv=['runner.py','--container','--prepare-only','--state-dir',"+repr(str(tmp_path/'not-created'))+"];runner.main()"],cwd=TRIAL,env={'PATH':os.defpath, **({'SYSTEMROOT':os.environ['SYSTEMROOT']} if os.name == 'nt' else {})},capture_output=True,text=True,timeout=10)
  assert result.returncode==2 and 'TRIAL_STARTUP_REJECTED' in result.stdout
  assert not (tmp_path/'not-created').exists()

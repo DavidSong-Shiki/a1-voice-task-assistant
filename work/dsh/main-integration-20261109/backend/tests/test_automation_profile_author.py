@@ -1,3 +1,4 @@
+import os
 import asyncio,hashlib,json
 from pathlib import Path
 import httpx,pytest
@@ -12,6 +13,7 @@ def test_approved_synthetic_replay_is_bound_to_exact_audio_and_text(monkeypatch)
  for field in ('audio_sha256','input_sha256'):
   with pytest.raises(ModelError,match='NOT_APPROVED'):asyncio.run(model({**request,field:'0'*64}))
  with pytest.raises(ModelError,match='NOT_APPROVED'):asyncio.run(model({**request,'text':'未经授权的真实业务文字'}))
+@pytest.mark.skipif(os.name == 'nt', reason='Unix socket 模式，Windows 用 TCP 模式（test_local_asr_tcp 覆盖）')
 def test_manifest_tamper_or_live_profile_is_rejected(tmp_path):
  with pytest.raises(ProfileError):ApprovedModelReplay(str(MANIFEST),'0'*64)
  cfg={'version':1,'enabled':True,'mode':'approved_synthetic_replay','asr_socket':'/run/asr/service.sock','model_replay_manifest':str(MANIFEST),'model_replay_manifest_sha256':hashlib.sha256(MANIFEST.read_bytes()).hexdigest()};p=tmp_path/'private.json';p.write_text(json.dumps(cfg));p.chmod(0o600)

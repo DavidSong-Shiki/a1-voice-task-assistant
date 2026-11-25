@@ -10,6 +10,7 @@ def main():
   configure(a)
   from app.live_model import read_config
   from app import live_model_budget as budget
+  from app.platform_fs import NOFOLLOW
   cfg,_=read_config(a.live_config,a.state_dir)
   if cfg['owner_scope_sha256']!=a.owner_scope_sha256:raise ValueError()
   target=budget.path(cfg['budget_state_dir'])
@@ -25,7 +26,7 @@ def main():
    if a.operation=='snapshot':
     out=Path(a.output)
     if not out.is_absolute() or any(x.is_symlink() for x in (out,*out.parents)):raise ValueError()
-    fd=os.open(out,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600);os.close(fd)
+    fd=os.open(out,os.O_WRONLY|os.O_CREAT|os.O_EXCL|NOFOLLOW,0o600);os.close(fd)
     with sqlite3.connect('file:'+str(budget.safe(target))+'?mode=ro',uri=True) as source,sqlite3.connect(out) as dest:source.backup(dest)
     source_anchor=budget.read_anchor(target)
     budget.write_marker(budget.anchor_path(out),source_anchor)

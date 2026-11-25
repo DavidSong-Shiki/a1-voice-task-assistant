@@ -29,13 +29,15 @@ def test_runner_model_settings_env(tmp_path, monkeypatch, settings_case, expecte
     config = tmp_path / 'private.json'
     values = {'absolute': '/run/model-settings', 'empty': '', 'relative': 'model-settings',
               'state': str(state), 'state-child': str(state / 'model-settings')}
+    if os.name == 'nt':
+        values['absolute'] = str(tmp_path / 'model-settings')
     settings = values.get(settings_case)
     if settings_case != 'unset':
         monkeypatch.setenv('A1_MODEL_SETTINGS_DIR', settings)
     monkeypatch.setenv('A1_UNRELATED_TEST', 'must-be-removed')
     monkeypatch.setattr(sys, 'argv', ['personal_runner.py', '--state-dir', str(state),
                                     '--private-config', str(config)])
-    monkeypatch.setattr(os, 'geteuid', lambda: 1000)
+    monkeypatch.setattr(os, 'geteuid', lambda: 1000, raising=False)
     monkeypatch.setattr(runner, 'validate_state', lambda _: (state, {'instance_id': 'synthetic'}))
     monkeypatch.setattr(runner, 'safe_path', Path)
     monkeypatch.setattr(runner, 'active', lambda *_: (

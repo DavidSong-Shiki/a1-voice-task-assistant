@@ -3,6 +3,7 @@
 Worker/race cases will use the integrator's explicit fixture/admin seam once
 provided. No placeholder skips are counted as verification.
 """
+import os
 import copy
 import hashlib
 import shutil
@@ -135,6 +136,7 @@ def assert_no_dispatch(asr):
     assert not records('task') and not records('task_request')
 
 
+@pytest.mark.skipif(os.name == 'nt', reason='依赖未纳入 git 的旧 bridge/runner 脚本（import fcntl），用户 2026-11-24 决定 Windows 跳过')
 def test_one_job_per_recording_and_server_audio_hash_with_strict_owner_scope(asr):
     item, job, body = create(asr)
     assert job['source']['audio_sha256'] == hashlib.sha256(wav_bytes()).hexdigest()
@@ -151,6 +153,7 @@ def test_one_job_per_recording_and_server_audio_hash_with_strict_owner_scope(asr
     assert ok(asr['other'].get(L + '/transcription-jobs'))['items'] == []
 
 
+@pytest.mark.skipif(os.name == 'nt', reason='依赖未纳入 git 的旧 bridge/runner 脚本（import fcntl），用户 2026-11-24 决定 Windows 跳过')
 def test_synthetic_complete_creates_one_labeled_review_draft_and_no_dispatch(asr):
     _, job, _ = create(asr)
     value = asr['drive'](job)
@@ -169,6 +172,7 @@ def test_synthetic_complete_creates_one_labeled_review_draft_and_no_dispatch(asr
     assert_no_dispatch(asr)
 
 
+@pytest.mark.skipif(os.name == 'nt', reason='依赖未纳入 git 的旧 bridge/runner 脚本（import fcntl），用户 2026-11-24 决定 Windows 跳过')
 def test_upload_unknown_without_id_never_reuploads_or_allows_read_or_sha_bypass(asr):
     # State-category replay of the supervisor public projection, not private wire.
     asr['select'](upload_result={'state': 'unknown', 'code': 'ASR_UPLOAD_OUTCOME_UNKNOWN'})
@@ -191,6 +195,7 @@ def test_upload_unknown_without_id_never_reuploads_or_allows_read_or_sha_bypass(
     assert_no_dispatch(asr)
 
 
+@pytest.mark.skipif(os.name == 'nt', reason='依赖未纳入 git 的旧 bridge/runner 脚本（import fcntl），用户 2026-11-24 决定 Windows 跳过')
 def test_only_explicit_pending_can_resume_same_id_read_after_interval(asr):
     from app.asr_jobs import root
     from app.bridge_protocol import read_private
@@ -220,6 +225,7 @@ def test_only_explicit_pending_can_resume_same_id_read_after_interval(asr):
     {'state': 'complete', 'text': '', 'pages': 1},
     {'state': 'pending', 'retryable': True, 'evidence': 'unverified_wait_elapsed'},
 ])
+@pytest.mark.skipif(os.name == 'nt', reason='依赖未纳入 git 的旧 bridge/runner 脚本（import fcntl），用户 2026-11-24 决定 Windows 跳过')
 def test_empty_unknown_or_unverified_wait_never_grants_read_resume(asr, read):
     asr['select'](reads=[read])
     _, job, _ = create(asr)
@@ -235,6 +241,7 @@ def test_empty_unknown_or_unverified_wait_never_grants_read_resume(asr, read):
     assert_no_dispatch(asr)
 
 
+@pytest.mark.skipif(os.name == 'nt', reason='依赖未纳入 git 的旧 bridge/runner 脚本（import fcntl），用户 2026-11-24 决定 Windows 跳过')
 def test_pending_read_budget_is_bounded_and_never_restarts_upload(asr):
     asr['select'](reads=[{'state': 'pending', 'retryable': True,
                          'evidence': 'explicit_provider_pending'}])
@@ -251,6 +258,7 @@ def test_pending_read_budget_is_bounded_and_never_restarts_upload(asr):
     assert_no_dispatch(asr)
 
 
+@pytest.mark.skipif(os.name == 'nt', reason='依赖未纳入 git 的旧 bridge/runner 脚本（import fcntl），用户 2026-11-24 决定 Windows 跳过')
 def test_expired_read_request_without_result_cannot_resume_by_elapsed_time(asr):
     from app.asr_jobs import tick, root
     from app.bridge_protocol import read_private
@@ -279,6 +287,7 @@ def test_expired_read_request_without_result_cannot_resume_by_elapsed_time(asr):
     assert_no_dispatch(asr)
 
 
+@pytest.mark.skipif(os.name == 'nt', reason='依赖未纳入 git 的旧 bridge/runner 脚本（import fcntl），用户 2026-11-24 决定 Windows 跳过')
 def test_cancel_before_host_work_performs_no_upload(asr):
     from app.asr_jobs import tick
 
@@ -289,6 +298,7 @@ def test_cancel_before_host_work_performs_no_upload(asr):
     assert asr['host'].events == [] and not records('input')
 
 
+@pytest.mark.skipif(os.name == 'nt', reason='依赖未纳入 git 的旧 bridge/runner 脚本（import fcntl），用户 2026-11-24 决定 Windows 跳过')
 def test_cancel_after_upload_started_preserves_unknown_and_rejects_late_result(asr, monkeypatch):
     from app.asr_jobs import tick
 
@@ -311,6 +321,7 @@ def test_cancel_after_upload_started_preserves_unknown_and_rejects_late_result(a
     assert [e['operation'] for e in host.events] == ['upload']
 
 
+@pytest.mark.skipif(os.name == 'nt', reason='依赖未纳入 git 的旧 bridge/runner 脚本（import fcntl），用户 2026-11-24 决定 Windows 跳过')
 def test_revocation_between_request_and_execution_blocks_old_authority(asr):
     from app.asr_jobs import tick
     from app.bridge_protocol import revoke_control, BridgeError
@@ -327,6 +338,7 @@ def test_revocation_between_request_and_execution_blocks_old_authority(asr):
     assert value['allowed_actions']['resume_read'] is False
 
 
+@pytest.mark.skipif(os.name == 'nt', reason='依赖未纳入 git 的旧 bridge/runner 脚本（import fcntl），用户 2026-11-24 决定 Windows 跳过')
 def test_claim_without_result_after_host_restart_never_repeats_upload(asr):
     from app.asr_jobs import tick, root
     from app.bridge_protocol import publish, read_private
@@ -344,6 +356,7 @@ def test_claim_without_result_after_host_restart_never_repeats_upload(asr):
     assert value['remote']['task_uuid'] is None and not records('input')
 
 
+@pytest.mark.skipif(os.name == 'nt', reason='依赖未纳入 git 的旧 bridge/runner 脚本（import fcntl），用户 2026-11-24 决定 Windows 跳过')
 def test_revoked_pending_job_cannot_resume_after_wait(asr):
     from app.bridge_protocol import revoke_control
     from app.asr_jobs import tick
@@ -363,6 +376,7 @@ def test_revoked_pending_job_cannot_resume_after_wait(asr):
 
 
 @pytest.mark.parametrize('pages', [0, 6])
+@pytest.mark.skipif(os.name == 'nt', reason='依赖未纳入 git 的旧 bridge/runner 脚本（import fcntl），用户 2026-11-24 决定 Windows 跳过')
 def test_invalid_transcript_page_budget_cannot_import_complete_draft(asr, pages):
     asr['select'](reads=[{**COMPLETE, 'pages': pages}])
     _, job, _ = create(asr)

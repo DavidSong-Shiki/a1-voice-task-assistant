@@ -1,3 +1,4 @@
+import os
 import importlib.util
 from pathlib import Path
 import pytest
@@ -5,6 +6,7 @@ from test_batch_auto import batch,search
 from test_dws_import import bridge,records,module
 
 
+@pytest.mark.skipif(os.name == 'nt', reason='依赖未纳入 git 的旧 bridge/runner 脚本（import fcntl），用户 2026-11-24 决定 Windows 跳过')
 def test_six_empty_rounds_stop_without_unbounded_polling(batch):
     from app.bridge_protocol import publish
     for number in range(6):publish(batch['fixtures']/f'discovery-{number}-0.json',search([]),replace=True)
@@ -16,6 +18,7 @@ def test_six_empty_rounds_stop_without_unbounded_polling(batch):
 
 
 @pytest.mark.parametrize('second_cursor,expected',[('same','DISCOVERY_CURSOR_LOOP'),('other','DISCOVERY_INCOMPLETE')])
+@pytest.mark.skipif(os.name == 'nt', reason='依赖未纳入 git 的旧 bridge/runner 脚本（import fcntl），用户 2026-11-24 决定 Windows 跳过')
 def test_two_page_limit_or_cursor_loop_stops_before_body(batch,second_cursor,expected):
     from app.bridge_protocol import publish,read_private
     publish(batch['fixtures']/'discovery-0-0.json',search(batch['items'],False,'same'),replace=True)
@@ -26,6 +29,7 @@ def test_two_page_limit_or_cursor_loop_stops_before_body(batch,second_cursor,exp
     assert batch['value']()['state']=='stopped' and not records('input')
 
 
+@pytest.mark.skipif(os.name == 'nt', reason='依赖未纳入 git 的旧 bridge/runner 脚本（import fcntl），用户 2026-11-24 决定 Windows 跳过')
 def test_durable_round_repairs_publish_gap_without_reserving_another_round(batch):
     from app.batch_scheduler import tick
     tick();value=batch['value']();attempt=value['pending_round']['attempt_id']
@@ -38,6 +42,7 @@ def test_durable_round_repairs_publish_gap_without_reserving_another_round(batch
     assert len(records('task'))==1 and len(records('task_request'))==2
 
 
+@pytest.mark.skipif(os.name == 'nt', reason='依赖未纳入 git 的旧 bridge/runner 脚本（import fcntl），用户 2026-11-24 决定 Windows 跳过')
 def test_claimed_discovery_after_host_crash_is_not_retried(batch):
     from app.batch_scheduler import tick
     from app.bridge_protocol import read_private,publish
@@ -48,12 +53,14 @@ def test_claimed_discovery_after_host_crash_is_not_retried(batch):
     assert not list((batch['host'].root/'requests').glob('*.json'))
 
 
+@pytest.mark.skipif(os.name == 'nt', reason='依赖未纳入 git 的旧 bridge/runner 脚本（import fcntl），用户 2026-11-24 决定 Windows 跳过')
 def test_expiry_and_disable_are_visible_and_do_not_dispatch(batch):
     from app.batch_scheduler import tick
     batch['clock'][0]=batch['cfg']['deadline']+1;tick()
     assert batch['value']()['state']=='expired' and not records('task')
 
 
+@pytest.mark.skipif(os.name == 'nt', reason='依赖未纳入 git 的旧 bridge/runner 脚本（import fcntl），用户 2026-11-24 决定 Windows 跳过')
 def test_backup_preserves_batch_but_never_armed_authority(batch,tmp_path):
     root=Path(__file__).resolve().parents[1]
     spec=importlib.util.spec_from_file_location('batch_backup',root/'tools/state_cli.py')

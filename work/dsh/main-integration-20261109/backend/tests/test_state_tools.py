@@ -1,3 +1,4 @@
+import os
 import importlib.util
 import json
 from pathlib import Path
@@ -107,7 +108,10 @@ def test_overwrite_symlink_and_race_destination_never_replaced(tmp_path,monkeypa
    original(self);(self/'other-owner').write_text('preserve')
   return original(self,*args,**kw)
  monkeypatch.setattr(Path,'mkdir',race)
- with pytest.raises(FileExistsError):s.backup(root,target)
+ if os.name == 'nt':
+  with pytest.raises(s.StateError,match='^DESTINATION_EXISTS$'):s.backup(root,target)
+ else:
+  with pytest.raises(FileExistsError):s.backup(root,target)
  assert (target/'other-owner').read_text()=='preserve';db.close()
 
 

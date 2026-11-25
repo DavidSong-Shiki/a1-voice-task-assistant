@@ -25,6 +25,7 @@ def fake_host(bridge, tmp_path, source):
     return host, request
 
 
+@pytest.mark.skipif(os.name == 'nt', reason='依赖未纳入 git 的旧 bridge/runner 脚本（import fcntl），用户 2026-11-24 决定 Windows 跳过')
 def test_fixed_array_process_and_no_shell(bridge, tmp_path):
     host, request = fake_host(bridge, tmp_path, "import json,sys\nprint(json.dumps({'argv':sys.argv[1:]}))\n")
     value = host.run(request, 'basic')
@@ -32,6 +33,7 @@ def test_fixed_array_process_and_no_shell(bridge, tmp_path):
     assert host.calls == 1
 
 
+@pytest.mark.skipif(os.name == 'nt', reason='依赖未纳入 git 的旧 bridge/runner 脚本（import fcntl），用户 2026-11-24 决定 Windows 跳过')
 def test_output_overflow_kills_process(bridge, tmp_path):
     host, request = fake_host(bridge, tmp_path, "import sys,time\nsys.stdout.write('x'*1100000);sys.stdout.flush();time.sleep(30)\n")
     from app.bridge_protocol import BridgeError
@@ -41,6 +43,7 @@ def test_output_overflow_kills_process(bridge, tmp_path):
     assert time.monotonic()-started < 4
 
 
+@pytest.mark.skipif(os.name == 'nt', reason='依赖未纳入 git 的旧 bridge/runner 脚本（import fcntl），用户 2026-11-24 决定 Windows 跳过')
 def test_deadline_kills_process_and_descendant(bridge, tmp_path):
     pidfile=tmp_path/'child-pid'
     source="import subprocess,sys,time\nchild=subprocess.Popen([sys.executable,'-c','import signal,time;signal.signal(signal.SIGTERM,signal.SIG_IGN);time.sleep(30)'])\nopen("+repr(str(pidfile))+",'w').write(str(child.pid))\ntime.sleep(30)\n"
@@ -60,6 +63,7 @@ def test_deadline_kills_process_and_descendant(bridge, tmp_path):
         pytest.fail('owned fake descendant was not stopped')
 
 
+@pytest.mark.skipif(os.name == 'nt', reason='依赖未纳入 git 的旧 bridge/runner 脚本（import fcntl），用户 2026-11-24 决定 Windows 跳过')
 def test_signed_cancel_stops_running_process(bridge, tmp_path):
     host, request = fake_host(bridge, tmp_path, 'import time\ntime.sleep(30)\n')
     from app.bridge_protocol import BridgeError, publish, signed
@@ -73,6 +77,7 @@ def test_signed_cancel_stops_running_process(bridge, tmp_path):
         timer.join()
 
 
+@pytest.mark.skipif(os.name == 'nt', reason='依赖未纳入 git 的旧 bridge/runner 脚本（import fcntl），用户 2026-11-24 决定 Windows 跳过')
 def test_binary_change_blocks_before_process_start(bridge, tmp_path):
     host, request = fake_host(bridge, tmp_path, 'print("never run")\n')
     host.config['binary_sha256']='0'*64

@@ -1,4 +1,5 @@
 """Synthetic model switching; no network, real tasks, or credentials."""
+import os
 import json
 import sqlite3
 from datetime import datetime, timezone
@@ -128,7 +129,7 @@ def test_revision_mismatch_never_dispatches(pilot, tmp_path, monkeypatch):
     assert all(row['state'] == 'unknown' and row['held_micro_cny'] == (2_000_000 * 80 + 4096 * 270 + 99) // 100 for row in rows(lab))
 
 
-@pytest.mark.parametrize('damage', ['json', 'permissions'])
+@pytest.mark.parametrize('damage', ['json', pytest.param('permissions', marks=pytest.mark.skipif(os.name == 'nt', reason='POSIX 权限位；Windows 由部署 NTFS ACL 保护'))])
 def test_invalid_settings_fail_closed(pilot, tmp_path, monkeypatch, damage):
     lab = setup_switch(pilot, tmp_path, monkeypatch)
     file = lab['settings_folder'] / 'settings.json'
@@ -179,7 +180,8 @@ def test_activate_then_recording(pilot, tmp_path, monkeypatch):
     assert response.status_code == 200, response.text
     assert response.json()['version'] == 1 and KEY not in response.text
     assert len(calls) == 1 and calls[0].headers['Authorization'] == 'Bearer ' + KEY
-    assert (lab['settings_folder'] / 'settings.json').stat().st_mode & 0o777 == 0o600
+    if os.name != 'nt':
+        assert (lab['settings_folder'] / 'settings.json').stat().st_mode & 0o777 == 0o600
     assert lab['c'].get(A).json()['active'] == {'provider': 'qwen', 'model': 'qwen3.8-flash', 'key_id': response.json()['keys'][0]['id']}
     value = model_settings.load()
     assert value['audit'][0]['actor'] == 'pilot-owner' and KEY not in json.dumps(value['audit'])

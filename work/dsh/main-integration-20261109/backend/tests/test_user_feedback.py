@@ -1,4 +1,5 @@
 """Synthetic feedback requests against isolated personal state."""
+import os
 from io import BytesIO
 from urllib.parse import quote
 from uuid import uuid4
@@ -78,7 +79,8 @@ def test_formats_limits_replay_cleanup_and_admin(pilot, monkeypatch):
         data = unpack(db.get(Record, identifier))
     path = f.folder() / data['storage_name']
     assert path.read_bytes().startswith(b'\xff\xd8')
-    assert path.stat().st_mode & 0o777 == 0o600 and f.folder().stat().st_mode & 0o777 == 0o700
+    if os.name != 'nt':
+        assert path.stat().st_mode & 0o777 == 0o600 and f.folder().stat().st_mode & 0o777 == 0o700
     videos = [ok(upload(client, MP4, '片.mp4')), ok(upload(client, WEBM, '片.webm')),
               ok(upload(client, MP4, '片.mov')), ok(upload(client, MP4, '片.m4v'))]
     bad = upload(client, b'not video', 'fake.mp4')

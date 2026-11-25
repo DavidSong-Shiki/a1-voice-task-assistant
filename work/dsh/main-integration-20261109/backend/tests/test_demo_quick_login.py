@@ -1,4 +1,6 @@
 """Explicit local-only demo entry; each case uses a fresh process and state."""
+import os
+import pytest
 import textwrap
 from test_auth_independent_platform import prepare_state,invoke,SETUP
 
@@ -18,6 +20,7 @@ def run(tmp_path,body):
  result=invoke(['-c',SETUP.replace('__STATE__',repr(str(root)))+'\n'+HELPER+'\nasync def test():\n'+textwrap.indent(textwrap.dedent(body),' ')+'\nasyncio.run(test())\nprint("SCENARIO_EXECUTED")\n'])
  assert 'SCENARIO_EXECUTED' in result
 
+@pytest.mark.skipif(os.name == 'nt', reason='依赖未纳入 git 的旧 bridge/runner 脚本（import fcntl），用户 2026-11-24 决定 Windows 跳过')
 def test_default_off_password_preserved(tmp_path):
  run(tmp_path,'''
  c=await client();assert (await c.get(OPTIONS)).status_code==404
@@ -26,6 +29,7 @@ def test_default_off_password_preserved(tmp_path):
  c=await client('leader');assert (await c.get(P+'/session')).json()['user']['role']=='leader'
  ''')
 
+@pytest.mark.skipif(os.name == 'nt', reason='依赖未纳入 git 的旧 bridge/runner 脚本（import fcntl），用户 2026-11-24 决定 Windows 跳过')
 def test_explicit_whitelist_public_projection_and_real_session(tmp_path):
  run(tmp_path,'''
  demo_config();c=await client();items=await options(c);assert len(items)==2
@@ -40,6 +44,7 @@ def test_explicit_whitelist_public_projection_and_real_session(tmp_path):
  assert (await c.post(P+'/inputs',json={'text':'x','entered_at':'2026-10-26T12:00:00+08:00','source_id':'x','idempotency_key':'invalid-worker-0001'})).status_code==403
  ''')
 
+@pytest.mark.skipif(os.name == 'nt', reason='依赖未纳入 git 的旧 bridge/runner 脚本（import fcntl），用户 2026-11-24 决定 Windows 跳过')
 def test_no_arbitrary_subject_role_or_account_uuid(tmp_path):
  run(tmp_path,'''
  demo_config();c=await client();items=await options(c)
@@ -54,6 +59,7 @@ def test_no_arbitrary_subject_role_or_account_uuid(tmp_path):
  assert (await c.post(QUICK,json={'option_id':items[0]['option_id']},headers={'Origin':'https://evil.invalid'})).status_code==403
  ''')
 
+@pytest.mark.skipif(os.name == 'nt', reason='依赖未纳入 git 的旧 bridge/runner 脚本（import fcntl），用户 2026-11-24 决定 Windows 跳过')
 def test_rotation_logout_and_session_csrf(tmp_path):
  run(tmp_path,'''
  demo_config();c=await client('employee-a');old=c.cookies.get('a1_trial_session');items=await options(c);leader=next(x for x in items if x['role']=='leader')
@@ -65,6 +71,7 @@ def test_rotation_logout_and_session_csrf(tmp_path):
  stale.cookies.set('a1_trial_session',token);assert (await stale.get(P+'/session')).status_code==401
  ''')
 
+@pytest.mark.skipif(os.name == 'nt', reason='依赖未纳入 git 的旧 bridge/runner 脚本（import fcntl），用户 2026-11-24 决定 Windows 跳过')
 def test_disable_reenable_no_revival_password_unaffected(tmp_path):
  run(tmp_path,'''
  demo_config();c=await client();item=(await options(c))[0];r=await c.post(QUICK,json={'option_id':item['option_id']});assert r.status_code==200
@@ -74,6 +81,7 @@ def test_disable_reenable_no_revival_password_unaffected(tmp_path):
  demo_config();assert (await c.get(P+'/session')).status_code==401
  ''')
 
+@pytest.mark.skipif(os.name == 'nt', reason='依赖未纳入 git 的旧 bridge/runner 脚本（import fcntl），用户 2026-11-24 决定 Windows 跳过')
 def test_whitelist_removal_and_account_disable(tmp_path):
  run(tmp_path,'''
  demo_config();c=await client();leader=next(x for x in await options(c) if x['role']=='leader');assert (await c.post(QUICK,json={'option_id':leader['option_id']})).status_code==200
@@ -83,6 +91,7 @@ def test_whitelist_removal_and_account_disable(tmp_path):
  assert (await d.get(P+'/session')).status_code==401 and (await options(d))==[]
  ''')
 
+@pytest.mark.skipif(os.name == 'nt', reason='依赖未纳入 git 的旧 bridge/runner 脚本（import fcntl），用户 2026-11-24 决定 Windows 跳过')
 def test_bad_or_copied_configuration_fails_closed(tmp_path):
  run(tmp_path,'''
  demo_config();c=await client();path=root/'config/demo-quick-login.json';original=path.read_text()
@@ -94,6 +103,7 @@ def test_bad_or_copied_configuration_fails_closed(tmp_path):
  object.__setattr__(settings,'allowed_origins',('https://enterprise.invalid',));assert (await c.get(OPTIONS)).status_code==404
  ''')
 
+@pytest.mark.skipif(os.name == 'nt', reason='依赖未纳入 git 的旧 bridge/runner 脚本（import fcntl），用户 2026-11-24 决定 Windows 跳过')
 def test_invalid_option_rate_limit_and_audit(tmp_path):
  run(tmp_path,'''
  demo_config();c=await client()
@@ -106,6 +116,7 @@ def test_invalid_option_rate_limit_and_audit(tmp_path):
   assert len(rows)==30 and all('demo_login_failed' in r.data for r in rows)
  ''')
 
+@pytest.mark.skipif(os.name == 'nt', reason='依赖未纳入 git 的旧 bridge/runner 脚本（import fcntl），用户 2026-11-24 决定 Windows 跳过')
 def test_demo_rejects_non_demo_identity_even_after_session_created(tmp_path):
  run(tmp_path,'''
  demo_config();c=await client();leader=next(x for x in await options(c) if x['role']=='leader');assert (await c.post(QUICK,json={'option_id':leader['option_id']})).status_code==200

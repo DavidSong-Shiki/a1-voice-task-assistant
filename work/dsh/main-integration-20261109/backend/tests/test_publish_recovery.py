@@ -1,6 +1,9 @@
+import os
+import pytest
 from test_dws_import import bridge
 from test_batch_auto import batch
 
+@pytest.mark.skipif(os.name == 'nt', reason='依赖未纳入 git 的旧 bridge/runner 脚本（import fcntl），用户 2026-11-24 决定 Windows 跳过')
 def test_first_publication_oserror_recovers_same_durable_attempt(batch,monkeypatch):
     from app import batch_scheduler as scheduler
     b=batch;original=scheduler.publish;calls=[]
@@ -16,6 +19,7 @@ def test_first_publication_oserror_recovers_same_durable_attempt(batch,monkeypat
     assert saved['snapshot_all_found'] is True and saved['rounds_requested']==1
     assert calls[0]==calls[1] and attempt in calls[0]
 
+@pytest.mark.skipif(os.name == 'nt', reason='依赖未纳入 git 的旧 bridge/runner 脚本（import fcntl），用户 2026-11-24 决定 Windows 跳过')
 def test_policy_person_confirmation_never_claims_human(batch):
     from test_dws_import import records
     from app.service import unpack

@@ -4,6 +4,7 @@ Agent 1.1 owns this file. Test setup is the existing temporary bridge fixture.
 The BEGIN hook commits a competing policy change immediately before the write
 transaction, rather than merely changing the policy before process_import starts.
 """
+import os
 import copy
 
 import pytest
@@ -12,6 +13,7 @@ from test_dws_import import bridge, records
 from test_source_policy import setup_policy, complete_draft, event
 
 
+@pytest.mark.skipif(os.name == 'nt', reason='依赖未纳入 git 的旧 bridge/runner 脚本（import fcntl），用户 2026-11-24 决定 Windows 跳过')
 def test_revoke_survives_old_control_snapshot_republication(bridge):
     from app.bridge_protocol import (
         BridgeError, load_control, publish, revoke_control, approve_resources,
@@ -32,6 +34,7 @@ def test_revoke_survives_old_control_snapshot_republication(bridge):
     assert not records('task') and not records('task_request')
 
 
+@pytest.mark.skipif(os.name == 'nt', reason='依赖未纳入 git 的旧 bridge/runner 脚本（import fcntl），用户 2026-11-24 决定 Windows 跳过')
 def test_resource_approval_preserves_active_binding(bridge):
     from app.bridge_protocol import approve_resources, load_control
 
@@ -47,6 +50,7 @@ def test_resource_approval_preserves_active_binding(bridge):
 
 
 @pytest.mark.parametrize('change', ['human_mode', 'disabled'])
+@pytest.mark.skipif(os.name == 'nt', reason='依赖未纳入 git 的旧 bridge/runner 脚本（import fcntl），用户 2026-11-24 决定 Windows 跳过')
 def test_policy_change_before_write_transaction_blocks_stale_auto_confirm(bridge, monkeypatch, change):
     from app.models import Session, Record
     from app.service import unpack, dump

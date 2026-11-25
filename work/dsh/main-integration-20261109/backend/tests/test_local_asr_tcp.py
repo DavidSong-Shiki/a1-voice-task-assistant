@@ -1,3 +1,4 @@
+import os
 import asyncio
 from pathlib import Path
 
@@ -22,6 +23,7 @@ def configure(tmp_path, monkeypatch):
     return token
 
 
+@pytest.mark.skipif(os.name == 'nt', reason='Unix socket 模式，Windows 用 TCP 模式（test_local_asr_tcp 覆盖）')
 def test_default_socket():
     client = from_environment()
     assert client.path == Path('/run/asr/service.sock') and client.url is None

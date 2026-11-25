@@ -1,4 +1,5 @@
 """Three full-name synthetic sources, bounded discovery and explicit policy audit."""
+import os
 import copy
 import hashlib
 import time
@@ -61,6 +62,7 @@ def batch(bridge,monkeypatch):
     (b['state']/'config/test-batch.json').unlink(missing_ok=True)
 
 
+@pytest.mark.skipif(os.name == 'nt', reason='依赖未纳入 git 的旧 bridge/runner 脚本（import fcntl），用户 2026-11-24 决定 Windows 跳过')
 def test_three_types_no_leader_click_and_no_fake_human_audit(batch):
     from app.batch_scheduler import tick
     from app.service import unpack
@@ -85,6 +87,7 @@ def test_three_types_no_leader_click_and_no_fake_human_audit(batch):
     b['drive']();assert len(records('input'))==3 and len(records('task'))==1
 
 
+@pytest.mark.skipif(os.name == 'nt', reason='依赖未纳入 git 的旧 bridge/runner 脚本（import fcntl），用户 2026-11-24 决定 Windows 跳过')
 def test_policy_default_off_preserves_formal_human_confirmation(batch):
     from app.bridge_protocol import publish
     cfg=dict(batch['cfg']);cfg['test_auto_confirm']=False;publish(batch['state']/'config/test-batch.json',cfg,replace=True)
@@ -93,6 +96,7 @@ def test_policy_default_off_preserves_formal_human_confirmation(batch):
     assert len(records('input'))==3 and not records('task') and not records('task_request')
 
 
+@pytest.mark.skipif(os.name == 'nt', reason='依赖未纳入 git 的旧 bridge/runner 脚本（import fcntl），用户 2026-11-24 决定 Windows 跳过')
 def test_non_target_metadata_discarded_before_output(batch):
     from app.bridge_protocol import publish,read_private
     secret_title='合成非目标元数据不得保留'
@@ -106,6 +110,7 @@ def test_non_target_metadata_discarded_before_output(batch):
     assert not records('input')
 
 
+@pytest.mark.skipif(os.name == 'nt', reason='依赖未纳入 git 的旧 bridge/runner 脚本（import fcntl），用户 2026-11-24 决定 Windows 跳过')
 def test_partial_one_source_stops_whole_batch_without_dispatch(batch):
     from app.bridge_protocol import publish
     bad=transcript('synthetic-batch-source-1',batch['manifest']['targets'][1]['text']);bad['data']['complete']=False
@@ -115,6 +120,7 @@ def test_partial_one_source_stops_whole_batch_without_dispatch(batch):
     assert not records('task') and not records('task_request')
 
 
+@pytest.mark.skipif(os.name == 'nt', reason='依赖未纳入 git 的旧 bridge/runner 脚本（import fcntl），用户 2026-11-24 决定 Windows 跳过')
 def test_same_name_without_department_never_auto_confirms(batch):
     from app.bridge_protocol import publish
     cfg=copy.deepcopy(batch['cfg']);target=cfg['manifest']['targets'][0]
@@ -126,6 +132,7 @@ def test_same_name_without_department_never_auto_confirms(batch):
     assert not records('task') and not records('task_request')
 
 
+@pytest.mark.skipif(os.name == 'nt', reason='依赖未纳入 git 的旧 bridge/runner 脚本（import fcntl），用户 2026-11-24 决定 Windows 跳过')
 def test_duplicate_exact_title_is_not_arbitrarily_selected(batch):
     from app.bridge_protocol import publish
     item=dict(batch['items'][0]);item.update(taskUuid='second-source',url='https://shanji.dingtalk.com/app/transcribes/second-source')
@@ -134,6 +141,7 @@ def test_duplicate_exact_title_is_not_arbitrarily_selected(batch):
     assert batch['value']()['state']=='stopped' and not records('input')
 
 
+@pytest.mark.skipif(os.name == 'nt', reason='依赖未纳入 git 的旧 bridge/runner 脚本（import fcntl），用户 2026-11-24 决定 Windows 跳过')
 def test_body_mismatch_stops_atomic_confirmation(batch):
     from app.bridge_protocol import publish
     target=batch['manifest']['targets'][2]

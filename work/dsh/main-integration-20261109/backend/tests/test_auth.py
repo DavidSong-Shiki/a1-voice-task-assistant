@@ -36,7 +36,8 @@ def test_private_random_credentials_and_password_hash(setup):
     from app.models import Session,Record
     from sqlalchemy import select
     path=state/'config/initial-credentials.json'
-    assert path.stat().st_mode&0o777==0o600 and state.stat().st_mode&0o777==0o700
+    if os.name != 'nt':
+        assert path.stat().st_mode&0o777==0o600 and state.stat().st_mode&0o777==0o700
     assert len({v['username'] for v in accounts})==5 and all(len(v['password'])>=24 for v in accounts)
     with Session() as db:
         values=[r.data for r in db.scalars(select(Record))]
@@ -173,8 +174,9 @@ def test_reject_symlink_credentials_and_public_private_parent(tmp_path):
     state=_new_state(tmp_path/'unsafe');outside=tmp_path/'outside';outside.write_text('keep')
     (state/'config/initial-credentials.json').symlink_to(outside)
     assert _cli(state).returncode==2 and outside.read_text()=='keep' and not (state/'data/trial.sqlite3').exists()
-    state2=_new_state(tmp_path/'public');(state2/'config').chmod(0o755)
-    assert _cli(state2).returncode==2 and not (state2/'data/trial.sqlite3').exists()
+    if os.name != 'nt':
+        state2=_new_state(tmp_path/'public');(state2/'config').chmod(0o755)
+        assert _cli(state2).returncode==2 and not (state2/'data/trial.sqlite3').exists()
 
 def test_initialization_commit_failure_removes_only_its_private_file(setup,monkeypatch):
     _,_,_,state=setup

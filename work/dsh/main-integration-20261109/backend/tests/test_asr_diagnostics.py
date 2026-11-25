@@ -1,4 +1,5 @@
 """ASR diagnosis through the recording upload workflow, using synthetic HTTP responses."""
+import os
 import httpx
 import pytest
 
@@ -15,6 +16,7 @@ from test_personal_pilot import pilot
     ('bad_response', 'ASR_RESPONSE_INVALID', 'response_validation', 'unknown'),
     ('file', 'AUDIO_FILE_UNAVAILABLE', 'local_validation', 'blocked'),
 ])
+@pytest.mark.skipif(os.name == 'nt', reason='Unix socket 模式，Windows 用 TCP 模式（test_local_asr_tcp 覆盖）')
 def test_asr_failure_persists_safe_code_without_replay(pilot, tmp_path, scenario, code, category, expected_state):
     from app.local_asr import LocalAsr, MODEL, REVISION
     from app.models import Record, Session

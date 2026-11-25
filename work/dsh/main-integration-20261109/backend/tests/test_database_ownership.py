@@ -1,4 +1,5 @@
 """Cross-OS ownership and app-signed account lease regression checks."""
+import os
 import subprocess,sys,time
 from pathlib import Path
 import pytest
@@ -23,11 +24,13 @@ def test_stale_owner_is_not_automatically_removed(tmp_path):
         with database_owner(tmp_path):pass
     assert (tmp_path/'data/database-owner').is_dir()
 
+@pytest.mark.skipif(os.name == 'nt', reason='依赖未纳入 git 的旧 bridge/runner 脚本（import fcntl），用户 2026-11-24 决定 Windows 跳过')
 def test_running_host_uses_signed_lease_without_opening_sqlite(bridge,monkeypatch):
     import sqlite3
     monkeypatch.setattr(sqlite3,'connect',lambda *a,**k:pytest.fail('Host must never open shared live SQLite/WAL'))
     assert bridge['host'].active()['mode']=='synthetic_fixture'
 
+@pytest.mark.skipif(os.name == 'nt', reason='依赖未纳入 git 的旧 bridge/runner 脚本（import fcntl），用户 2026-11-24 决定 Windows 跳过')
 def test_expired_app_lease_blocks_host_before_any_provider_call(bridge,monkeypatch):
     from app.bridge_protocol import BridgeError
     moment=time.time();monkeypatch.setattr(time,'time',lambda:moment+4)

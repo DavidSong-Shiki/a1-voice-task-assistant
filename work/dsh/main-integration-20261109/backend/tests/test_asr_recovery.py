@@ -4,6 +4,7 @@ The fixture uses the existing ASR admin/host seams. It never executes Host.run:
 that boundary is replaced with a hard failure before any real provider action.
 New offline recovery API cases are added only after the integrator freezes them.
 """
+import os
 import copy
 import hashlib
 import json
@@ -115,6 +116,7 @@ def recovery_lab(users, tmp_path, monkeypatch):
         shutil.rmtree(lab.state / name, ignore_errors=True)
 
 
+@pytest.mark.skipif(os.name == 'nt', reason='依赖未纳入 git 的旧 bridge/runner 脚本（import fcntl），用户 2026-11-24 决定 Windows 跳过')
 def test_recovery_environment_uses_independent_synthetic_admin_and_host(recovery_lab):
     lab = recovery_lab
     capability = ok(lab.leader.get(L + '/config'))['recording']['transcription']
@@ -129,6 +131,7 @@ def test_recovery_environment_uses_independent_synthetic_admin_and_host(recovery
     ('leader_id', 'leader2'),
     ('generation', '0' * 32),
 ])
+@pytest.mark.skipif(os.name == 'nt', reason='依赖未纳入 git 的旧 bridge/runner 脚本（import fcntl），用户 2026-11-24 决定 Windows 跳过')
 def test_signed_upload_receipt_must_match_original_reserved_claim(recovery_lab, field, wrong):
     lab = recovery_lab
     _, job = lab.create()
@@ -147,6 +150,7 @@ def test_signed_upload_receipt_must_match_original_reserved_claim(recovery_lab, 
     lab.no_dispatch()
 
 
+@pytest.mark.skipif(os.name == 'nt', reason='依赖未纳入 git 的旧 bridge/runner 脚本（import fcntl），用户 2026-11-24 决定 Windows 跳过')
 def test_late_upload_success_receipt_cannot_rewrite_original_unknown_job(recovery_lab):
     lab = recovery_lab
     _, job = lab.create()
@@ -170,6 +174,7 @@ def test_late_upload_success_receipt_cannot_rewrite_original_unknown_job(recover
     lab.no_dispatch()
 
 
+@pytest.mark.skipif(os.name == 'nt', reason='依赖未纳入 git 的旧 bridge/runner 脚本（import fcntl），用户 2026-11-24 决定 Windows 跳过')
 def test_reserved_audio_hash_cannot_be_changed_before_worker_reads_file(recovery_lab):
     lab = recovery_lab
     item, job = lab.create()
@@ -188,6 +193,7 @@ def test_reserved_audio_hash_cannot_be_changed_before_worker_reads_file(recovery
 
 
 @pytest.mark.parametrize('invalid', ['mode', 'resource', 'pagination', 'endpoint'])
+@pytest.mark.skipif(os.name == 'nt', reason='依赖未纳入 git 的旧 bridge/runner 脚本（import fcntl），用户 2026-11-24 决定 Windows 跳过')
 def test_read_receipt_provenance_and_completeness_cannot_be_injected(recovery_lab, invalid):
     lab = recovery_lab
     _, job, (path, _) = lab.reserve_read()
@@ -209,6 +215,7 @@ def test_read_receipt_provenance_and_completeness_cannot_be_injected(recovery_la
     lab.no_dispatch()
 
 
+@pytest.mark.skipif(os.name == 'nt', reason='依赖未纳入 git 的旧 bridge/runner 脚本（import fcntl），用户 2026-11-24 决定 Windows 跳过')
 def test_duplicate_completed_receipt_does_not_duplicate_source_or_import_audit(recovery_lab):
     from app.service import unpack
 
@@ -357,6 +364,7 @@ def mock_live(users, tmp_path, monkeypatch):
     {'upload_contract_enabled': False},
     {'verified': True},
 ])
+@pytest.mark.skipif(os.name == 'nt', reason='依赖未纳入 git 的旧 bridge/runner 脚本（import fcntl），用户 2026-11-24 决定 Windows 跳过')
 def test_live_trial_configuration_requires_unique_sha_explicit_authorization_and_write_gate(mock_live, invalid):
     lab = mock_live
     with pytest.raises((ValueError, RuntimeError)):
@@ -364,6 +372,7 @@ def test_live_trial_configuration_requires_unique_sha_explicit_authorization_and
     assert lab.calls == []
 
 
+@pytest.mark.skipif(os.name == 'nt', reason='依赖未纳入 git 的旧 bridge/runner 脚本（import fcntl），用户 2026-11-24 决定 Windows 跳过')
 def test_unverified_trial_is_explicit_single_sample_and_still_requires_consent(mock_live):
     lab = mock_live
     cap = ok(lab.leader.get(L + '/config'))['recording']['transcription']
@@ -382,6 +391,7 @@ def test_unverified_trial_is_explicit_single_sample_and_still_requires_consent(m
     assert lab.calls == []
 
 
+@pytest.mark.skipif(os.name == 'nt', reason='依赖未纳入 git 的旧 bridge/runner 脚本（import fcntl），用户 2026-11-24 决定 Windows 跳过')
 def test_trial_scope_rejects_audio_outside_authorized_sha(mock_live):
     lab = mock_live
     item = ok(upload(lab.leader, recording(lab.leader), wav_bytes(1)))
@@ -393,6 +403,7 @@ def test_trial_scope_rejects_audio_outside_authorized_sha(mock_live):
     assert lab.calls == []
 
 
+@pytest.mark.skipif(os.name == 'nt', reason='依赖未纳入 git 的旧 bridge/runner 脚本（import fcntl），用户 2026-11-24 决定 Windows 跳过')
 def test_live_mode_upload_and_read_wire_yields_provider_review_draft_with_source_chain(mock_live):
     lab = mock_live
     _, job = lab.create()
@@ -419,6 +430,7 @@ def test_live_mode_upload_and_read_wire_yields_provider_review_draft_with_source
     lab.no_dispatch()
 
 
+@pytest.mark.skipif(os.name == 'nt', reason='依赖未纳入 git 的旧 bridge/runner 脚本（import fcntl），用户 2026-11-24 决定 Windows 跳过')
 def test_trial_generation_rejects_second_recording_even_after_first_succeeded(mock_live):
     lab = mock_live
     item, job = lab.create()
@@ -439,6 +451,7 @@ def test_trial_generation_rejects_second_recording_even_after_first_succeeded(mo
     assert sum(c['kind'] == 'asr-upload' for c in lab.calls) == 1
 
 
+@pytest.mark.skipif(os.name == 'nt', reason='依赖未纳入 git 的旧 bridge/runner 脚本（import fcntl），用户 2026-11-24 决定 Windows 跳过')
 def test_concurrent_recording_requests_cannot_create_two_jobs_for_one_trial_generation(mock_live):
     from fastapi.testclient import TestClient
 
@@ -466,6 +479,7 @@ def test_concurrent_recording_requests_cannot_create_two_jobs_for_one_trial_gene
     assert lab.calls == []
 
 
+@pytest.mark.skipif(os.name == 'nt', reason='依赖未纳入 git 的旧 bridge/runner 脚本（import fcntl），用户 2026-11-24 决定 Windows 跳过')
 def test_host_persistent_scope_claim_blocks_different_job_after_worker_rebuild(mock_live):
     from app.bridge_protocol import publish, signed, read_private
 
@@ -487,6 +501,7 @@ def test_host_persistent_scope_claim_blocks_different_job_after_worker_rebuild(m
     assert sum(c['kind'] == 'asr-upload' for c in lab.calls) == 1
 
 
+@pytest.mark.skipif(os.name == 'nt', reason='依赖未纳入 git 的旧 bridge/runner 脚本（import fcntl），用户 2026-11-24 决定 Windows 跳过')
 def test_uploaded_remote_id_is_checkpointed_and_retained_when_following_basic_fails(mock_live):
     from app.bridge_protocol import read_private, verified
 
@@ -509,6 +524,7 @@ def test_uploaded_remote_id_is_checkpointed_and_retained_when_following_basic_fa
     lab.no_dispatch()
 
 
+@pytest.mark.skipif(os.name == 'nt', reason='依赖未纳入 git 的旧 bridge/runner 脚本（import fcntl），用户 2026-11-24 决定 Windows 跳过')
 def test_revocation_after_mock_upload_response_keeps_checkpoint_but_never_imports(mock_live):
     from app.bridge_protocol import revoke_control, read_private, verified
 
@@ -535,6 +551,7 @@ def test_revocation_after_mock_upload_response_keeps_checkpoint_but_never_import
     ('job_id', '00000000-0000-0000-0000-000000000000'),
     ('generation', '0' * 32),
 ])
+@pytest.mark.skipif(os.name == 'nt', reason='依赖未纳入 git 的旧 bridge/runner 脚本（import fcntl），用户 2026-11-24 决定 Windows 跳过')
 def test_live_read_requires_checkpoint_bound_to_remote_id_sha_job_and_generation(mock_live, field, wrong):
     from app.bridge_protocol import read_private, verified, publish, signed
 
@@ -551,6 +568,7 @@ def test_live_read_requires_checkpoint_bound_to_remote_id_sha_job_and_generation
     lab.no_dispatch()
 
 
+@pytest.mark.skipif(os.name == 'nt', reason='依赖未纳入 git 的旧 bridge/runner 脚本（import fcntl），用户 2026-11-24 决定 Windows 跳过')
 def test_mock_live_unknown_never_reuploads_and_trial_budget_survives_new_recording(mock_live):
     lab = mock_live
     lab.behavior['unknown_upload'] = True
@@ -678,6 +696,7 @@ def assert_private_capture(lab, request, *, returncode, complete):
 
 
 @pytest.mark.parametrize('case', ['success', 'nonzero', 'invalid_json', 'wrong_shape'])
+@pytest.mark.skipif(os.name == 'nt', reason='依赖未纳入 git 的旧 bridge/runner 脚本（import fcntl），用户 2026-11-24 决定 Windows 跳过')
 def test_command_capture_precedes_decode_status_and_upload_shape_validation(capture_lab, case):
     lab = capture_lab
     lab.child['case'] = case
@@ -697,6 +716,7 @@ def test_command_capture_precedes_decode_status_and_upload_shape_validation(capt
     lab.no_dispatch()
 
 
+@pytest.mark.skipif(os.name == 'nt', reason='依赖未纳入 git 的旧 bridge/runner 脚本（import fcntl），用户 2026-11-24 决定 Windows 跳过')
 def test_command_capture_keeps_partial_output_when_deadline_interrupts_child(capture_lab):
     lab = capture_lab
     lab.child['sleep'] = 10
@@ -720,6 +740,7 @@ def test_command_capture_keeps_partial_output_when_deadline_interrupts_child(cap
     lab.no_dispatch()
 
 
+@pytest.mark.skipif(os.name == 'nt', reason='依赖未纳入 git 的旧 bridge/runner 脚本（import fcntl），用户 2026-11-24 决定 Windows 跳过')
 def test_capture_reservation_failure_stops_before_launch_or_success(capture_lab, monkeypatch):
     lab = capture_lab
 
@@ -735,6 +756,7 @@ def test_capture_reservation_failure_stops_before_launch_or_success(capture_lab,
     lab.no_dispatch()
 
 
+@pytest.mark.skipif(os.name == 'nt', reason='依赖未纳入 git 的旧 bridge/runner 脚本（import fcntl），用户 2026-11-24 决定 Windows 跳过')
 def test_capture_persistence_failure_cannot_continue_to_decode_or_following_read(capture_lab, monkeypatch):
     lab = capture_lab
     capture_globals = lab.host.finish_capture.__func__.__globals__
