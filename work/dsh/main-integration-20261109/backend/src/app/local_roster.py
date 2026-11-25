@@ -58,7 +58,10 @@ def load():
     cfg,control=policy();path=m.settings.state_dir/'config/local-employee-roster.json'
     if not path.exists():raise RosterError('ROSTER_NOT_CONFIGURED')
     if path.is_symlink() or not pfs.private_mode(path.stat().st_mode):raise RosterError('ROSTER_SOURCE_UNSAFE')
-    value=json.loads(path.read_text(encoding='utf-8'));revision=value.pop('revision',None)
+    try: value=json.loads(path.read_text(encoding='utf-8'))
+    except (OSError,UnicodeError,ValueError): raise RosterError('ROSTER_FORMAT_INVALID') from None
+    if type(value) is not dict: raise RosterError('ROSTER_FORMAT_INVALID')
+    revision=value.pop('revision',None)
     if hashlib.sha256(canonical(value).encode()).hexdigest()!=revision:raise RosterError('ROSTER_CONTENT_CHANGED')
     if value.get('format')!='a1-local-roster-state.1' or value.get('synthetic') is not True:raise RosterError('REAL_ROSTER_AUTHORIZATION_REQUIRED')
     if value.get('owner_scope_sha256')!=scope_hash(cfg) or value.get('organization_id')!=cfg['organization_id'] or value.get('authorization_generation')!=control['generation']:raise RosterError('ROSTER_AUTHORIZATION_CHANGED')
@@ -78,5 +81,7 @@ def capability():
 
 def main():
     parser=argparse.ArgumentParser();parser.add_argument('operation',choices=['import']);parser.add_argument('--state-dir',required=True);parser.add_argument('--private-config',required=True);parser.add_argument('--file',required=True);parser.add_argument('--authority-ref',required=True);parser.add_argument('--expires-at',required=True);a=parser.parse_args()
-    print(json.dumps(import_roster(a.state_dir,a.private_config,json.loads(Path(a.file).read_text(encoding='utf-8')),authority_ref=a.authority_ref,expires_at=a.expires_at)))
+    try: data=json.loads(Path(a.file).read_text(encoding='utf-8'))
+    except (OSError,UnicodeError,ValueError): print('{"state":"blocked","code":"ROSTER_IMPORT_FILE_INVALID"}'); raise SystemExit(2)
+    print(json.dumps(import_roster(a.state_dir,a.private_config,data,authority_ref=a.authority_ref,expires_at=a.expires_at)))
 if __name__=='__main__':main()

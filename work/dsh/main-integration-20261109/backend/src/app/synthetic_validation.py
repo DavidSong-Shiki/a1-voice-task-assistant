@@ -29,8 +29,9 @@ def require_isolated(db):
 def approved_audio(sha):
     # Fixed, repository-owned approval manifest; no client path or model input.
     path=Path(__file__).with_name('approved-synthetic-model-results.json')
-    value=json.loads(path.read_text(encoding='utf-8'))
-    return sha in {v['audio_sha256'] for v in value['cases']}
+    try: value=json.loads(path.read_text(encoding='utf-8')); approved={v['audio_sha256'] for v in value['cases']}
+    except (OSError,UnicodeError,ValueError,KeyError,TypeError): m.fail('SYNTHETIC_MANIFEST_UNAVAILABLE',503)
+    return sha in approved
 
 def capability(db):
     enabled=isolated(db)

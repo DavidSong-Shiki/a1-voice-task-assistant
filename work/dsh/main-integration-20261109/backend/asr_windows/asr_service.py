@@ -143,7 +143,7 @@ class Handler(BaseHTTPRequestHandler):
                 wav, seconds, decode_seconds = decode_audio(payload, suffix, Path(temporary), self.server.ffmpeg)
                 inference_start = time.perf_counter()
                 # FunASR prints progress to stdout/stderr; never log transcript or audio paths.
-                with open(os.devnull, "w") as sink, redirect_stdout(sink), redirect_stderr(sink):
+                with open(os.devnull, "w", encoding='utf-8') as sink, redirect_stdout(sink), redirect_stderr(sink):
                     result = self.server.model.generate(input=str(wav), language="zh", use_itn=True, batch_size_s=60)
                 inference_seconds = time.perf_counter() - inference_start
             raw = result[0].get("text") if result and isinstance(result[0], dict) else None
