@@ -186,3 +186,116 @@ def test_backup_state_excludes_worker_stop_from_both_copies(tmp_path):
         for name in ('config/keep.json', 'config/owner-push-worker.stop.other'):
             assert (copy / name).read_bytes() == (state / name).read_bytes()
             assert name in manifest['files']
+
+
+def test_retain_assets_and_extra_manifests(tmp_path):
+    prev, candidate = tmp_path / 'prev', tmp_path / 'candidate'
+    old = {'web/app/assets/old.js': b'old app',
+           'web/admin/assets/old.css': b'old admin',
+           'web/app/assets/shared.js': b'old shared',
+           'web/app/index.html': b'old html'}
+    for name, body in old.items():
+        path = prev / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(body)
+    (candidate / 'web/app/assets').mkdir(parents=True)
+    (candidate / 'web/app/assets/shared.js').write_bytes(b'new shared')
+    main = tmp_path / 'main.json'
+    assert run('manifest', '--root', candidate, '--out', main)[0] == 0
+    retained = tmp_path / 'retained.json'
+    before = tool.hashes(prev)
+    assert run('retain-assets', '--prev', prev, '--candidate', candidate, '--out', retained) == (0, {'files': 2})
+    assert tool.hashes(prev) == before
+    assert (candidate / 'web/app/assets/shared.js').read_bytes() == b'new shared'
+    assert not (candidate / 'web/app/index.html').exists()
+    assert json.loads(retained.read_text()) == {
+        name: hashlib.sha256(old[name]).hexdigest()
+        for name in ('web/app/assets/old.js', 'web/admin/assets/old.css')}
+    for name in json.loads(retained.read_text()):
+        assert (candidate / name).read_bytes() == old[name]
+    after = tool.hashes(candidate)
+    assert run('retain-assets', '--prev', prev, '--candidate', candidate, '--out', retained)[0] == 1
+    assert tool.hashes(candidate) == after
+    verify = ('verify-tree', '--root', candidate, '--manifest', main, '--extra-manifest', retained)
+    assert run(*verify)[0] == 0
+    empty = tmp_path / 'empty.json'
+    empty.write_text('{}')
+    assert run(*verify, '--extra-manifest', empty)[0] == 0
+    code, report = run(*verify, '--extra-manifest', retained)
+    assert code == 1 and report['message'] == 'duplicate manifest path'
+    duplicate = tmp_path / 'duplicate.json'
+    duplicate.write_text(main.read_text())
+    assert run(*verify, '--extra-manifest', duplicate)[0] == 1
+
+
+@pytest.mark.parametrize('fault', [None, 'asset-sha', 'redirect-query', 'anonymous-200'])
+def test_postverify_local_http(tmp_path, fault):
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from threading import Thread
+    from urllib.parse import urlsplit
+
+    app = tmp_path / 'app'
+    bodies = {'/app/': b'<script src="/app/assets/current.js"></script><link href="/app/assets/current.css" rel="stylesheet">',
+              '/admin/': b'<html>admin</html>',
+              '/app/assets/current.js': b'current js',
+              '/app/assets/current.css': b'current css',
+              '/app/assets/old.js': b'old js',
+              '/admin/assets/old.css': b'old css'}
+    for url, body in bodies.items():
+        path = app / ('web' + url + ('index.html' if url.endswith('/') else ''))
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(body)
+    retained = tmp_path / 'retained.json'
+    retained.write_text(json.dumps({'web' + url: hashlib.sha256(bodies[url]).hexdigest()
+                                   for url in ('/app/assets/old.js', '/admin/assets/old.css')}))
+    seen = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            seen.append((self.path, self.headers.get('Host'), self.headers.get('X-Forwarded-Proto')))
+            path = urlsplit(self.path).path
+            body = b''
+            if path in ('/leader/', '/employee/'):
+                self.send_response(307)
+                query = urlsplit(self.path).query
+                self.send_header('Location', '/app/' + ('?' + query if query and fault != 'redirect-query' else ''))
+            else:
+                status = 401 if path == '/api/v1/tasks' and fault != 'anonymous-200' else 200
+                self.send_response(status)
+                body = bodies.get(path, b'healthy')
+                if fault == 'asset-sha' and path == '/app/assets/current.js':
+                    body = b'wrong'
+            self.end_headers()
+            self.wfile.write(body)
+
+    # A sandbox bind denial is an environment error; Lead must rerun this test.
+    server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+    thread = Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        out = tmp_path / 'postverify.json'
+        code, report = run('postverify', '--app', app, '--base-url', f'http://127.0.0.1:{server.server_port}',
+                           '--host', 'release.example', '--retained', retained, '--out', out)
+        assert code == (0 if fault is None else 1)
+        assert report == json.loads(out.read_text())
+        assert report['ok'] == (fault is None)
+        assert len(report['checks']) == 13
+        assert all(host == 'release.example' and proto == 'https' for _, host, proto in seen)
+        assert len(seen) == 13  # redirects were never followed
+        failed = [row['path'] for row in report['checks'] if not row['ok']]
+        if fault is None:
+            assert not failed
+        elif fault == 'asset-sha':
+            assert failed == ['/app/assets/current.js']
+        elif fault == 'redirect-query':
+            assert failed == ['/leader/?task_id=postverify-check', '/employee/?task_id=postverify-check&from=release']
+        else:
+            assert failed == ['/api/v1/tasks']
+        assert all('body' not in row for row in report['checks'])
+    finally:
+        server.shutdown()
+        thread.join()
+        server.server_close()

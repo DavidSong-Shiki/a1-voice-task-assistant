@@ -31,6 +31,23 @@ $LASTEXITCODE
 ## WORKER_NOT_DRAINED 后的人工恢复
 
 1. 等 sender（`owner_push_admin.py run-worker`）自行退出，用 `Get-CimInstance Win32_Process` 确认匹配的 Python 启动器及子进程均为 0；不要强杀、重发或在退出前移动目录。
-2. 确认对应旧目录及 `prev-manifest.json` 存在后，运行 `powershell.exe -NoProfile -File C:\A1\deploy\rollback.ps1 -ReleaseId <id>`，立即检查 `$LASTEXITCODE` 为 0。此时五任务保持 Disabled；回滚按本次 Disabled 快照恢复任务，记录 `READY_SKIPPED: web/asr were not running before`，不会自动启用服务。
+2. 五任务全 Disabled 且 Web 不运行时，不直接用 rollback.ps1（本轮新增的 postverify 会失败并补偿）。由管理员在无其他发布进程的 PowerShell 中 dot-source `C:\A1\deploy\release-lib.ps1`，调用 `Read-ReleaseConfig`，用 `Enter-ReleaseLock` 取得本次独占锁；取锁失败立即停止。以 `try/finally` 保证最后 `Remove-OwnedStop`、`Exit-ReleaseLock`。先 `Wait-WorkerStopped $c`，成功后才 `Stop-Managed $c`；任一失败停止，不移动目录。用 `Invoke-Tool` 的 verify-tree 校验存在的旧目录和可信 prev-manifest（带 --ignore-pycache）；校验失败停止。调用 `Remove-EmptyGate $c` 后，只用 `[IO.Directory]::Move` 将当前 app 移至一个不存在的同级人工保留目录，再将已验证旧目录移至 app_root。若第二次 Move 失败且 app_root 缺失，将刚移出的当前完整目录移回。对 app_root 再运行同一 verify-tree。保留全部目录及日志，不混合覆盖。以下步骤也在持锁的 try 内完成；异常时保持任务停用，记录实际目录状态，按完整清单重新核对，不能盲目重跑改名。
 3. 按原发布的 `releases_root\<id>\tasks-before.json` 恢复各任务 Enabled（不要用本次全 Disabled 的 `rollback-tasks-before-*.json`）；仅对原 State=Running 的 A1-ASR/A1-Web/A1-Sender 调用 `Start-ScheduledTask`，必要时先临时 Enable，Start 后再恢复原 Enabled。A1-DirRefresh/A1-Backup 只恢复 Enabled，不主动 Start。逐项核对 Enabled/State。
-4. 检查 Web `/healthz` 返回 200，ASR 健康返回 `status=ready`；ASR token 只在进程内读取并经 `curl --config -` 的 stdin 传入，不写命令行或日志。
+4. 检查 Web `/healthz` 返回 200，ASR 健康返回 `status=ready`；ASR token 只在进程内读取并经 `curl --config -` 的 stdin 传入，不写命令行或日志。恢复 Web 后，按下节独立命令执行 postverify（省略 --retained），退出 0 且审计 ok=true 才确认公开检查通过；失败保持人工恢复未完成，重新协作排空并停服务，不能声称恢复成功。
+
+## 旧资源保留与发布后公开检查
+
+候选原始清单与语法校验通过后，停服务前执行 `retain-assets`：只从当前 app 的 `web/app/assets/`、`web/admin/assets/` 补入候选缺失文件，同名候选文件不覆盖，当前 app 只读。新增文件的相对路径与 SHA256 写入本次 `releases_root\<id>\retained.json`。该文件必须尚不存在，放在候选之外；候选补留后与切换后的校验都使用原始清单加 `--extra-manifest retained.json`，重复路径即失败。支持多个 `--extra-manifest`，所有清单之间均不得重复路径。
+
+正常发布在 Wait-Ready 后运行 postverify，审计为 `postverify.json`；手动回滚在 Wait-Ready 后运行，不带 retained，审计为 `rollback-postverify-<时间>-<随机后缀>.json`。检查直连 `http://127.0.0.1:8334`，请求带 `Host: <web_host>` 与 `X-Forwarded-Proto: https`，禁用代理且不跟随重定向：healthz 200；两个 app HTML 与当前目录哈希一致；HTML 的 src/href 引用的 `/app/assets/*` 均 200 且哈希一致；retained 的 app/admin 资源可取且哈希一致；admin HTML 哈希一致；四个旧入口的 307 Location 精确保留查询串；匿名 tasks 返回 401。只记录状态、哈希、Location 与错误类别，不保存响应正文。任一检查失败 Python 退出 1，发布进入现有自动回滚，手动回滚进入现有补偿；不能把 healthz 成功当公开检查通过。
+
+独立运行（输出文件每次用新名称）：
+
+```powershell
+& C:\A1\web-venv\Scripts\python.exe C:\A1\deploy\release_tool.py postverify --app C:\A1\app --base-url http://127.0.0.1:8334 --host <web_host> --retained C:\A1\releases\<id>\retained.json --task-id postverify-check --out C:\A1\deploy\manual-postverify-01.json
+$LASTEXITCODE
+```
+
+回滚到旧目录后独立检查时省略 `--retained`；旧目录的可信 prev-manifest 已包含其所有保留资源。默认 task-id 为 `postverify-check`；指定值按查询参数编码。上述是本机经 Host 路由的公开端点检查，不证明外网 DNS/TLS/CDN 或真实浏览器访问。
+
+postverify 按本轮要求无条件执行，不会启动原本停用的 Web。若原 Web 停止且端口无服务，即使 Wait-Ready 记录 READY_SKIPPED，postverify 也会失败并补偿；此前 step8l T28 的“全 Disabled 回滚退出 0”预期不再适用。自动回滚和补偿仍按原规则验证目录、恢复快照和适用健康；其成功不表示 postverify 已通过。

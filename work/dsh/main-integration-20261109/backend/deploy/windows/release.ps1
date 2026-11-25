@@ -65,6 +65,11 @@ with tarfile.open(archive, 'r:gz') as tar:
     if ($extracted.Code -ne 0) { throw 'Archive extraction failed' }
     Invoke-Tool -Arguments @('verify-tree','--root',$candidate,'--manifest',$manifestCopy) | Out-Null
     Invoke-Tool -Arguments @('syntax','--root',$candidate) | Out-Null
+    $stage='retain-assets'
+    $retained=Join-Path $work 'retained.json'
+    Invoke-Tool -Arguments @('retain-assets','--prev',$c.app_root,'--candidate',$candidate,'--out',$retained) | Out-Null
+    Invoke-Tool -Arguments @('verify-tree','--root',$candidate,'--manifest',$manifestCopy,'--extra-manifest',$retained) | Out-Null
+    Write-Status 'ASSETS_RETAINED; candidate verified'
     Write-Status 'CANDIDATE_VERIFIED; waiting for zero sending'
     $stage='preview'
     Wait-NoSending $c
@@ -95,13 +100,16 @@ with tarfile.open(archive, 'r:gz') as tar:
     if ($TestFault -eq 'after-swap') { throw 'Injected after-swap failure' }
     $stage='acl-and-verify'
     Set-AppAcl $c.app_root
-    Invoke-Tool -Arguments @('verify-tree','--root',$c.app_root,'--manifest',$manifestCopy,'--ignore-pycache') | Out-Null
+    Invoke-Tool -Arguments @('verify-tree','--root',$c.app_root,'--manifest',$manifestCopy,'--extra-manifest',$retained,'--ignore-pycache') | Out-Null
     Write-Status 'STARTING original task states'
     $stage='restore-tasks'
     Restore-Tasks $c $snapshot
     $stage='readiness'
     if ($TestFault -eq 'ready') { throw 'Injected readiness failure' }
     Wait-Ready $c $snapshot -OriginalHealth
+    $stage='postverify'
+    Invoke-Tool -Arguments @('postverify','--app',$c.app_root,'--base-url','http://127.0.0.1:8334','--host',$c.web_host,'--retained',$retained,'--out',(Join-Path $work 'postverify.json')) | Out-Null
+    Write-Status 'POSTVERIFIED'
     $stage='result'
     Write-OperationResult $resultPath $c @{state='RELEASED';id=$ReleaseId;exit_code=0;package_sha256=$PackageSha256.ToLowerInvariant()} $prev $failed $null
     $state='RELEASED'

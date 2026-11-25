@@ -3,6 +3,7 @@ import argparse
 from contextlib import closing
 import ast
 import hashlib
+from html.parser import HTMLParser
 import json
 from pathlib import Path, PurePosixPath
 import shutil
@@ -10,6 +11,7 @@ import sqlite3
 import sys
 import tempfile
 from datetime import datetime, timezone
+from urllib import error, parse, request
 
 
 def digest(path):
@@ -116,6 +118,133 @@ def copy_verify(src, dst):
         raise
 
 
+def read_manifest(path):
+    expected = json.loads(Path(path).read_text(encoding='utf-8'))
+    if not isinstance(expected, dict):
+        raise ValueError('manifest must be an object')
+    for name, value in expected.items():
+        parts = PurePosixPath(name)
+        if not name or parts.is_absolute() or '..' in parts.parts or '\\' in name or ':' in name or parts.as_posix() != name:
+            raise ValueError('unsafe manifest path')
+        if not isinstance(value, str) or len(value) != 64 or any(c not in '0123456789abcdef' for c in value):
+            raise ValueError('invalid sha256')
+    return expected
+
+
+def retain_assets(prev, candidate, out):
+    previous = files(prev)
+    current = files(candidate)
+    prev, candidate = Path(prev).resolve(), Path(candidate).resolve()
+    if prev == candidate or prev in candidate.parents or candidate in prev.parents:
+        raise ValueError('asset roots must not overlap')
+    output = Path(out).absolute()
+    if output.exists() or output.is_symlink():
+        raise ValueError('output already exists')
+    if any(root == output.resolve() or root in output.resolve().parents for root in (prev, candidate)):
+        raise ValueError('manifest must be outside app trees')
+    retained = {}
+    for name, source in previous.items():
+        if not name.startswith(('web/app/assets/', 'web/admin/assets/')) or name in current:
+            continue
+        target = candidate / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        # Exclusive creation also refuses directory/file conflicts without overwriting.
+        with source.open('rb') as src, target.open('xb') as dst:
+            shutil.copyfileobj(src, dst)
+        retained[name] = digest(target)
+    write_json(output, retained)
+    return {'files': len(retained)}
+
+
+class AssetReferences(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.paths = set()
+
+    def handle_starttag(self, tag, attrs):
+        for key, value in attrs:
+            if key in ('src', 'href') and value and value.startswith('/app/assets/'):
+                self.paths.add(value)
+
+
+class NoRedirect(request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def postverify(app, base_url, host, retained, task_id, out):
+    output = Path(out)
+    if output.exists() or output.is_symlink():
+        raise ValueError('output already exists')
+    # Never use environment proxies or follow an unexpected redirect off this host.
+    url = parse.urlsplit(base_url)
+    if url.scheme != 'http' or url.hostname != '127.0.0.1' or url.username or url.password or url.path not in ('', '/') or url.query or url.fragment:
+        raise ValueError('base URL must be local HTTP on 127.0.0.1')
+    opener = request.build_opener(request.ProxyHandler({}), NoRedirect())
+    results = []
+
+    def check(path, status=200, sha=None, location=None):
+        row = {'path': path, 'expected_status': status}
+        if sha is not None:
+            row['expected_sha256'] = sha
+        if location is not None:
+            row['expected_location'] = location
+        try:
+            req = request.Request(base_url.rstrip('/') + path, headers={
+                'Host': host, 'X-Forwarded-Proto': 'https'})
+            try:
+                response = opener.open(req, timeout=10)
+            except error.HTTPError as exc:
+                response = exc
+            with response:
+                row['status'] = response.code
+                if sha is not None:
+                    row['sha256'] = hashlib.sha256(response.read()).hexdigest()
+                if location is not None:
+                    row['location'] = response.headers.get('Location')
+            row['ok'] = (row['status'] == status and
+                         (sha is None or row['sha256'] == sha) and
+                         (location is None or row['location'] == location))
+        except Exception as exc:
+            row.update(ok=False, error=type(exc).__name__)
+        results.append(row)
+
+    try:
+        local = files(app)
+        app_sha = digest(local['web/app/index.html'])
+        admin_sha = digest(local['web/admin/index.html'])
+        references = AssetReferences()
+        references.feed(local['web/app/index.html'].read_text(encoding='utf-8'))
+        retained_files = read_manifest(retained) if retained else {}
+        for name in retained_files:
+            if not name.startswith(('web/app/assets/', 'web/admin/assets/')):
+                raise ValueError('retained path must be an app/admin asset')
+        check('/healthz')
+        task_query = 'task_id=' + parse.quote(task_id, safe='')
+        check('/app/', sha=app_sha)
+        check('/app/?' + task_query, sha=app_sha)
+        for path in sorted(references.paths):
+            relative = 'web' + parse.unquote(parse.urlsplit(path).path)
+            if relative not in local:
+                results.append({'path': path, 'ok': False, 'error': 'MissingLocalAsset'})
+            else:
+                check(path, sha=digest(local[relative]))
+        for name, sha in retained_files.items():
+            check('/' + parse.quote(name.removeprefix('web/'), safe='/'), sha=sha)
+        check('/admin/', sha=admin_sha)
+        for path, target in (('/leader/', '/app/'), ('/employee/', '/app/'),
+                             ('/leader/?' + task_query, '/app/?' + task_query),
+                             ('/employee/?' + task_query + '&from=release',
+                              '/app/?' + task_query + '&from=release')):
+            check(path, status=307, location=target)
+        check('/api/v1/tasks', status=401)
+    except Exception as exc:
+        results.append({'ok': False, 'error': type(exc).__name__})
+    report = {'checks': results, 'ok': all(row['ok'] for row in results)}
+    write_json(output, report)
+    return report
+
+
 class Parser(argparse.ArgumentParser):
     def error(self, message):
         print(json.dumps({'error': message}, ensure_ascii=False))
@@ -134,6 +263,7 @@ def main(argv=None):
             p.add_argument('--out', required=True)
         if name == 'verify-tree':
             p.add_argument('--manifest', required=True)
+            p.add_argument('--extra-manifest', action='append', default=[])
             p.add_argument('--ignore-pycache', action='store_true')
     p = commands.add_parser('backup-state')
     p.add_argument('--state-dir', required=True)
@@ -141,10 +271,26 @@ def main(argv=None):
     p = commands.add_parser('copy-verify')
     p.add_argument('--src', required=True)
     p.add_argument('--dst', required=True)
+    p = commands.add_parser('retain-assets')
+    p.add_argument('--prev', required=True)
+    p.add_argument('--candidate', required=True)
+    p.add_argument('--out', required=True)
+    p = commands.add_parser('postverify')
+    p.add_argument('--app', required=True)
+    p.add_argument('--base-url', required=True)
+    p.add_argument('--host', required=True)
+    p.add_argument('--retained')
+    p.add_argument('--task-id', default='postverify-check')
+    p.add_argument('--out', required=True)
     args = parser.parse_args(argv)
     code = 0
     try:
-        if args.command == 'backup-state':
+        if args.command == 'retain-assets':
+            result = retain_assets(args.prev, args.candidate, args.out)
+        elif args.command == 'postverify':
+            result = postverify(args.app, args.base_url, args.host, args.retained, args.task_id, args.out)
+            code = int(not result['ok'])
+        elif args.command == 'backup-state':
             result = backup_state(args.state_dir, args.out)
         elif args.command == 'copy-verify':
             result = copy_verify(args.src, args.dst)
@@ -168,15 +314,12 @@ def main(argv=None):
             write_json(output, result)
             result = {'files': len(result)}
         else:
-            expected = json.loads(Path(args.manifest).read_text(encoding='utf-8'))
-            if not isinstance(expected, dict):
-                raise ValueError('manifest must be an object')
-            for name, value in expected.items():
-                parts = PurePosixPath(name)
-                if not name or parts.is_absolute() or '..' in parts.parts or '\\' in name or ':' in name or parts.as_posix() != name:
-                    raise ValueError('unsafe manifest path')
-                if not isinstance(value, str) or len(value) != 64 or any(c not in '0123456789abcdef' for c in value):
-                    raise ValueError('invalid sha256')
+            expected = read_manifest(args.manifest)
+            for path in args.extra_manifest:
+                extra_manifest = read_manifest(path)
+                if expected.keys() & extra_manifest.keys():
+                    raise ValueError('duplicate manifest path')
+                expected.update(extra_manifest)
             # Explicit manifest entries always remain subject to hash verification.
             actual = {n: h for n, h in hashes(args.root).items()
                       if n in expected or not (args.ignore_pycache and is_pycache(n))}

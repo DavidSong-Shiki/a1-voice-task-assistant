@@ -44,6 +44,9 @@ try {
     Restore-Tasks $c $snapshot
     $stage='readiness'
     Wait-Ready $c $snapshot -OriginalHealth
+    $stage='postverify'
+    Invoke-Tool -Arguments @('postverify','--app',$c.app_root,'--base-url','http://127.0.0.1:8334','--host',$c.web_host,'--out',(Join-Path $work ('rollback-postverify-'+$stamp+'.json'))) | Out-Null
+    Write-Status 'ROLLBACK_POSTVERIFIED'
     $stage='result'
     Write-OperationResult $resultPath $c @{state='ROLLED_BACK';id=$ReleaseId;exit_code=0} $prev $null $moved
     $state='ROLLED_BACK'

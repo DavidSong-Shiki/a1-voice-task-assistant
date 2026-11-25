@@ -65,3 +65,15 @@ step8l 新增（保留 step8j 原 T28；本项为 step8l T28，待 Windows Power
 | 场景 | 准备与命令 | 退出码 | 验收 |
 |---|---|---|---|
 | T28 WORKER_NOT_DRAINED 后全 Disabled 手动回滚 | 准备可回滚的 `<id>`、完整旧目录和可信 prev-manifest.json；五任务均 Disabled 且无 Running，确认所有 `owner_push_admin.py run-worker` 启动器/子进程自行退出，sending=0；Web/ASR 不运行；执行 `B <id>`，立即记录 `$LASTEXITCODE` | 0 | 日志含 `READY_SKIPPED: web/asr were not running before` 与 MANUAL_ROLLBACK_READY；无 Web/ASR 健康轮询及 180 秒健康等待；五任务仍 Disabled、常驻任务不启动；rollback-*.json=ROLLED_BACK、exit_code=0；旧清单与 app 一致，rolledback 目录保留，本次停止文件和锁按 owner 清理。随后按 README 使用原发布 tasks-before.json 恢复并检查健康，单独留证 |
+
+step9c 新增（以下 Windows 场景均需 Lead 在隔离 PowerShell 5.1 环境运行）：
+
+| 场景 | 准备与命令 | 退出码 | 验收 |
+|---|---|---|---|
+| T29 两次不同前端发布保留旧分片 | 构造两份各有可信清单的包，第二份 index 引用新资源且少一个第一份 app 分片和一个 admin 分片；按 README 用两个新 ID 连续执行 R；原 Web/ASR 健康 Running | 两次均 0 | 第二次 retained.json 含缺失文件的相对路径与原 SHA256；同名候选资源不覆盖；日志 ASSETS_RETAINED 在 STOPPING 前，POSTVERIFIED 在 RELEASED 前；候选与最终树等于主清单并额外清单；postverify.json ok=true。旧 app/admin URL 仍 200 且哈希相等；打开第一版页面后第二次发布仍可加载旧分片。保存所有审计与哈希，不以 200 代替 SHA |
+| T30 postverify 故障触发回滚/补偿 | 合成 R 到日志 STARTING 后、Wait-Ready 结束至 postverify 调用前调试暂停；仅在当前进程 `$c.web_host` 设错误值，继续。须记录命中 postverify 阶段；若 Wait-Ready 已因错误 Host 失败则未覆盖。另分别让引用资源返回错误字节、旧入口 Location 少查询串、匿名 tasks 返回 200；B 也注入一次 | R 自动回滚成功 3；B 补偿成功 3；恢复失败 5 | failure_stage=postverify，审计 ok=false 且对应项失败；R 日志 ROLLING_BACK、最终旧树等于 prev-manifest，失败新树完整保留；B 恢复操作前目录及清单。恢复原 Host 后核对任务、健康、锁和本次 stop 清理；排空失败只能 Disabled，不强杀、不移动；不能用发生在 readiness 的故障冒充本场景 |
+| T31 按 README 人工恢复并独立检查 | 使用 WORKER_NOT_DRAINED 后五任务 Disabled 的隔离场景；sender 自行退出后，逐步执行 README 人工恢复 1–4：持锁、排空、停服务、验证旧清单、整目录改名、复验；按原 tasks-before 恢复任务并检查健康；运行独立 postverify，不带 retained，输出新名称 | 独立 Python 0 | 最终树与可信 prev-manifest 一致；原任务 Enabled/State 按快照恢复，一次性任务不主动 Start；postverify 文件 ok=true，HTML/引用资源/307 查询串/匿名 401 均通过；只清理自己创建的 stop/lock，保留所有完整目录；任一步失败记录实际状态，人工恢复未完成。第二次改名失败用刚保留的当前树还原；有 sender 时拒绝改名。无 Web 时单独 postverify 必须 1，不把 READY_SKIPPED 算成功 |
+
+step8l T28 的全 Disabled B 退出 0 预期由本轮无条件 postverify 取代：Web 未运行时 B 将在 postverify 失败并走原补偿，预期 3（补偿失败为 5）；不主动启动原停用服务。全 Disabled 的目录人工恢复改按 T31。T25 追加 R 的 retain-assets/postverify、B 的 postverify 阶段故障：retain-assets 失败在任何停服务动作之前拒绝；postverify 失败必须进入既有回滚或补偿。finally 不删除 retained.json/postverify.json/candidate 或其他人的文件。
+
+本地定向回归：test_retain_assets_and_extra_manifests；test_postverify_local_http 的 None / asset-sha / redirect-query / anonymous-200 四种参数。HTTP 测试使用 127.0.0.1 随机端口，若沙箱拒绝 bind，须由 Lead 在可绑定端口的环境重跑整个指定测试文件，不算公开检查通过。
