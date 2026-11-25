@@ -1,5 +1,5 @@
 """Personal pilot only. Fixed loopback listener; no demo, ASR worker or shell gate."""
-import argparse,json,os,sys
+import argparse,json,os,re,sys
 from pathlib import Path
 ROOT=Path(__file__).resolve().parent
 sys.path[:0]=[str(ROOT),str(ROOT/'src')]
@@ -24,11 +24,20 @@ def main():
         from app.personal_backup import validate_personal_state
         validate_personal_state(state,private_config=config)
         settings=os.environ.get('A1_MODEL_SETTINGS_DIR')
+        asr_url=os.environ.get('A1_ASR_URL')
+        asr_token=os.environ.get('A1_ASR_TOKEN_FILE')
         for key in list(os.environ):
             if key.startswith(('A1_','TRIAL_','DWS_','DEEPSEEK_','PILOT_')) or key.upper() in ('HTTP_PROXY','HTTPS_PROXY','ALL_PROXY','NO_PROXY','PYTHONPATH','PYTHONHOME'):os.environ.pop(key,None)
         if settings is not None:
             if not settings or not Path(settings).is_absolute() or Path(settings).is_relative_to(state):raise ValueError()
             os.environ['A1_MODEL_SETTINGS_DIR']=settings
+        if asr_url is not None or asr_token is not None:
+            if asr_url is None or asr_token is None:raise ValueError()
+            match=re.fullmatch(r'http://127\.0\.0\.1:(\d{4,5})',asr_url)
+            if match is None or not 1024<=int(match.group(1))<=65535:raise ValueError()
+            if not asr_token or not Path(asr_token).is_absolute() or Path(asr_token).is_relative_to(state):raise ValueError()
+            os.environ['A1_ASR_URL']=asr_url
+            os.environ['A1_ASR_TOKEN_FILE']=asr_token
         os.environ.update(A1_RUNTIME_MODE='personal_pilot',PILOT_PRIVATE_CONFIG=str(config),TRIAL_STATE_DIR=str(state),TRIAL_DATABASE_PATH=str(state/'data/trial.sqlite3'),TRIAL_INSTANCE_ID=manifest['instance_id'],TRIAL_ALLOWED_ORIGINS=cfg['public_origin'],TRIAL_SECURE_COOKIES='true')
         from app.demo_mvp import build_app
         import app,uvicorn

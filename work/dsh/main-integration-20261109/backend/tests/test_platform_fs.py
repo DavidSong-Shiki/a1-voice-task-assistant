@@ -1,4 +1,5 @@
 """Filesystem platform boundary and existing private-file/lock safety gates."""
+import errno
 import os
 from pathlib import Path
 import stat
@@ -227,8 +228,10 @@ def test_windows_blocking_lock_retries(tmp_path, monkeypatch):
         os.lseek(fd, 5, 0)
         if len(calls) < 3:
             raise OSError(errno.EACCES, 'locked')
-    monkeypatch.setitem(sys.modules, 'msvcrt', SimpleNamespace(LK_LOCK=1, LK_NBLCK=2, locking=locking))
+    monkeypatch.setitem(sys.modules, 'msvcrt', SimpleNamespace(LK_LOCK=2, LK_NBLCK=1, locking=locking))
     monkeypatch.setattr(pfs, 'WINDOWS', True)
+    monkeypatch.setattr(pfs.time, 'monotonic', lambda: 0)
+    monkeypatch.setattr(pfs.time, 'sleep', lambda _delay: None)
     with (tmp_path / 'lock').open('w+b') as stream:
         pfs.lock(stream.fileno(), blocking=True)
     assert calls == [(1, 1, 0)] * 3
@@ -267,6 +270,137 @@ def test_windows_blocking_lock_other_errno_raises(tmp_path, monkeypatch):
         with pytest.raises(OSError) as caught:
             pfs.lock(stream.fileno(), blocking=True)
     assert caught.value is error
+
+
+@pytest.fixture
+def windows_lock_lab(monkeypatch):
+    import sys
+    lab = SimpleNamespace(now=0.0, calls=[], sleeps=[], error=OSError(errno.EACCES, 'locked'))
+    def locking(*args):
+        lab.calls.append(args)
+        raise lab.error
+    def sleep(delay):
+        lab.sleeps.append(delay)
+        lab.now += delay
+    lab.msvcrt = SimpleNamespace(LK_LOCK=1, LK_NBLCK=2, locking=locking)
+    monkeypatch.setitem(sys.modules, 'msvcrt', lab.msvcrt)
+    monkeypatch.setattr(pfs, 'WINDOWS', True)
+    monkeypatch.setattr(pfs.time, 'monotonic', lambda: lab.now)
+    monkeypatch.setattr(pfs.time, 'sleep', sleep)
+    return lab
+
+
+def test_windows_blocking_lock_uses_nonblocking_mode(tmp_path, windows_lock_lab):
+    lab = windows_lock_lab
+    lab.msvcrt.locking = lambda *args: lab.calls.append(args)
+    with (tmp_path / 'lock').open('w+b') as stream:
+        pfs.lock(stream.fileno(), blocking=True)
+        assert lab.calls == [(stream.fileno(), lab.msvcrt.LK_NBLCK, 1)]
+    assert lab.sleeps == []
+
+
+@pytest.mark.parametrize('retry_errno', [errno.EACCES, getattr(errno, 'EDEADLOCK', errno.EDEADLK)])
+def test_windows_blocking_lock_succeeds_before_deadline(tmp_path, windows_lock_lab, retry_errno):
+    lab = windows_lock_lab
+    def locking(*args):
+        lab.calls.append(args)
+        if len(lab.calls) <= 3:
+            raise OSError(retry_errno, 'locked')
+    lab.msvcrt.locking = locking
+    with (tmp_path / 'lock').open('w+b') as stream:
+        assert pfs.lock(stream.fileno(), blocking=True) is None
+    assert len(lab.calls) == 4
+    assert len(lab.sleeps) == 3
+    assert all(0 < delay <= pfs.WINDOWS_LOCK_SLEEP_MAX for delay in lab.sleeps)
+    assert lab.sleeps == pytest.approx([0.01, 0.02, 0.04])
+
+
+@pytest.mark.parametrize('retry_errno', [errno.EACCES, getattr(errno, 'EDEADLOCK', errno.EDEADLK)])
+def test_windows_blocking_lock_deadline_strict(tmp_path, monkeypatch, windows_lock_lab, retry_errno):
+    lab = windows_lock_lab
+    lab.error = OSError(retry_errno, 'locked')
+    monkeypatch.setattr(pfs, 'WINDOWS_LOCK_TIMEOUT', 1)
+    with (tmp_path / 'lock').open('w+b') as stream:
+        with pytest.raises(OSError) as caught:
+            pfs.lock(stream.fileno(), blocking=True)
+    assert caught.value is lab.error
+    assert 1 <= lab.now <= 1 + pfs.WINDOWS_LOCK_SLEEP_MAX
+    assert all(0 < delay <= pfs.WINDOWS_LOCK_SLEEP_MAX for delay in lab.sleeps)
+    assert max(lab.sleeps) == pfs.WINDOWS_LOCK_SLEEP_MAX
+    assert lab.now == pytest.approx(1)
+    assert lab.sleeps[-1] < pfs.WINDOWS_LOCK_SLEEP_MAX
+
+
+def test_windows_blocking_lock_no_attempt_after_deadline(tmp_path, monkeypatch, windows_lock_lab):
+    lab = windows_lock_lab
+    monkeypatch.setattr(pfs, 'WINDOWS_LOCK_TIMEOUT', 1)
+    def locking(*args):
+        lab.calls.append(args)
+        if len(lab.calls) == 2:
+            lab.now = 2
+        raise lab.error
+    lab.msvcrt.locking = locking
+    with (tmp_path / 'lock').open('w+b') as stream:
+        with pytest.raises(OSError) as caught:
+            pfs.lock(stream.fileno(), blocking=True)
+    assert caught.value is lab.error
+    assert len(lab.calls) == 2
+    assert lab.sleeps == [0.01]
+
+
+def test_windows_blocking_lock_frozen_clock_terminates(tmp_path, monkeypatch, windows_lock_lab):
+    lab = windows_lock_lab
+    monkeypatch.setattr(pfs.time, 'monotonic', lambda: 0)
+    monkeypatch.setattr(pfs, 'WINDOWS_LOCK_MAX_ATTEMPTS', 5)
+    with (tmp_path / 'lock').open('w+b') as stream:
+        with pytest.raises(OSError) as caught:
+            pfs.lock(stream.fileno(), blocking=True)
+    assert caught.value is lab.error
+    assert len(lab.calls) == 5
+
+
+def test_windows_blocking_lock_ebadf_does_not_retry(tmp_path, windows_lock_lab):
+    lab = windows_lock_lab
+    lab.error = OSError(errno.EBADF, 'bad descriptor')
+    with (tmp_path / 'lock').open('w+b') as stream:
+        with pytest.raises(OSError) as caught:
+            pfs.lock(stream.fileno(), blocking=True)
+    assert caught.value is lab.error
+    assert len(lab.calls) == 1
+    assert lab.sleeps == []
+
+
+@pytest.mark.parametrize('existing', [False, True])
+def test_model_settings_lock_failure_does_not_write(tmp_path, monkeypatch, existing):
+    from app import model_settings
+    from test_model_switch import configure
+    folder = tmp_path / 'model-settings'
+    if existing:
+        configure(tmp_path, monkeypatch)
+        value = model_settings.load()
+        value['version'] += 1
+    else:
+        folder.mkdir(mode=0o700)
+        monkeypatch.setenv('A1_MODEL_SETTINGS_DIR', str(folder))
+        value = {'schema_version': 1, 'version': 1,
+                 'active': {'provider': 'qwen', 'model': 'qwen3.8-flash'},
+                 'keys': {'qwen': {'key': 'SYNTHETIC-LOCK-KEY', 'updated_at': '2026-11-25T00:00:00+00:00'}},
+                 'checked_at': None, 'status': 'unverified', 'audit': []}
+    settings = folder / 'settings.json'
+    before = settings.read_bytes() if existing else None
+    calls = []
+    def fail_lock(fd, *, blocking):
+        calls.append((fd, blocking))
+        raise OSError(errno.EACCES, 'lock timeout')
+    monkeypatch.setattr(pfs, 'lock', fail_lock)
+    monkeypatch.setattr(model_settings, 'load', lambda: pytest.fail('settings read after lock failure'))
+    with pytest.raises(model_settings.ModelError, match='^MODEL_SETTINGS_INVALID$'):
+        model_settings.save(value, expected_version=1 if existing else 0)
+    assert len(calls) == 1 and calls[0][1] is True
+    assert settings.exists() is existing
+    if existing:
+        assert settings.read_bytes() == before
+    assert not list(folder.glob('.settings-*'))
 
 
 def _load_state_cli():
