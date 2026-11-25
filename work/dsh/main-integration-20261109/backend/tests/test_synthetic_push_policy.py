@@ -1,5 +1,6 @@
 """Synthetic policy CLI with real offline owner admin subprocesses."""
 import json
+import os
 from pathlib import Path
 import stat
 import subprocess
@@ -45,7 +46,8 @@ def test_install_enables_owner_daily_and_control(pilot, policy_path):
     assert policy['worker_enabled'] is True
     assert policy['daily_total_limit'] == 10
     assert policy['daily_role_limits'] == {'employee': 5, 'leader': 5}
-    assert stat.S_IMODE(policy_path.stat().st_mode) == 0o600
+    if os.name != 'nt':
+        assert stat.S_IMODE(policy_path.stat().st_mode) == 0o600
     with Session() as db:
         assert daily.control(db, required=True)[1]['daily_enabled'] is True
 
@@ -125,6 +127,9 @@ def test_unbound_state_has_no_writes_or_admin(pilot, tmp_path, monkeypatch, caps
     before = {p.relative_to(pilot.state): p.read_bytes()
               for p in pilot.state.rglob('*') if p.is_file()}
     before_entries = {p.relative_to(pilot.state) for p in pilot.state.rglob('*')}
+    config = pilot.state / 'config'
+    before_config = {(p.name, p.stat().st_size, p.stat().st_mtime_ns)
+                     for p in config.iterdir() if p.is_file()}
     spec = importlib.util.spec_from_file_location('synthetic_policy_probe', TOOL)
     tool = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(tool)
@@ -144,7 +149,8 @@ def test_unbound_state_has_no_writes_or_admin(pilot, tmp_path, monkeypatch, caps
     assert before_entries == {p.relative_to(pilot.state) for p in pilot.state.rglob('*')}
     assert before == {p.relative_to(pilot.state): p.read_bytes()
                       for p in pilot.state.rglob('*') if p.is_file()}
-    assert not list((pilot.state / 'config').glob('personal-revoked-*'))
+    assert before_config == {(p.name, p.stat().st_size, p.stat().st_mtime_ns)
+                             for p in config.iterdir() if p.is_file()}
 
 
 @pytest.mark.parametrize('explicit_root', [True, False])
