@@ -1,0 +1,19 @@
+{
+  "app_root": "C:\\A1\\app",
+  "releases_root": "C:\\A1\\releases",
+  "state_dir": "C:\\A1\\state\\personal\\synthetic",
+  "private_config": "C:\\A1\\private\\personal\\private.json",
+  "organization_id": "SYNTHETIC-CORP",
+  "owner_scope_sha256": "7edaec036df2382ee82ba1ba6b3493c33458d00b530a9c1c122e9287301ebabc",
+  "backups_root": "C:\\A1\\backups\\releases",
+  "second_copy_root": "C:\\A1\\backups\\second-copy",
+  "tasks": ["A1-Sender", "A1-DirRefresh", "A1-Web", "A1-ASR"],
+  "backup_task": "A1-Backup",
+  "web_health_url": "http://127.0.0.1:8334/healthz",
+  "web_host": "101.132.195.93",
+  "asr_health_url": "http://127.0.0.1:18765/healthz",
+  "asr_token_file": "C:\\A1\\asr\\token.txt",
+  "ready_timeout_seconds": 180,
+  "sending_wait_seconds": 300,
+  "allow_test_faults": false
+}

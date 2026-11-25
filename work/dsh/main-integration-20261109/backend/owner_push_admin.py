@@ -2,6 +2,12 @@
 import argparse,asyncio,json,sys
 from pathlib import Path
 ROOT=Path(__file__).resolve().parent;sys.path[:0]=[str(ROOT),str(ROOT/'src')]
+def watch_stop_file(path, stop, interval=1.0):
+ while not stop.is_set():
+  if path.exists():
+   stop.set();return
+  stop.wait(interval)
+
 def main():
  p=argparse.ArgumentParser();p.add_argument('operation',choices=['preview','dispatch-one','query-one','retry-failed','recover-sending','run-worker','approve-grant','approve-daily','daily-enable','daily-disable','channel-robot','channel-work'])
  p.add_argument('--state-dir',required=True);p.add_argument('--private-config',required=True);p.add_argument('--organization-id',required=True);p.add_argument('--owner-scope-sha256',required=True)
@@ -16,6 +22,9 @@ def main():
    from app.owner_push_worker import run
    stop=threading.Event()
    for sig in (signal.SIGTERM,signal.SIGINT):signal.signal(sig,lambda *_:stop.set())
+   stop_file=Path(a.state_dir)/'config'/'owner-push-worker.stop'
+   if stop_file.exists():stop.set()
+   threading.Thread(target=watch_stop_file,args=(stop_file,stop),daemon=True).start()
    result=asyncio.run(run(stop))
   elif a.operation in ('approve-daily','daily-enable','daily-disable'):
    from app import owner_push_daily as daily
