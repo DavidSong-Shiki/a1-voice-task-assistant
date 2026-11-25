@@ -1,4 +1,5 @@
 """Private bounded file protocol. No networking, shell or credential discovery."""
+from app import platform_fs as pfs
 import hashlib
 import hmac
 import json
@@ -48,7 +49,7 @@ def private_dir(path, create=False):
     if create:
         path.mkdir(mode=0o700, parents=False, exist_ok=True)
     info = path.stat()
-    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+    if not stat.S_ISDIR(info.st_mode) or not pfs.owned(info.st_uid) or not pfs.private_mode(info.st_mode):
         raise BridgeError('UNSAFE_DIRECTORY')
     return path
 
@@ -56,7 +57,7 @@ def private_dir(path, create=False):
 def read_private(path, maximum=1100000):
     path = safe_path(path)
     private_dir(path.parent)
-    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    fd = os.open(path, os.O_RDONLY | pfs.NOFOLLOW)
     with os.fdopen(fd, 'rb') as stream:
         info = os.fstat(stream.fileno())
         # Publishing uses link+unlink for exclusive atomic visibility. A reader
@@ -65,7 +66,7 @@ def read_private(path, maximum=1100000):
             if info.st_nlink != 2:
                 break
             time.sleep(0.005); info = os.fstat(stream.fileno())
-        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077 or info.st_nlink != 1 or info.st_size > maximum:
+        if not stat.S_ISREG(info.st_mode) or not pfs.owned(info.st_uid) or not pfs.private_mode(info.st_mode) or info.st_nlink != 1 or info.st_size > maximum:
             raise BridgeError('UNSAFE_FILE')
         raw = stream.read(maximum + 1)
     if len(raw) > maximum:
@@ -80,7 +81,7 @@ def publish(path, value, replace=False):
     if len(raw) > 1100000:
         raise BridgeError('RESPONSE_TOO_LARGE')
     tmp = parent / ('.tmp-' + secrets.token_hex(16))
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | pfs.NOFOLLOW, 0o600)
     try:
         with os.fdopen(fd, 'wb') as stream:
             stream.write(raw); stream.flush(); os.fsync(stream.fileno())
@@ -95,11 +96,7 @@ def publish(path, value, replace=False):
             except FileExistsError:
                 if canonical(read_private(path)) != raw:
                     raise BridgeError('FILE_CONFLICT') from None
-        directory = os.open(parent, os.O_RDONLY)
-        try:
-            os.fsync(directory)
-        finally:
-            os.close(directory)
+        pfs.fsync_dir(parent, directory=False)
     finally:
         tmp.unlink(missing_ok=True)
 

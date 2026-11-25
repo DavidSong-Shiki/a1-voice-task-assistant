@@ -1,4 +1,5 @@
 """Fixed private Unix-socket ASR transport. No shell or remote URL input."""
+from app import platform_fs as pfs
 import hashlib,json,math,os,re,stat
 from pathlib import Path
 import httpx
@@ -96,7 +97,7 @@ class LocalAsr:
         if self.transport is None:
             try:s=self.path.stat();parent=self.path.parent.stat()
             except OSError:raise AsrError('ASR_NOT_READY') from None
-            if not stat.S_ISSOCK(s.st_mode) or s.st_mode&0o077 or parent.st_mode&0o077 or s.st_uid!=os.geteuid():raise AsrError('ASR_SOCKET_REJECTED')
+            if not stat.S_ISSOCK(s.st_mode) or not pfs.private_mode(s.st_mode) or not pfs.private_mode(parent.st_mode) or not pfs.owned(s.st_uid, effective=True):raise AsrError('ASR_SOCKET_REJECTED')
         return httpx.AsyncClient(transport=self.transport or httpx.AsyncHTTPTransport(uds=str(self.path),retries=0),base_url='http://asr.internal',timeout=timeout,follow_redirects=False,trust_env=False)
     @staticmethod
     def provider(value):
@@ -113,10 +114,10 @@ class LocalAsr:
         path=Path(request['audio_path'])
         if not path.is_absolute() or any(p.is_symlink() for p in (path,*path.parents)):raise AsrError('AUDIO_PATH_REJECTED')
         try:
-            fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW)
+            fd=os.open(path,os.O_RDONLY|pfs.NOFOLLOW)
             with os.fdopen(fd,'rb') as f:
                 s=os.fstat(f.fileno())
-                if not stat.S_ISREG(s.st_mode) or s.st_mode&0o077 or not 0<s.st_size<=20*1024*1024:raise AsrError('AUDIO_PATH_REJECTED')
+                if not stat.S_ISREG(s.st_mode) or not pfs.private_mode(s.st_mode) or not 0<s.st_size<=20*1024*1024:raise AsrError('AUDIO_PATH_REJECTED')
                 audio=f.read(20*1024*1024+1)
         except OSError:
             raise AsrError('AUDIO_FILE_UNAVAILABLE') from None

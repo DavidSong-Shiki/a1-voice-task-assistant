@@ -1,6 +1,6 @@
 """Private atomic model settings. Invalid existing settings never fall back."""
+from app import platform_fs as pfs
 import hashlib
-import fcntl
 import json
 import os
 import re
@@ -118,7 +118,7 @@ def _directory(folder):
     if not folder.is_absolute() or any(p.is_symlink() for p in (folder, *folder.parents)):
         raise ValueError()
     info = folder.stat()
-    if not stat.S_ISDIR(info.st_mode) or info.st_mode & 0o077:
+    if not stat.S_ISDIR(info.st_mode) or not pfs.private_mode(info.st_mode):
         raise ValueError()
 
 
@@ -129,12 +129,12 @@ def load():
     try:
         _directory(folder)
         try:
-            fd = os.open(folder / 'settings.json', os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            fd = os.open(folder / 'settings.json', os.O_RDONLY | pfs.NOFOLLOW | pfs.NONBLOCK)
         except FileNotFoundError:
             return None
         with os.fdopen(fd, 'rb') as stream:
             info = os.fstat(stream.fileno())
-            if not stat.S_ISREG(info.st_mode) or stat.S_IMODE(info.st_mode) != 0o600 or info.st_size > 65536:
+            if not stat.S_ISREG(info.st_mode) or not pfs.private_mode(info.st_mode, exact=True) or info.st_size > 65536:
                 raise ValueError()
             raw = stream.read(65537)
         if len(raw) > 65536:
@@ -155,27 +155,23 @@ def save(value, *, expected_version=None):
         raw = json.dumps(value, ensure_ascii=False, separators=(',', ':')).encode()
         if len(raw) > 65536:
             raise ValueError()
-        fd = os.open(folder / '.lock', os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+        fd = os.open(folder / '.lock', os.O_CREAT | os.O_RDWR | pfs.NOFOLLOW | pfs.NONBLOCK, 0o600)
         with os.fdopen(fd, 'a') as lock:
             info = os.fstat(lock.fileno())
-            if not stat.S_ISREG(info.st_mode) or stat.S_IMODE(info.st_mode) != 0o600:
+            if not stat.S_ISREG(info.st_mode) or not pfs.private_mode(info.st_mode, exact=True):
                 raise ValueError()
-            fcntl.flock(lock, fcntl.LOCK_EX)
+            pfs.lock(lock.fileno(), blocking=True)
             current = load()
             if expected_version is not None and (current['version'] if current else 0) != expected_version:
                 raise ModelError('VERSION_CONFLICT')
             temporary = folder / ('.settings-' + secrets.token_hex(16))
-            fd = os.open(temporary, os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_WRONLY, 0o600)
+            fd = os.open(temporary, os.O_CREAT | os.O_EXCL | pfs.NOFOLLOW | os.O_WRONLY, 0o600)
             with os.fdopen(fd, 'wb') as stream:
                 stream.write(raw)
                 stream.flush()
                 os.fsync(stream.fileno())
             os.replace(temporary, folder / 'settings.json')
-            directory_fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-            try:
-                os.fsync(directory_fd)
-            finally:
-                os.close(directory_fd)
+            pfs.fsync_dir(folder, nofollow=True)
     except ModelError:
         raise
     except (OSError, ValueError, TypeError, KeyError):

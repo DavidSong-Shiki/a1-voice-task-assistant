@@ -11,7 +11,7 @@ Safety invariants:
 - serialize updates with a state-directory lock, and never call the provider
   while the personal-authorization commit gate is held.
 """
-import fcntl
+from app import platform_fs as pfs
 import os
 import stat
 from contextlib import contextmanager
@@ -209,16 +209,16 @@ def lock(state):
     path = Path(state) / LOCK_FILE
     try:
         path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-        fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+        fd = os.open(path, os.O_RDWR | os.O_CREAT | pfs.NOFOLLOW, 0o600)
     except OSError:
         _fail('DINGTALK_VISIBILITY_UNSAFE', 409, {'stage': 'lock'})
     try:
         info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
             _fail('DINGTALK_VISIBILITY_UNSAFE', 409, {'stage': 'lock'})
-        os.fchmod(fd, 0o600)
+        pfs.chmod_private(fd)
         try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            pfs.lock(fd, blocking=False)
         except BlockingIOError:
             _fail('DINGTALK_VISIBILITY_BUSY', 503)
         yield

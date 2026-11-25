@@ -1,4 +1,5 @@
 """Password entry for the existing admin-only personal session boundary."""
+from app import platform_fs as pfs
 import argparse
 import hashlib
 import hmac
@@ -26,10 +27,10 @@ from app.service import unpack
 
 def read_config(path):
     try:
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        fd = os.open(path, os.O_RDONLY | pfs.NOFOLLOW | pfs.NONBLOCK)
         with os.fdopen(fd) as stream:
             mode = os.fstat(stream.fileno()).st_mode
-            if not stat.S_ISREG(mode) or mode & 0o077:
+            if not stat.S_ISREG(mode) or not pfs.private_mode(mode):
                 return None
             cfg = json.load(stream)
         if (type(cfg) is not dict or type(cfg.get('version')) is not int or cfg['version'] != 1
@@ -171,7 +172,7 @@ if __name__ == '__main__':
         except FileExistsError:
             fd, temporary = tempfile.mkstemp(prefix='.admin-password-', dir=target.parent)
         with os.fdopen(fd, 'w') as stream:
-            os.fchmod(stream.fileno(), 0o600)
+            pfs.chmod_private(stream.fileno())
             json.dump(config, stream)
         if temporary:
             os.replace(temporary, target)

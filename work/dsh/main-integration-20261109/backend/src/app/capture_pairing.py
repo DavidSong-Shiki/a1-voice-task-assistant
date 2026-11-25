@@ -3,6 +3,7 @@
 All capabilities are ephemeral private identity rows, stripped from business backups.
 An upload attempt is consumed before reading bytes. Unknown writes are queried only.
 """
+from app import platform_fs as pfs
 import copy,hashlib,json,os,re,secrets
 from datetime import datetime,timedelta,timezone
 from fastapi import Depends,Request,BackgroundTasks
@@ -220,7 +221,7 @@ def register(app,*,auth):
         commit(db,lambda:auth_capture(db,req))
         folder=audio_dir();temp=folder/('.upload-'+secrets.token_hex(16));size=0;digest=hashlib.sha256();prefix=b''
         try:
-            fd=os.open(temp,os.O_CREAT|os.O_EXCL|os.O_WRONLY|os.O_NOFOLLOW,0o600)
+            fd=os.open(temp,os.O_CREAT|os.O_EXCL|os.O_WRONLY|pfs.NOFOLLOW,0o600)
             with os.fdopen(fd,'wb') as stream:
                 async for chunk in req.stream():
                     size+=len(chunk)

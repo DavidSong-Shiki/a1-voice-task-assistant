@@ -3,6 +3,7 @@
 Fixed official endpoint/model, no redirects/proxy/tools/retries. Stage ledger
 reserves before I/O and is independent of business transaction rollback.
 """
+from app import platform_fs as pfs
 import asyncio,hashlib,json,re,stat
 from datetime import datetime,timedelta,timezone
 from pathlib import Path
@@ -89,7 +90,7 @@ class LiveAnalyzer:
    else:
     try:
      info=Path(self.cfg['api_key_file']).stat()
-     if not stat.S_ISREG(info.st_mode) or info.st_mode&0o077:raise ValueError()
+     if not stat.S_ISREG(info.st_mode) or not pfs.private_mode(info.st_mode):raise ValueError()
     except Exception:raise ModelError('MODEL_KEY_NOT_CONFIGURED') from None
    s=budget.summary(budget.path(self.budget_state),self.cfg)
    code=s['stop_code'] if s['stop_code']!='MODEL_BUDGET_UNKNOWN_REQUIRES_REVIEW' else None

@@ -1,4 +1,5 @@
 """Private, fail-closed owner policy. No credentials in public configuration."""
+from app import platform_fs as pfs
 import hashlib,ipaddress,json,os,re,stat
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -9,9 +10,9 @@ class PolicyError(ValueError):pass
 def private_bytes(path,limit=16384):
     path=Path(path)
     if not path.is_absolute() or any(p.is_symlink() for p in (path,*path.parents)):raise PolicyError('AUTH_NOT_CONFIGURED')
-    with os.fdopen(os.open(path,os.O_RDONLY|os.O_NOFOLLOW),'rb') as stream:
+    with os.fdopen(os.open(path,os.O_RDONLY|pfs.NOFOLLOW),'rb') as stream:
         info=os.fstat(stream.fileno())
-        if not stat.S_ISREG(info.st_mode) or info.st_mode&0o077:raise PolicyError('AUTH_NOT_CONFIGURED')
+        if not stat.S_ISREG(info.st_mode) or not pfs.private_mode(info.st_mode):raise PolicyError('AUTH_NOT_CONFIGURED')
         raw=stream.read(limit+1)
     if len(raw)>limit:raise PolicyError('AUTH_NOT_CONFIGURED')
     return raw
@@ -60,7 +61,7 @@ def fence(state,generation):
     if type(generation) is not str or not re.fullmatch('[a-f0-9]{32}',generation):raise PolicyError('AUTH_NOT_CONFIGURED')
     p=Path(state)/'config'/('personal-revoked-'+generation+'.json')
     try:
-        fd=os.open(p,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600)
+        fd=os.open(p,os.O_WRONLY|os.O_CREAT|os.O_EXCL|pfs.NOFOLLOW,0o600)
         with os.fdopen(fd,'w') as out:out.write('{"revoked":true}');out.flush();os.fsync(out.fileno())
     except FileExistsError:pass
 

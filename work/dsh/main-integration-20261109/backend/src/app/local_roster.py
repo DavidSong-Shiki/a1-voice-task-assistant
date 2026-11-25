@@ -2,6 +2,7 @@
 
 No remote directory, guessed IDs, account creation or model transmission.
 """
+from app import platform_fs as pfs
 import argparse,hashlib,json,os,re,tempfile
 from pathlib import Path
 from datetime import datetime,timezone,timedelta
@@ -44,7 +45,7 @@ def import_roster(state,private_config,document,*,authority_ref,expires_at):
         if current['generation']!=control['generation']:raise RosterError('ROSTER_AUTHORIZATION_CHANGED')
         fd,temp=tempfile.mkstemp(prefix='.roster-',dir=path.parent)
         try:
-            os.fchmod(fd,0o600)
+            pfs.chmod_private(fd)
             with os.fdopen(fd,'w') as stream:stream.write(canonical(value));stream.flush();os.fsync(stream.fileno())
             os.replace(temp,path)
         finally:
@@ -56,7 +57,7 @@ def load():
     from app.personal_auth import policy
     cfg,control=policy();path=m.settings.state_dir/'config/local-employee-roster.json'
     if not path.exists():raise RosterError('ROSTER_NOT_CONFIGURED')
-    if path.is_symlink() or path.stat().st_mode&0o077:raise RosterError('ROSTER_SOURCE_UNSAFE')
+    if path.is_symlink() or not pfs.private_mode(path.stat().st_mode):raise RosterError('ROSTER_SOURCE_UNSAFE')
     value=json.loads(path.read_text());revision=value.pop('revision',None)
     if hashlib.sha256(canonical(value).encode()).hexdigest()!=revision:raise RosterError('ROSTER_CONTENT_CHANGED')
     if value.get('format')!='a1-local-roster-state.1' or value.get('synthetic') is not True:raise RosterError('REAL_ROSTER_AUTHORIZATION_REQUIRED')

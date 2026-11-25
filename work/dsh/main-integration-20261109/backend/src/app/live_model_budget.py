@@ -5,6 +5,7 @@ The file stays in a separate persistent budget-state/data, never the business
 state or read-only private profile, and must be preserved at its latest version across
 business restore/rollback; a missing ledger blocks live requests.
 """
+from app import platform_fs as pfs
 import hashlib,json,os,re,sqlite3,stat,secrets
 from pathlib import Path
 from contextlib import contextmanager
@@ -27,7 +28,7 @@ def safe(file):
  if not file.is_absolute() or any(p.is_symlink() for p in (file,*file.parents)):raise ModelError('MODEL_BUDGET_PATH_REJECTED')
  try:s=file.stat()
  except OSError:raise ModelError('MODEL_BUDGET_NOT_INITIALIZED') from None
- if not stat.S_ISREG(s.st_mode) or s.st_mode&0o077:raise ModelError('MODEL_BUDGET_PATH_REJECTED')
+ if not stat.S_ISREG(s.st_mode) or not pfs.private_mode(s.st_mode):raise ModelError('MODEL_BUDGET_PATH_REJECTED')
  return file
 @contextmanager
 def connect(file):
@@ -57,7 +58,7 @@ def read_anchor(file):
  marker=anchor_path(file)
  try:
   safe(marker)
-  with os.fdopen(os.open(marker,os.O_RDONLY|os.O_NOFOLLOW),'rb') as stream:raw=stream.read(8193)
+  with os.fdopen(os.open(marker,os.O_RDONLY|pfs.NOFOLLOW),'rb') as stream:raw=stream.read(8193)
   if len(raw)>8192:raise ValueError()
   value=json.loads(raw)
   if not isinstance(value,dict) or value.get('version')!=1 or value.get('state')!='initialized' or not isinstance(value.get('initialization_id'),str):raise ValueError()
@@ -66,12 +67,10 @@ def read_anchor(file):
 
 def write_marker(file,value,*,replace=False):
  destination=Path(file);target=Path(str(destination)+'.ready-'+secrets.token_hex(8)) if replace else destination
- fd=os.open(target,os.O_CREAT|os.O_EXCL|os.O_WRONLY|os.O_NOFOLLOW,0o600)
+ fd=os.open(target,os.O_CREAT|os.O_EXCL|os.O_WRONLY|pfs.NOFOLLOW,0o600)
  with os.fdopen(fd,'w') as stream:stream.write(canonical(value));stream.flush();os.fsync(stream.fileno())
  if replace:os.replace(target,destination)
- directory_fd=os.open(destination.parent,os.O_RDONLY)
- try:os.fsync(directory_fd)
- finally:os.close(directory_fd)
+ pfs.fsync_dir(destination.parent, directory=False)
 
 def initialize(file,cfg):
  file=Path(file)
@@ -83,7 +82,7 @@ def initialize(file,cfg):
  except FileExistsError:raise ModelError('MODEL_BUDGET_STAGE_ALREADY_INITIALIZED_OR_INTERRUPTED') from None
  # The durable sidecar claim is published BEFORE ledger creation. Any failure
  # retains it; no recovery path implicitly starts a new nine-yuan stage.
- fd=os.open(file,os.O_CREAT|os.O_EXCL|os.O_WRONLY|os.O_NOFOLLOW,0o600);os.close(fd)
+ fd=os.open(file,os.O_CREAT|os.O_EXCL|os.O_WRONLY|pfs.NOFOLLOW,0o600);os.close(fd)
  with sqlite3.connect(file) as db:
   db.execute('PRAGMA synchronous=FULL');db.execute('CREATE TABLE metadata(id INTEGER PRIMARY KEY CHECK(id=1),data TEXT NOT NULL)')
   db.execute('CREATE TABLE attempts(key TEXT PRIMARY KEY, recording_id TEXT NOT NULL, audio_sha256 TEXT NOT NULL, text_sha256 TEXT NOT NULL, request_sha256 TEXT NOT NULL, pricing_ref TEXT NOT NULL, state TEXT NOT NULL, held_micro_cny INTEGER NOT NULL, usage_json TEXT, started_at TEXT NOT NULL, finished_at TEXT, code TEXT)')

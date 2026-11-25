@@ -5,13 +5,14 @@ ROOT=Path(__file__).resolve().parent
 sys.path[:0]=[str(ROOT),str(ROOT/'src')]
 from tools.state_cli import validate_state,validate_db,safe_path
 from tools.database_gate import database_owner
+from app import platform_fs as pfs
 from app.personal_policy import active
 
 def main():
     p=argparse.ArgumentParser();p.add_argument('--state-dir',required=True);p.add_argument('--private-config',required=True);p.add_argument('--port',type=int,default=8331);p.add_argument('--automation-config');a=p.parse_args()
     owner=None
     try:
-        if not 1024<=a.port<=65535 or os.geteuid()==0:raise ValueError()
+        if not 1024<=a.port<=65535 or pfs.is_root():raise ValueError()
         state,manifest=validate_state(a.state_dir);config=safe_path(a.private_config)
         cfg,policy=active(state,config)
         if config.is_relative_to(state) or safe_path(cfg['app_secret_file']).is_relative_to(state):raise ValueError()

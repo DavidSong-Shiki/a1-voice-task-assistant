@@ -19,6 +19,8 @@ try:
 except ModuleNotFoundError:
  from database_gate import database_owner
 
+WINDOWS=os.name=='nt'
+
 BUSINESS = frozenset({'input','task','task_request','mvp_source','mvp_idempotency','audit','mvp_receipt','mvp_notice','mvp_minutes_import','mvp_batch','mvp_source_policy','mvp_policy_event','leader_recording','asr_job','archive_job_run','personal_owner_scope'})
 PERSONAL_IDENTITIES=frozenset({'personal_session','personal_login_challenge','personal_auth_code','personal_rate','personal_auth_audit','capture_pairing','capture_lease','capture_idempotency'})
 ATTENTION_BUSINESS=frozenset({'leader_attention_state','leader_attention_event'})
@@ -129,7 +131,7 @@ def validate_state(path):
  return root,value
 
 def private_json(path,value):
- fd=os.open(path,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600)
+ fd=os.open(path,os.O_WRONLY|os.O_CREAT|os.O_EXCL|(getattr(os,'O_NOFOLLOW',0)|getattr(os,'O_BINARY',0)),0o600)
  with os.fdopen(fd,'w') as f:f.write(canonical(value)+'\n');f.flush();os.fsync(f.fileno())
 
 def prepare(path,*,instance_id=None):
@@ -342,22 +344,36 @@ def _strip_copy(database,*,legacy=False):
  finally:db.close()
 
 
+def _fsync_file(path):
+ with open(path,'r+b' if WINDOWS else 'rb') as stream:os.fsync(stream.fileno())
+
+
+def _fsync_dir(path):
+ if WINDOWS:return
+ descriptor=os.open(path,os.O_RDONLY)
+ try:os.fsync(descriptor)
+ finally:os.close(descriptor)
+
+
 def _publish(staging,target):
  if target.exists():raise StateError('DESTINATION_EXISTS')
  for p in staging.rglob('*'):
   if p.is_file():
-   with p.open('rb') as f:os.fsync(f.fileno())
- descriptor=os.open(staging,os.O_RDONLY)
- try:os.fsync(descriptor)
- finally:os.close(descriptor)
+   _fsync_file(p)
+ _fsync_dir(staging)
  # Reserve the previously absent destination exclusively; never replace an
  # existing directory, even an empty one. Only this new empty reservation is
  # replaced by the complete staged tree. A crash may leave an empty directory.
- target.mkdir(mode=0o700)
- os.rename(staging,target)
- descriptor=os.open(target.parent,os.O_RDONLY)
- try:os.fsync(descriptor)
- finally:os.close(descriptor)
+ if WINDOWS:
+  try:target.mkdir(mode=0o700)
+  except FileExistsError:raise StateError('DESTINATION_EXISTS') from None
+  target.rmdir()
+  try:os.rename(staging,target)
+  except FileExistsError:raise StateError('DESTINATION_EXISTS') from None
+ else:
+  target.mkdir(mode=0o700)
+  os.rename(staging,target)
+ _fsync_dir(target.parent)
 
 
 def backup(state_dir,output):
@@ -427,7 +443,7 @@ def copy_media(database,folder,destination,export_manifest=False):
   target=Path(destination)/'media';target.mkdir(mode=0o700)
   for name in expected:
    dest=target/name;shutil.copyfile(safe_path(Path(folder)/name),dest);dest.chmod(0o600)
-   with dest.open('rb') as file:os.fsync(file.fileno())
+   _fsync_file(dest)
   if export_manifest:private_json(Path(destination)/'media.json',{'version':1,'files':expected})
 
 def validate_backup(path):

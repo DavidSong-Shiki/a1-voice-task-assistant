@@ -1,4 +1,5 @@
 """Private feedback staging, submission and administrator review."""
+from app import platform_fs as pfs
 import asyncio
 import hashlib
 import logging
@@ -45,7 +46,7 @@ def capabilities():
 def folder():
     path = m.settings.state_dir / 'feedback'
     path.mkdir(mode=0o700, exist_ok=True)
-    if path.is_symlink() or not path.is_dir() or path.stat().st_mode & 0o077:
+    if path.is_symlink() or not path.is_dir() or not pfs.private_mode(path.stat().st_mode):
         m.fail('FEEDBACK_STORAGE_UNAVAILABLE', 503)
     return path
 
@@ -219,14 +220,9 @@ def register(app, auth):
                 m.fail('FEEDBACK_STORAGE_FULL', 507)
             storage_name = f'{file_id}-{sha}.feedback'
             target = directory / storage_name
-            with stored.open('rb') as stream:
-                os.fsync(stream.fileno())
+            pfs.fsync_file(stored)
             os.link(stored, target)
-            directory_fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
-            try:
-                os.fsync(directory_fd)
-            finally:
-                os.close(directory_fd)
+            pfs.fsync_dir(directory)
             value = {'organization_id': context()[0]['organization_id'], 'owner_scope_sha256': context()[2],
                      'state': 'staged', 'feedback_id': None, 'storage_name': storage_name,
                      'filename': label, 'kind': kind, 'media_type': 'image/jpeg' if kind == 'photo' else

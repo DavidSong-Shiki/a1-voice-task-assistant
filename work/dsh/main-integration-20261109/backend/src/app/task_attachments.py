@@ -1,4 +1,5 @@
 """Private, task-scoped staged files and atomic event attachment binding."""
+from app import platform_fs as pfs
 import asyncio
 from functools import lru_cache
 import hashlib
@@ -98,7 +99,7 @@ def filename(header):
 def media():
     folder = m.settings.state_dir/'media'
     folder.mkdir(mode=0o700,exist_ok=True)
-    if folder.is_symlink() or not folder.is_dir() or folder.stat().st_mode&0o077:
+    if folder.is_symlink() or not folder.is_dir() or not pfs.private_mode(folder.stat().st_mode):
         m.fail('ATTACHMENT_STORAGE_UNAVAILABLE',503)
     return folder
 
@@ -483,18 +484,13 @@ def register(app,role,auth):
             limit_group([*active,{'original_byte_size':size}],limits)
             name=f'{identifier}-{sha}.attachment'
             target=folder/name
-            with stored.open('rb') as file:
-                os.fsync(file.fileno())
+            pfs.fsync_file(stored)
             try:
                 os.link(stored,target)
             except FileExistsError:
                 if target.is_symlink() or digest(target)!=sha:
                     m.fail('ATTACHMENT_CONFLICT',409)
-            directory_fd=os.open(folder,os.O_RDONLY|os.O_DIRECTORY)
-            try:
-                os.fsync(directory_fd)
-            finally:
-                os.close(directory_fd)
+            pfs.fsync_dir(folder)
             from app.task_events import context
             value={'task_id':task_id,'state':'staged','storage_name':name,'owner_scope_sha256':context()[2],
                    'filename':Path(label).stem+'.jpg' if image else label,'original_filename':label,
@@ -546,7 +542,7 @@ def register(app,role,auth):
             m.fail('ATTACHMENT_STORAGE_UNAVAILABLE',503)
         db.info['employee_commit_guard']()
         try:
-            fd=os.open(media()/name,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+            fd=os.open(media()/name,os.O_RDONLY|pfs.NOFOLLOW|pfs.NONBLOCK)
         except OSError:
             m.fail('ATTACHMENT_STORAGE_UNAVAILABLE',503)
         file=os.fdopen(fd,'rb')

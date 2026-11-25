@@ -1,4 +1,5 @@
 """Persistent local accounts and revocable sessions; no identity provider access."""
+from app import platform_fs as pfs
 import hashlib
 import json
 import secrets
@@ -149,11 +150,11 @@ def demo_configuration():
             url=urlsplit(origin)
             if url.scheme!='http' or url.hostname not in ('127.0.0.1','localhost') or not url.port:return None
         parent=settings.state_dir/'config';path=parent/'demo-quick-login.json'
-        if parent.is_symlink() or parent.stat().st_mode&0o077:return None
-        fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW)
+        if parent.is_symlink() or not pfs.private_mode(parent.stat().st_mode):return None
+        fd=os.open(path,os.O_RDONLY|pfs.NOFOLLOW)
         with os.fdopen(fd,'r') as stream:
             info=os.fstat(stream.fileno())
-            if not stat.S_ISREG(info.st_mode) or info.st_mode&0o077 or info.st_size>65536:return None
+            if not stat.S_ISREG(info.st_mode) or not pfs.private_mode(info.st_mode) or info.st_size>65536:return None
             def pairs(items):
                 result={}
                 for key,value in items:

@@ -1,4 +1,5 @@
 """Scoped leader views and private local audio intake. No ASR or external I/O."""
+from app import platform_fs as pfs
 from datetime import datetime,timedelta,timezone
 import hashlib
 import os
@@ -371,7 +372,7 @@ def register(app,*,auth):
         try:length=int(req.headers.get('content-length','0'))
         except ValueError:m.fail('INVALID_AUDIO_SIZE')
         if length>MAX_BYTES:m.fail('AUDIO_TOO_LARGE',413)
-        folder=audio_dir();temp=folder/('.upload-'+secrets.token_hex(16));fd=os.open(temp,os.O_CREAT|os.O_EXCL|os.O_WRONLY|os.O_NOFOLLOW,0o600)
+        folder=audio_dir();temp=folder/('.upload-'+secrets.token_hex(16));fd=os.open(temp,os.O_CREAT|os.O_EXCL|os.O_WRONLY|pfs.NOFOLLOW,0o600)
         size=0;digest=hashlib.sha256();prefix_bytes=b''
         try:
             with os.fdopen(fd,'wb') as stream:
@@ -406,7 +407,7 @@ def register(app,*,auth):
         import httpx
         folder=audio_dir();temp=folder/('.upload-'+secrets.token_hex(16))
         normalized_temp=None
-        fd=os.open(temp,os.O_CREAT|os.O_EXCL|os.O_WRONLY|os.O_NOFOLLOW,0o600)
+        fd=os.open(temp,os.O_CREAT|os.O_EXCL|os.O_WRONLY|pfs.NOFOLLOW,0o600)
         size=0;digest=hashlib.sha256();prefix_bytes=b''
         chunks=download_chunks(body.media_id)
         try:
@@ -431,7 +432,7 @@ def register(app,*,auth):
             normalized=normalize_trailing_empty_eos(original)
             if normalized!=original:
                 candidate=folder/('.upload-'+secrets.token_hex(16))
-                fd=os.open(candidate,os.O_CREAT|os.O_EXCL|os.O_WRONLY|os.O_NOFOLLOW,0o600)
+                fd=os.open(candidate,os.O_CREAT|os.O_EXCL|os.O_WRONLY|pfs.NOFOLLOW,0o600)
                 normalized_temp=candidate
                 with os.fdopen(fd,'wb') as stream:
                     stream.write(normalized);stream.flush();os.fsync(stream.fileno())
