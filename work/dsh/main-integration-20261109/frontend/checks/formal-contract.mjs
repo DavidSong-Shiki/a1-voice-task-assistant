@@ -362,9 +362,11 @@ try {
       }
       await page.getByText('工作台状态 尚未下派',{exact:true}).waitFor();
       await page.getByText('未能确认指令中的接收人，尚未下派。请在下方指令正文中核对姓名，修改后保存处理。',{exact:true}).waitFor();
+      await page.getByText('原话、版本与更多',{exact:false}).click();
       await page.getByText('技术详情',{exact:true}).click();
       if(typeof provider==='string')await page.getByText('转写提供方 '+provider,{exact:true}).waitFor();
       if(provider?.name==='FunASR')await page.getByText('转写提供方 FunASR',{exact:true}).waitFor();
+      if(!await page.locator('.record-edit').evaluate(node=>node.open))await page.locator('.record-edit > summary').click();
       await page.getByRole('textbox',{name:'指令正文',exact:true}).fill('请测试账号2明天下午五点前完成设备检查。');
       assert.equal(await page.getByRole('button',{name:'保存并处理指令',exact:true}).isEnabled(),true);
       await page.getByRole('button',{name:'放弃本机草稿',exact:true}).click();
@@ -377,6 +379,7 @@ try {
       assert.ok(savedBody.idempotency_key);assert.equal(savedBody.text,'请测试账号2明天下午五点前完成设备检查。');
       await route.fulfill({json:{recording:{id:recId,version:4},instruction:{text:savedBody.text},external_notifications_sent:false}});
     });
+    if(!await page.locator('.record-edit').evaluate(node=>node.open))await page.locator('.record-edit > summary').click();
     await page.getByRole('textbox',{name:'指令正文',exact:true}).fill('请测试账号2明天下午五点前完成设备检查。');
     await page.getByRole('button',{name:'保存并处理指令',exact:true}).click();
     await page.waitForFunction(()=>!Object.keys(localStorage).some(key=>key.startsWith('a1-v2-record-pending:')));
@@ -880,17 +883,10 @@ try {
     await page.screenshot({path:join(evidence,'390-formal-recordings.png'),animations:'disabled'});
     await page.locator('.record-line-title').first().click();
     const recordSheet=page.getByRole('dialog',{name:'录音详情',exact:true});
-    await recordSheet.getByRole('button',{name:'核对指令中的人员'}).waitFor();
-    await recordSheet.locator('.modal-content').evaluate(node=>node.scrollTop=180);
-    const prior=await recordSheet.locator('.modal-content').evaluate(node=>node.scrollTop);
-    assert.ok(prior>0);
-    await recordSheet.getByRole('button',{name:'核对指令中的人员'}).evaluate(button=>button.click());
-    const personSheet=page.getByRole('dialog',{name:'核对指令人员',exact:true});
-    await personSheet.locator('.person-choice').first().scrollIntoViewIfNeeded();
+    await recordSheet.locator('.person-choice').first().waitFor();
+    await recordSheet.locator('.person-choice').first().scrollIntoViewIfNeeded();
+    assert.equal(await recordSheet.getByRole('button',{name:'确认并下派',exact:true}).isDisabled(),true);
     await page.screenshot({path:join(evidence,'390-formal-person.png'),animations:'disabled'});
-    await page.goBack();
-    await recordSheet.getByRole('button',{name:'核对指令中的人员'}).waitFor();
-    await page.waitForFunction(expected=>Math.abs(document.querySelector('.sheet-popup .modal-content').scrollTop-expected)<2,prior);
     await page.goto(url+'?task_id='+taskId);
     await page.locator('.file-link').getByText('fixture.pdf',{exact:true}).scrollIntoViewIfNeeded();
     await page.locator('.attachments-picker').getByRole('button',{name:'选择文件'}).waitFor();
@@ -932,14 +928,15 @@ try {
     assert.equal(await page.getByText('同名人员核对录音',{exact:true}).count(),1);
     await entry.click();
     await page.getByText('工作台状态 尚未下派',{exact:true}).waitFor();
+    await page.getByText('通讯录里有同名或读音相近的人，系统不会猜测接收人。',{exact:true}).waitFor();
+    await page.locator('.record-more > summary').click();
     await page.getByText('完整转写 · 合成转写样本',{exact:true}).waitFor();
-    await page.getByText('识别到同名或不明确的人员，请核对负责人。',{exact:true}).waitFor();
     assert.equal(await page.getByText('PERSON_SELECTION_REQUIRED',{exact:true}).isVisible(),false);
     await page.getByText('技术详情',{exact:true}).click();
     await page.getByText('PERSON_SELECTION_REQUIRED',{exact:true}).waitFor();
-    await page.getByRole('button',{name:'核对指令中的人员',exact:true}).click();
-    await page.getByRole('heading',{name:'核对指令人员',exact:true}).waitFor();
-    await page.getByRole('button',{name:'关闭详情',exact:true}).click();
+    await page.locator('.record-person-inline .person-choice input').first().check();
+    await page.getByRole('button',{name:'确认并下派',exact:true}).click();
+    await page.locator('.record-action-done .record-kicker').getByText('已下派 1 件',{exact:true}).waitFor();
     await page.getByRole('heading',{name:'录音详情',exact:true}).waitFor();
     await page.getByRole('button',{name:'关闭详情',exact:true}).click();
     await page.getByRole('checkbox',{name:'选择录音：同名人员核对录音'}).check();
@@ -960,7 +957,7 @@ try {
     await entry.waitFor();
     assert.equal(await entry.count(),1);
     assert.deepEqual(requests.filter(call=>call.method==='POST').map(call=>call.path),[
-      '/api/v1/leader/recordings/delete','/api/v1/leader/recordings/'+recId+'/restore']);
+      '/api/v1/leader/person-selections/'+recId+'/select','/api/v1/leader/recordings/delete','/api/v1/leader/recordings/'+recId+'/restore']);
     assert.deepEqual(failures,[]);
     console.log(JSON.stringify({passed:['one management row','localized recording states and collapsed diagnostics','person selection heading, read only','restore refetches deleted view, no stale restore action, returns to active list'],mockHttp:true,requests:requests.length},null,2));
   } else if(recovery){

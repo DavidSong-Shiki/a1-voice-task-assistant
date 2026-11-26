@@ -21,12 +21,13 @@ try{
  await page.goto(base+'/leader/#page=records');
  await page.getByText('录音交互检查',{exact:true}).first().click();
  await page.locator('.recording-guidance > strong').filter({hasText:'请补充截止时间'}).waitFor();
+ if(!await page.locator('details.record-more').evaluate(element=>element.open))await page.locator('details.record-more > summary').click();
  await page.locator('.record-deadline-rules summary').click();
  await page.getByText(/上午／早上／早晨 12:00/).waitFor();
  await page.locator('.record-deadline-rules summary').click();
  assert.equal(await page.getByRole('button',{name:'逐项继续处理',exact:true}).count(),0);
  const edit=page.getByRole('textbox',{name:'指令正文',exact:true});
- await page.getByRole('button',{name:'修改指令正文',exact:true}).click();
+ await page.locator('details.record-edit > summary').click();
  assert.equal(await edit.evaluate(e=>e===document.activeElement),true);
  await edit.fill('让测试账号2明天下班前完成项目报告。');
  await page.getByRole('button',{name:'保存并处理指令',exact:true}).click();
@@ -38,26 +39,25 @@ try{
   record.workflow={state,phase,code:state==='unknown'?'PROCESSING_INTERRUPTED_OR_DEADLINE':state==='cancelled'?'OWNER_CANCELLED_DISPATCH':null};
   await page.reload();await page.getByText('录音交互检查',{exact:true}).first().click();
   await page.locator('.record-detail-head .record-status').filter({hasText:label}).waitFor();
-  if(state==='processing'||state==='unknown')assert.equal(await edit.isEditable(),false);
+  if(state==='processing'||state==='unknown')assert.equal(await edit.count()===0 || !(await edit.isEditable()),true);
  }
  record.workflow={state:'processing',phase:'queued'};
  await page.reload();await page.getByText('录音交互检查',{exact:true}).first().click();
- await page.locator('.record-timeline-title').filter({hasText:'等待处理'}).waitFor();
+ await page.locator('.record-timeline-title').filter({hasText:'等待处理'}).waitFor({state:'attached'});
  assert.equal(await page.locator('.record-timeline-list .is-done').count(),1);
  record.workflow={state:'processing',phase:'extracting'};
- await page.locator('.record-timeline-title').filter({hasText:'正在识别人员、事项和时间'}).waitFor();
+ await page.locator('.record-timeline-title').filter({hasText:'正在识别人员、事项和时间'}).waitFor({state:'attached'});
  assert.equal(await page.locator('.record-timeline-list .is-done').count(),2);
  await page.emulateMedia({reducedMotion:'reduce'});
- assert.equal(await page.locator('.record-timeline-spinner').evaluate(e=>getComputedStyle(e).animationName),'none');
  const timelineOut=new URL('../evidence-timeline/',import.meta.url);await fs.mkdir(timelineOut,{recursive:true});
  for(const theme of ['light','dark']){await page.emulateMedia({colorScheme:theme});await page.waitForTimeout(250);await page.screenshot({path:fileURLToPath(new URL(theme+'.png',timelineOut))});}
  record.workflow={state:'cancelled',phase:null,code:'OWNER_CANCELLED_DISPATCH'};
- await page.locator('.record-timeline-title').filter({hasText:'已取消下派'}).waitFor();
+ await page.locator('.record-timeline-title').filter({hasText:'已取消下派'}).waitFor({state:'attached'});
  assert.ok(await page.locator('.record-timeline-list .is-done').count()<4);
  const readsAtEnd=detailReads;await page.waitForTimeout(2200);assert.equal(detailReads,readsAtEnd,'terminal state stops polling');
  record.workflow={state:'needs_attention',code:'DEADLINE_UNRESOLVED'};
  await page.reload();await page.getByText('录音交互检查',{exact:true}).first().click();
- await page.getByRole('button',{name:'修改指令正文',exact:true}).click();
+ await page.locator('details.record-edit > summary').click();
  const out=new URL('../evidence-feedback/',import.meta.url);await fs.mkdir(out,{recursive:true});
  for(const theme of ['light','dark']){
   await page.emulateMedia({colorScheme:theme});await page.waitForTimeout(250);

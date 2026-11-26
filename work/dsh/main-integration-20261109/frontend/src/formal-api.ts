@@ -11,6 +11,21 @@ export interface Session {
   capabilities?: {can_open_admin?: boolean};
   actor_binding_sha256?: string;
 }
+export function scope(session:Session) {
+  return /^[a-f0-9]{64}$/.test(session.actor_binding_sha256??'') ? session.actor_binding_sha256 : undefined;
+}
+export function personAttemptScope(session:Session) {
+  return scope(session)??'user:'+session.user.id;
+}
+const personAttemptRegistry=new Map<string,Map<string,{busy?:boolean;body:{recording_version:unknown;selection_version:unknown;action_id:unknown}}>>();
+export function personAttempts(binding:string) {
+  let attempts=personAttemptRegistry.get(binding);
+  if(!attempts){attempts=new Map();personAttemptRegistry.set(binding,attempts);}
+  return attempts;
+}
+export function clearPersonAttempts() {
+  personAttemptRegistry.clear();
+}
 export interface Config {
   contract_version: string;
   runtime_mode: string;

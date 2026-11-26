@@ -1,0 +1,24 @@
+.record-timeline{--rec-act:#0071e3;--rec-ask:#b26a00;--rec-ok:#16834f;}
+:root[data-theme="light"] .record-timeline{--rec-act:#0071e3;--rec-ask:#b26a00;--rec-ok:#16834f;}
+:root[data-theme="dark"] .record-timeline{--rec-act:#0a84ff;--rec-ask:#ffbd60;--rec-ok:#3fbf7f;}
+.record-timeline{position:relative;margin-top:12px;text-align:left;min-width:0;}
+.record-timeline-meta{display:flex;justify-content:space-between;gap:12px;font-size:12px;line-height:1.5;color:var(--ui-muted);font-variant-numeric:tabular-nums;}
+.record-timeline-title{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0;}
+.record-timeline-list{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px;list-style:none;padding:0;margin:14px 0 0;}
+.record-timeline-list li{display:flex;flex-direction:column;gap:6px;min-width:0;}
+.record-timeline-bar{position:relative;display:block;flex:none;height:4px;border-radius:2px;overflow:hidden;background:var(--ui-track);}
+.record-timeline-bar::before{content:"";position:absolute;inset:0;border-radius:inherit;background:var(--rec-act);transform:scaleX(0);transform-origin:left;transition:transform 420ms cubic-bezier(.23,1,.32,1);}
+.record-timeline-list .is-done .record-timeline-bar::before{transform:scaleX(1);}
+.record-timeline.is-paused .is-current .record-timeline-bar::before{transform:scaleX(1);background:var(--rec-ask);animation:record-timeline-breathe 1.8s ease-in-out infinite;}
+.record-timeline-list .is-running .record-timeline-bar::after{content:"";position:absolute;top:0;bottom:0;left:0;width:40%;border-radius:inherit;background:linear-gradient(90deg,transparent,var(--rec-act),transparent);animation:record-timeline-sweep 1.1s cubic-bezier(.77,0,.175,1) infinite;}
+.record-timeline.is-success .record-timeline-bar::before{background:var(--rec-ok);}
+.record-timeline-list strong{display:block;font-size:12px;font-weight:600;line-height:1.35;white-space:nowrap;color:var(--ui-muted);}
+.record-timeline-list .is-done strong{color:var(--ui-text);}
+.record-timeline-list .is-running strong{color:var(--rec-act);}
+.record-timeline.is-paused .is-current strong{color:var(--rec-ask);}
+.record-timeline-list small{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;font-size:11px;line-height:1.35;color:var(--ui-muted);overflow-wrap:anywhere;}
+.record-timeline-read-error{margin:10px 0 0!important;font-size:11px!important;line-height:1.5;color:var(--ui-muted);}
+.record-timeline.is-stale .record-timeline-bar::before{animation:none;}
+@keyframes record-timeline-sweep{from{transform:translateX(-100%)}to{transform:translateX(250%)}}
+@keyframes record-timeline-breathe{0%,100%{opacity:1}50%{opacity:.55}}
+@media(prefers-reduced-motion:reduce){.record-timeline .record-timeline-bar::before,.record-timeline .record-timeline-bar::after{animation:none;transition:none;}}

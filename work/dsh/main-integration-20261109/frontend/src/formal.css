@@ -219,33 +219,6 @@ html.formal-recording-lock .formal .mobile-tabs {pointer-events:none;}
 .recording-guidance .formal-controls {display:flex;flex-wrap:wrap;gap:8px;margin:0;}
 .recording-guidance .formal-controls button {flex:1 1 120px;min-height:44px;font-size:14px;white-space:normal;}
 
-/* Selected variant 2: real-state vertical recording timeline. */
-.record-timeline{margin-top:20px;text-align:left;}
-.record-timeline-meta{display:flex;justify-content:space-between;gap:12px;font-size:12px;color:var(--ui-muted);}
-.record-timeline-title{display:flex;align-items:center;gap:10px;margin:18px 0 22px;}
-.record-timeline-title h3{font-size:20px;line-height:1.5;margin:0;color:var(--ui-text);}
-.record-timeline-spinner,.record-timeline-mark{width:23px;height:23px;flex:none;color:var(--ui-blue,#087fff);display:grid;place-items:center;}
-.record-timeline-spinner{border:2px solid var(--ui-border);border-top-color:#087fff;border-radius:50%;animation:record-timeline-spin 1s linear infinite;}
-.record-timeline-list{list-style:none;padding:0;margin:0;}
-.record-timeline-list li{display:grid;grid-template-columns:32px minmax(0,1fr);gap:12px;position:relative;padding:0 0 24px;min-height:72px;}
-.record-timeline-list li:last-child{padding-bottom:0;min-height:52px;}
-.record-timeline-list li:not(:last-child):before{content:"";position:absolute;left:14px;top:31px;bottom:0;width:2px;background:var(--ui-border);}
-.record-timeline-list li.is-done:before{background:#087fff;}
-.record-timeline-node{position:relative;display:grid;place-items:center;width:30px;height:30px;border:1px solid var(--ui-border);border-radius:50%;background:var(--ui-surface);font-size:12px;color:var(--ui-muted);}
-.is-done>.record-timeline-node{background:#087fff;color:white;border-color:#087fff;}
-.is-current>.record-timeline-node{border:2px solid #087fff;color:#087fff;}
-.is-running>.record-timeline-node:after{content:"";position:absolute;inset:-5px;border:1px solid #087fff;border-radius:50%;animation:record-timeline-pulse 1.6s linear infinite;}
-.record-timeline-list strong{display:block;font-size:14px;line-height:30px;font-weight:600;}
-.record-timeline-list small{display:block;font-size:12px;line-height:1.6;color:var(--ui-muted);}
-.record-timeline-list .is-future strong{color:var(--ui-muted);}
-.record-timeline .is-current strong{color:#087fff;}
-.record-timeline.is-paused .is-current strong,.record-timeline.is-paused .record-timeline-mark{color:var(--ui-warning,#a76000);}
-.record-timeline.is-paused .is-current>.record-timeline-node{color:var(--ui-warning,#a76000);border-color:var(--ui-warning,#a76000);}
-.record-timeline-hint{margin-top:18px!important;padding-top:14px;border-top:1px solid var(--ui-border);font-size:12px!important;line-height:1.7;color:var(--ui-muted);}
-:root[data-theme="dark"] .record-timeline{--ui-warning:#ffbd60;}
-@keyframes record-timeline-spin{to{transform:rotate(360deg)}}
-@keyframes record-timeline-pulse{0%,100%{opacity:1}50%{opacity:.35}}
-@media(prefers-reduced-motion:reduce){.record-timeline-spinner,.is-running>.record-timeline-node:after{animation:none}.record-timeline-spinner{border-style:dashed}}
 
 .record-deadline-rules{margin:16px 0;color:var(--ui-muted);font-size:13px;line-height:1.7}.record-deadline-rules summary{min-height:44px;cursor:pointer;padding:10px 0}.record-deadline-rules p{margin:8px 0}
 

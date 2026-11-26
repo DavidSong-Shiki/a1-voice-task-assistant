@@ -7,7 +7,7 @@ import {createRoot} from 'react-dom/client';
 import {Activity,Archive,ArrowLeft,ArrowRight,ArrowUpRight,AudioLines,Bell,ChevronDown,ChevronLeft,ChevronRight,Download,FileText,History,Info,ListTodo,LogOut,Menu,MessageSquare,MessageSquareWarning,Moon,Plus,RefreshCw,Search,Settings2,ShieldCheck,SlidersHorizontal,Sun,TriangleAlert,Users,X} from 'lucide-react';
 import {createPersonalLoginFlow,loginAvailability,loadSDK,preloadLoginSDK,readBootstrap} from './baseline/personal-auth.js';
 import {parseTaskLink} from './baseline/task-link.js';
-import {ApiError,isMember,scopedDirectory,FormalApi,leader,idPath,type Config,type Session} from './formal-api';
+import {ApiError,scope,personAttemptScope,clearPersonAttempts,isMember,scopedDirectory,FormalApi,leader,idPath,type Config,type Session} from './formal-api';
 import {Empty,Pager,Read,TaskRows,attentionLabels,errorMessage,fmt,kinds,useLoad,useMutation,useRevision,type Event,type List,type Page,type Target,type Task} from './formal-data';
 import type {AudioDraft} from './formal-features';
 import {TextDispatchClient} from './text-dispatch/client';
@@ -119,6 +119,7 @@ function App() {
     try {
       const result = await owner.api.api<{state:string}>('/api/v1/auth/logout',{});
       if (result.state !== 'logged_out') throw Error('退出结果待核对');
+      clearPersonAttempts();
       owner.api.close();ownerRef.current=undefined;setOwner(null);flow.current?.suppress();
     } catch(error) {setLogoutError(errorMessage(error));}
     finally {logoutLock.current=false;}
@@ -749,7 +750,7 @@ function HistoryList({api,tick,refresh,open}:OpenProps) {
   })}</div>}<Pager data={data} onPage={setPage}/></>}</Read>;
 }
 function Details({target,api,config,session,tick,refresh,open,reviewOpen=false,supplementOpen=false,onClose,onSettled}:OpenProps & {target:Target;config:Config;session:Session;reviewOpen?:boolean;supplementOpen?:boolean;onClose?:()=>void;onSettled?:()=>void}) {
-  const content=target.kind==='task'?<TaskDetail id={target.id} hint={target.taskHint} {...{api,session,refresh,open,reviewOpen,supplementOpen,onClose,onSettled}}/>:target.kind==='recording'?<RecordingDetail id={target.id} {...{api,config,session,tick,refresh,open,onClose}}/>:target.kind==='input'?<InputDetail id={target.id} {...{api,session,config,refresh,open}}/>:<PersonSelection id={target.id} {...{api,refresh,open}}/>;
+  const content=target.kind==='task'?<TaskDetail id={target.id} hint={target.taskHint} {...{api,session,refresh,open,reviewOpen,supplementOpen,onClose,onSettled}}/>:target.kind==='recording'?<RecordingDetail id={target.id} {...{api,config,session,tick,refresh,open,onClose}}/>:target.kind==='input'?<InputDetail id={target.id} {...{api,session,config,refresh,open}}/>:<PersonSelection binding={personAttemptScope(session)} id={target.id} {...{api,refresh,open}}/>;
   return <Suspense fallback={<p className="state-box" role="status">正在加载页面…</p>}>{content}</Suspense>;
 }
 createRoot(document.getElementById('root')!).render(<UIErrorBoundary><App/></UIErrorBoundary>);

@@ -1,6 +1,7 @@
 import {DepartureResolution} from './departure-resolution';
 import {SwipeDraft} from './SwipeDraft';
 import './draft-workflow.css';
+import './recording-detail.css';
 import {PeopleDirectory,type PeopleProps} from './formal-people';
 import {RecordingAttention,type Attention} from './recording-attention';
 import {RecordingTimeline} from './RecordingTimeline';
@@ -20,7 +21,7 @@ import {mountInbox,mountPush,requestSha} from './baseline/lifecycle.js';
 import {createDirectoryService} from './baseline/directory-service.js';
 import {createRecordingManagementState,renderRecordingManagement} from './baseline/recording-management.js';
 import {renderPersonSelection} from './baseline/person-selection.js';
-import {ApiError,scopedDirectory,FormalApi,csrf,idPath,leader,type Config,type Session} from './formal-api';
+import {ApiError,scope,personAttemptScope,personAttempts,scopedDirectory,FormalApi,csrf,idPath,leader,type Config,type Session} from './formal-api';
 import {MessagesInbox} from './formal-messages';
 import {Empty,Read,TaskRows,assertId,definitelyRejected,fmt,kinds,readTask,sameAudio,statuses,useLoad,useMutation,type List,type Page,type Person,type Target,type Task,type TaskHint} from './formal-data';
 
@@ -32,9 +33,6 @@ type WithOpen = {api:FormalApi;open:(target:Target)=>void};
 type RefreshProps = {tick:number;refresh:()=>void};
 const matchesSearch=(query:string,...fields:(string|undefined)[])=>!query||fields.some(field=>field?.toLocaleLowerCase().includes(query.toLocaleLowerCase()));
 
-function scope(session:Session) {
-  return /^[a-f0-9]{64}$/.test(session.actor_binding_sha256??'') ? session.actor_binding_sha256 : undefined;
-}
 export function LegacyHost({mount,revision,className=''}:{mount:(root:HTMLDivElement,current:()=>boolean)=>void;revision?:string|number;className?:string}) {
   const ref=useRef<HTMLDivElement>(null);
   const latest=useRef(mount);latest.current=mount;
@@ -389,15 +387,18 @@ export function RecordingList({api,config,session,tick,refresh,open,query}:WithO
     return visible.length?<div className="formal-list">{visible.map(row=><button className="formal-row" key={row.id} onClick={()=>open({kind:'recording',id:row.id})}><span><strong>{row.title||row.filename}</strong><small>{fmt(row.created_at)} · {recordingStatus(row.workflow)}</small></span><span aria-hidden="true">›</span></button>)}</div>:<Empty>暂无录音</Empty>;
   }}</Read>;
 }
-export function PersonSelection({api,id,refresh,open}:WithOpen & {id:string;refresh:()=>void}) {
+export function PersonSelection({api,id,refresh,open,binding,inline=false}:WithOpen & {id:string;refresh:()=>void;binding:string;inline?:boolean}) {
   const [version,setVersion]=useState(0);
-  const attempts=useRef(new Map()).current;
+  const attempts=personAttempts(binding);
   const reload=()=>setVersion(v=>v+1);
-  const state=useLoad(id+':'+version,signal=>api.api(leader+'/person-selections/'+idPath(id),undefined,{signal}));
-  return <Read state={state} retry={reload}>{detail=><div className="panel formal-panel"><LegacyHost mount={(root,current)=>renderPersonSelection({
+  const state=useLoad(id+':'+version,signal=>api.api<{recording_id:string;state:string;stale?:boolean;selection_version:number;action_id:string;recording_version:number}>(leader+'/person-selections/'+idPath(id),undefined,{signal}));
+  return <Read state={state} retry={reload}>{detail=>{
+    const attempt=attempts.get(detail.recording_id);
+    if(attempt&&!attempt.busy&&(detail.state!=='pending'||detail.stale===true||detail.selection_version!==attempt.body.selection_version||detail.action_id!==attempt.body.action_id||detail.recording_version!==attempt.body.recording_version))attempts.delete(detail.recording_id);
+    return <div className={inline?'record-person-inline':'panel formal-panel record-person-panel'}><LegacyHost mount={(root,current)=>renderPersonSelection({
     root,detail,api:api.api,isCurrent:()=>current()&&api.current,attempts,
-    onRefresh:reload,onAuthError:()=>{},onApplied:()=>{refresh();open({kind:'recording',id});},
-  })}/></div>}</Read>;
+    onRefresh:reload,onAuthError:()=>{},onApplied:()=>{refresh();if(!inline)open({kind:'recording',id});},
+  })}/></div>;}}</Read>;
 }
 export function RecordingDetail({api,id,config,session,tick,refresh,open,onClose}:WithOpen & RefreshProps & {id:string;config:Config;session:Session;onClose?:()=>void}) {
   const [poll,setPoll]=useState(0);
@@ -414,11 +415,11 @@ export function RecordingDetail({api,id,config,session,tick,refresh,open,onClose
     return()=>{clearTimeout(timer);document.removeEventListener('visibilitychange',visible);};
   },[value,stable,state.error]);
   return <>
-    {stable&&<RecordingBody row={value??stable} stale={!value} readError={!!state.error} {...{api,config,refresh,open,onClose}} canManage={session.features?.recording_management===true&&config.features?.recording_management===true} binding={scope(session)}/>}
+    {stable&&<RecordingBody row={value??stable} stale={!value} readError={!!state.error} {...{api,config,refresh,open,onClose}} canManage={session.features?.recording_management===true&&config.features?.recording_management===true} binding={scope(session)} selectionScope={personAttemptScope(session)}/>}
     {(!stable||state.error)&&<Read state={state} retry={refresh}>{()=>null}</Read>}
   </>;
 }
-function RecordingBody({row,stale,readError,api,config,refresh,open,binding,canManage,onClose}:WithOpen & {row:Recording;stale:boolean;readError:boolean;config:Config;refresh:()=>void;binding?:string;canManage:boolean;onClose?:()=>void}) {
+function RecordingBody({row,stale,readError,api,config,refresh,open,binding,selectionScope,canManage,onClose}:WithOpen & {row:Recording;stale:boolean;readError:boolean;config:Config;refresh:()=>void;binding?:string;selectionScope:string;canManage:boolean;onClose?:()=>void}) {
   const currentText=row.instruction?.text??row.transcript?.text??'';
   const draft=useLocalEdit<{version:number;text:string}|null>(binding?'a1-v2-record-edit:'+binding+':'+row.id:'',null,value=>{
     if(!value||typeof value!=='object')return false;
@@ -439,7 +440,11 @@ function RecordingBody({row,stale,readError,api,config,refresh,open,binding,canM
   const guidance=code?recordingGuidance[code]:undefined;
   const attention=row.workflow?.state==='needs_attention'&&['MODEL_ATTENTION_REQUIRED','MULTI_ACTION_REVIEW_REQUIRED'].includes(code??'')?row.workflow.attention:undefined;
   const instructionField=useRef<HTMLTextAreaElement>(null);
-  function focusInstruction(){instructionField.current?.focus();instructionField.current?.scrollIntoView({block:'center',behavior:'auto'});}
+  const editDetails=useRef<HTMLDetailsElement>(null);
+  const revealEdit=!!(draft.dirty||pending.attempt||pending.error||draft.error||draftStale||mutation.feedback);
+  const [editOpen,setEditOpen]=useState(revealEdit);
+  useEffect(()=>{if(revealEdit)setEditOpen(true);},[revealEdit,row.version,draftStale,!!pending.attempt,!!pending.error,!!draft.error,draft.dirty,mutation.feedback]);
+  function focusInstruction(){setEditOpen(true);if(editDetails.current)editDetails.current.open=true;requestAnimationFrame(()=>requestAnimationFrame(()=>{instructionField.current?.focus();instructionField.current?.scrollIntoView({block:'center',behavior:'auto'});}));}
   const sourceProvider=row.transcript?.provider;
   const provider=typeof sourceProvider==='string'?sourceProvider:
     sourceProvider&&typeof sourceProvider.name==='string'?sourceProvider.name:undefined;
@@ -469,31 +474,7 @@ function RecordingBody({row,stale,readError,api,config,refresh,open,binding,canM
       }catch(error){if(editorRejected(error))pending.save(null);throw error;}
     });
   }
-  return <>
-    <section className="panel formal-panel record-detail-head"><span className="record-status review">{recordingStatus(row.workflow)}</span>
-      {row.workflow?.retry&&<small className="record-retry">已自动重试 {row.workflow.retry.count} 次</small>}
-      <h2>{row.title||row.filename}</h2>
-      <p>{fmt(row.created_at)}</p>
-      {!row.deleted&&<RecordingTimeline flow={row.workflow} audioSaved={!!row.sha256} transcribed={!!row.transcript} readError={readError}/>}
-      {row.deleted&&<p>已删除</p>}{audio&&!row.deleted&&<audio controls preload="none" src={audio}/>}
-    </section>
-    {!row.deleted&&<TranscriptionControls api={api} recordingId={row.id} jobId={row.asr_job_id} sha={row.sha256} binding={binding}/>}
-    <details className="panel formal-panel" open><summary>查看来源与指令版本</summary><h2>原始转写</h2>
-      {row.transcript?<><p className="original-text">{row.transcript.text}</p><small>{[transcriptCompleteness[completeness??'']||'完整性待核对',transcriptEvidence[evidence??'']||transcriptEvidence[provider??'']].filter(Boolean).join(' · ')}</small></>:<Empty>服务端暂无原始转写</Empty>}
-      {!!row.instruction?.history.length&&<details><summary>原指令修订记录</summary>{row.instruction.history.map(entry=><div className="formal-entry" key={entry.revision}><small>{fmt(entry.changed_at)}</small><p className="original-text">{entry.text}</p></div>)}</details>}
-    </details>
-    <section className="panel formal-panel result-panel"><h2>指令与结果</h2><p>工作台状态 {dispatchLabels[row.dispatch?.state??'']||'待核对'}{row.dispatch?.state==='dispatched_by_items'?` ${resolvedTaskIds.length} 件`:''}</p>
-      {row.dispatch?.state==='dispatched_by_items'&&resolvedTaskIds.map((id,index)=><button type="button" key={id} onClick={()=>open({kind:'task',id})}>查看任务 {index+1}</button>)}
-      {(code||provider||evidence||completeness)&&<details><summary>技术详情</summary>
-        {code&&<p>处理代码 <code>{code}</code></p>}
-        {provider&&<p>转写提供方 <code>{provider}</code></p>}
-        {completeness&&<p>完整性标识 <code>{completeness}</code></p>}
-        {evidence&&<p>来源标识 <code>{evidence}</code></p>}
-      </details>}
-      {row.instruction?.input_id&&<button onClick={()=>open({kind:'input',id:row.instruction!.input_id})}>查看任务拆分和结果</button>}
-      {attention&&<RecordingAttention recordingVersion={row.version} onResolved={refresh} recordingId={row.id} open={open} key={row.id+':'+row.version} attention={attention} transcript={row.transcript?.text??currentText} request={api.api} disabled={disabled||!!pending.attempt||!!pending.error||!!draft.error||draftStale} onEdit={focusInstruction} onConfirm={text=>{draft.write({version:row.version,text});void save(undefined,text);}}/>}
-      {!attention&&(guidance||['needs_attention','blocked','failed','unknown'].includes(row.workflow?.state??''))&&<div className="ambiguity recording-guidance" role="status" aria-live="polite"><strong>{guidance?.title||'请核对处理结果'}</strong><p>{guidance?.text||'当前处理未能确认完成。请刷新状态、查看关联结果；若仍未恢复，请保留录音并反馈。'}</p><div className="formal-controls">{selected?.state==='pending'&&<button type="button" onClick={()=>open({kind:'person',id:selected.id})}>核对指令中的人员</button>}{guidance?.edit&&!disabled&&!pending.attempt&&!draftStale&&<button type="button" onClick={focusInstruction}>修改指令正文</button>}<button type="button" disabled={mutation.busy||stale} onClick={refresh}>刷新处理状态</button></div></div>}
-      <details className="record-deadline-rules"><summary>常用时间默认规则</summary><p>上午／早上／早晨 12:00；下午／下班／收工 17:00；晚上／今晚 20:00；今天内／当天完成 23:59。</p><p>上班 09:00；中午 12:00；午饭前 11:30；午饭后完成 13:00；午休前 11:30，午休期间完成／结束前 12:30。</p><p>明确钟点优先。未说日期按录音当天；时间已过不会自动顺延。任务下方会显示实际截止时间。</p></details>
+  const editor=!row.deleted&&<details ref={editDetails} className={`record-edit${guidance?.edit?' is-primary':['dispatched','dispatched_by_items','updated'].includes(row.dispatch?.state??'')?' is-secondary':''}`} open={editOpen} onToggle={event=>setEditOpen(event.currentTarget.open)}><summary onClick={event=>{if(!editDetails.current?.open){event.preventDefault();focusInstruction();}}}>改原话</summary>
       <form className="formal-form" onSubmit={save}><label>指令正文<textarea ref={instructionField} aria-describedby="record-instruction-help" maxLength={10000} required value={String(pending.attempt?.body.text??edited??currentText)} readOnly={disabled||!!pending.attempt||draftStale} onChange={event=>draft.write({version:row.version,text:event.target.value})}/></label>
         <small id="record-instruction-help">{pending.attempt?'上次提交结果尚未确认，只核对原提交，请勿重复下派。':disabled?'当前暂不可编辑，请先核对处理状态。':'修改正文后可保存并处理；原录音会保留，无需重新录音。'}</small>
         <button type="submit" className="formal-primary" disabled={disabled||!!pending.error||draft.error||(!pending.attempt&&(draftStale||!edited?.trim()||edited===currentText))}>{pending.attempt?'读取当前录音状态':'保存并处理指令'}</button>
@@ -503,11 +484,50 @@ function RecordingBody({row,stale,readError,api,config,refresh,open,binding,canM
         {draft.dirty&&!pending.attempt&&<button type="button" onClick={draft.clear}>放弃本机草稿</button>}
         {mutation.feedback&&<p className="error-banner" role="alert">{mutation.feedback}</p>}
       </form>
+    </details>;
+  const inlineSelection=selected?.state==='pending';
+  const needsAction=!!guidance||['needs_attention','blocked','failed','unknown'].includes(row.workflow?.state??'');
+  const succeeded=row.workflow?.state==='succeeded';
+  const hasCard=!!attention||inlineSelection||needsAction||succeeded;
+  const dispatched=['dispatched','dispatched_by_items','updated'].includes(row.dispatch?.state??'');
+  return <>
+    <section className="panel formal-panel record-detail-head"><span className="record-status review">{recordingStatus(row.workflow)}</span>
+      {row.workflow?.retry&&<small className="record-retry">已自动重试 {row.workflow.retry.count} 次</small>}
+      <h2>{row.title||row.filename}</h2>
+      <p>{fmt(row.created_at)}</p>
+      {!row.deleted&&<RecordingTimeline flow={row.workflow} audioSaved={!!row.sha256} transcribed={!!row.transcript} readError={readError}/>}
+      {row.deleted&&<p>已删除</p>}{audio&&!row.deleted&&<audio controls preload="none" src={audio}/>}
+    </section>
+    {!row.deleted&&hasCard&&<section className={`record-action${succeeded&&!attention&&!inlineSelection&&!needsAction?' record-action-done':''}`}>
+      {attention?<RecordingAttention recordingVersion={row.version} onResolved={refresh} recordingId={row.id} open={open} key={row.id+':'+row.version} attention={attention} transcript={row.transcript?.text??currentText} request={api.api} disabled={disabled||!!pending.attempt||!!pending.error||!!draft.error||draftStale} onEdit={focusInstruction} onConfirm={text=>{draft.write({version:row.version,text});void save(undefined,text);}}/>:
+      inlineSelection?<><p className="record-kicker">还差 1 步就能下派</p><h3>请选择正确的接收人</h3><p className="why">通讯录里有同名或读音相近的人，系统不会猜测接收人。</p><PersonSelection binding={selectionScope} api={api} id={selected!.id} refresh={refresh} open={open} inline/></>:
+      needsAction?<><p className="record-kicker">{guidance?.edit?'还差 1 步就能下派':'先别重复提交'}</p><h3 className="recording-guidance"><strong>{guidance?.title||'请核对处理结果'}</strong></h3><p className="why">{guidance?.text||'当前处理未能确认完成。请刷新状态、查看关联结果；若仍未恢复，请保留录音并反馈。'}</p><blockquote className="record-quote"><small>你说的</small>{row.transcript?.text??currentText}</blockquote>
+        {!guidance?.edit&&<button type="button" className="record-secondary" disabled={mutation.busy||stale} onClick={refresh}>刷新处理状态</button>}</>:
+      <><p className="record-kicker">{(row.instruction?.resources.length||resolvedTaskIds.length)?`已下派 ${row.instruction?.resources.length||resolvedTaskIds.length} 件`:'已处理'}</p>
+        <div className="record-result">
+          {row.dispatch?.state==='dispatched_by_items'&&resolvedTaskIds.map((id,index)=><button type="button" key={id} onClick={()=>open({kind:'task',id})}>查看任务 {index+1}</button>)}
+          {row.instruction?.input_id&&<button onClick={()=>open({kind:'input',id:row.instruction!.input_id})}>查看任务拆分和结果</button>}
       {row.instruction?.resources.map(resource=><button key={resource.resource_id} className="formal-row" onClick={()=>open({kind:'task',id:resource.resource_id})}><span><strong>{resource.title}</strong><small>{kinds[resource.category]} · {statuses[resource.status]||resource.status}{resource.due_at&&<> · 截止 {fmt(resource.due_at)}</>}</small></span><span aria-hidden="true">›</span></button>)}
       <Results items={row.instruction?.query_receipts??[]} open={open}/>
-
-
-    </section>
+        </div></>}
+      {!attention&&!inlineSelection&&editor}
+      <p className="record-safe"><span>工作台状态 {dispatchLabels[row.dispatch?.state??'']||'待核对'}{row.dispatch?.state==='dispatched_by_items'?` ${resolvedTaskIds.length} 件`:''}</span>{!dispatched&&<span>尚未下派，确认后才会发给对方</span>}</p>
+    </section>}
+    {(!hasCard||!!attention||inlineSelection)&&editor}
+    <details className="record-more"><summary>原话、版本与更多<span>{(code||provider||evidence||completeness?3:2)+(!row.deleted&&(row.asr_job_id||!row.transcript)?1:0)} 项</span></summary>
+      <div className="record-source"><h3>原始转写</h3>
+      {row.transcript?<><p className="original-text">{row.transcript.text}</p><small>{[transcriptCompleteness[completeness??'']||'完整性待核对',transcriptEvidence[evidence??'']||transcriptEvidence[provider??'']].filter(Boolean).join(' · ')}</small></>:<Empty>服务端暂无原始转写</Empty>}
+      {!!row.instruction?.history.length&&<details><summary>原指令修订记录</summary>{row.instruction.history.map(entry=><div className="formal-entry" key={entry.revision}><small>{fmt(entry.changed_at)}</small><p className="original-text">{entry.text}</p></div>)}</details>}
+      </div>
+      {(code||provider||evidence||completeness)&&<details><summary>技术详情</summary>
+        {code&&<p>处理代码 <code>{code}</code></p>}
+        {provider&&<p>转写提供方 <code>{provider}</code></p>}
+        {completeness&&<p>完整性标识 <code>{completeness}</code></p>}
+        {evidence&&<p>来源标识 <code>{evidence}</code></p>}
+      </details>}
+      <details className="record-deadline-rules"><summary>常用时间默认规则</summary><p>上午／早上／早晨 12:00；下午／下班／收工 17:00；晚上／今晚 20:00；今天内／当天完成 23:59。</p><p>上班 09:00；中午 12:00；午饭前 11:30；午饭后完成 13:00；午休前 11:30，午休期间完成／结束前 12:30。</p><p>明确钟点优先。未说日期按录音当天；时间已过不会自动顺延。任务下方会显示实际截止时间。</p></details>
+      {!row.deleted&&(row.asr_job_id||!row.transcript)&&<TranscriptionControls api={api} recordingId={row.id} jobId={row.asr_job_id} sha={row.sha256} binding={binding}/>}
+    </details>
     {canManage&&<RecordingCancel {...{row,stale,api,mutation,refresh}} pending={cancellation} blocked={draft.dirty||!!pending.attempt||!!pending.error||draft.error||!binding||!!deletion.attempt||!!deletion.error}/>}
     {canManage&&<RecordingDelete {...{row,stale,api,mutation,deletion,refresh,onClose}} blocked={draft.dirty||!!pending.attempt||!!pending.error||draft.error||!binding||!!cancellation.attempt||!!cancellation.error}/>} 
 

@@ -3,9 +3,13 @@ export function renderPersonSelection({root,detail,api,isCurrent,onApplied,onRef
  const node=(tag,text,cls)=>{const n=document.createElement(tag);if(text!==undefined)n.textContent=text;if(cls)n.className=cls;return n;};
  root.replaceChildren();
  const status=node('p',detail.state==='applied'&&detail.dispatched?'已完成员工选择':'待选择员工 · 尚未下派','record-status review');root.append(status);
- root.append(node('h3','原始指令'),node('p',detail.original_text||'未提供原始指令','original-text'),node('p','原始识别人名：'+(detail.mention||'未提供'),'meta'));
+ const quote=node('blockquote',undefined,'record-quote'),text=detail.original_text||'未提供原始指令',at=detail.mention?text.indexOf(detail.mention):-1;
+ quote.append(node('small','你说的'));
+ if(at<0)quote.append(document.createTextNode(text));
+ else quote.append(document.createTextNode(text.slice(0,at)),node('mark',detail.mention),document.createTextNode(text.slice(at+detail.mention.length)));
+ root.append(quote);
  const feedback=node('p','请选择确认的员工后提交。','meta');feedback.setAttribute('role','status');root.append(feedback);
- const refresh=node('button','刷新选择状态','secondary');refresh.type='button';refresh.onclick=onRefresh;
+ const refresh=node('button','刷新选择状态','record-link');refresh.type='button';refresh.onclick=onRefresh;
  if(detail.stale||detail.state!=='pending'){
   feedback.textContent=detail.stale?'员工名单或指令已变化，原候选已失效；请核对录音指令。':detail.state==='applied'?'工作台结果以服务端记录为准。':'本次选择已结束，请查看录音的当前指令。';root.append(refresh);return;
  }
@@ -20,15 +24,15 @@ export function renderPersonSelection({root,detail,api,isCurrent,onApplied,onRef
   }
   root.append(list,refresh);return;
  }
- const form=node('form'),fieldset=node('fieldset'),legend=node('legend','选择员工');fieldset.append(legend);
+ const form=node('form'),fieldset=node('fieldset'),legend=node('legend','选择接收人','record-visually-hidden');fieldset.append(legend);
  let selected=null;const radios=[];
  for(const c of candidates){
   if(typeof c.id!=='string'||!c.id)continue;
   const label=node('label',undefined,'person-choice person-row'),radio=node('input');radio.type='radio';radio.name='person-choice person-row';radio.value=c.id;
-  const caption=node('span');caption.append(node('strong',c.name||'姓名未提供'),node('span','部门：'+(c.departments?.length?c.departments.map(d=>(d.path?.length?d.path.map(p=>p.name):[d.name]).join(' / ')).join('；'):c.department||'未提供'),'meta'));
+  const caption=node('span');caption.append(node('strong',(c.departments?.length?c.departments.map(d=>(d.path?.length?d.path.map(p=>p.name):[d.name]).join(' / ')).join('；'):c.department||'部门未提供'),'person-dept'),node('span',c.name||'姓名未提供','person-name'));
   radio.onchange=()=>{selected=c.id;submit.disabled=false;};radios.push(radio);label.append(radio,caption);fieldset.append(label);
  }
- const submit=node('button','确认员工并继续下派','formal-primary');submit.type='submit';submit.disabled=true;
+ const submit=node('button','确认并下派','formal-primary');submit.type='submit';submit.disabled=true;
  const retry=node('button','核对原提交','secondary');retry.type='button';retry.hidden=true;
  form.append(fieldset,submit,retry);root.append(form,refresh);
  const id=detail.recording_id;let locked=false;

@@ -23,7 +23,7 @@ try{
  await page.getByText('请补充截止时间',{exact:true}).waitFor();
  assert.equal(await page.getByRole('button',{name:'逐项继续处理',exact:true}).count(),0);
  const edit=page.getByRole('textbox',{name:'指令正文',exact:true});
- await page.getByRole('button',{name:'修改指令正文',exact:true}).click();
+ await page.locator('details.record-edit > summary').click();
  assert.equal(await edit.evaluate(e=>e===document.activeElement),true);
  await edit.fill('让测试账号2明天下班前完成项目报告。');
  await page.getByRole('button',{name:'保存并处理指令',exact:true}).click();
@@ -39,7 +39,7 @@ try{
  }
  record.workflow={state:'needs_attention',code:'DEADLINE_UNRESOLVED'};
  await page.reload();await page.getByText('录音交互检查',{exact:true}).first().click();
- await page.getByRole('button',{name:'修改指令正文',exact:true}).click();
+ await page.locator('details.record-edit > summary').click();
  const out=new URL('../evidence-feedback/',import.meta.url);await fs.mkdir(out,{recursive:true});
  for(const theme of ['light','dark']){
   await page.emulateMedia({colorScheme:theme});await page.waitForTimeout(250);
