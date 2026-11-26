@@ -30,7 +30,10 @@ export function renderPersonSelection({root,detail,api,isCurrent,onApplied,onRef
   if(typeof c.id!=='string'||!c.id)continue;
   const label=node('label',undefined,'person-choice person-row'),radio=node('input');radio.type='radio';radio.name='person-choice person-row';radio.value=c.id;
   const caption=node('span');caption.append(node('strong',(c.departments?.length?c.departments.map(d=>(d.path?.length?d.path.map(p=>p.name):[d.name]).join(' / ')).join('；'):c.department||'部门未提供'),'person-dept'),node('span',c.name||'姓名未提供','person-name'));
-  radio.onchange=()=>{selected=c.id;submit.disabled=false;};radios.push(radio);label.append(radio,caption);fieldset.append(label);
+  radio.onchange=()=>{selected=c.id;submit.disabled=false;
+   for(const other of radios)other.parentElement.classList.remove('is-selected');
+   label.classList.add('is-selected');
+  };radios.push(radio);label.append(radio,caption);fieldset.append(label);
  }
  const submit=node('button','确认并下派','formal-primary');submit.type='submit';submit.disabled=true;
  const retry=node('button','核对原提交','secondary');retry.type='button';retry.hidden=true;

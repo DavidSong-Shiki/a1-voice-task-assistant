@@ -1,4 +1,4 @@
-.departure-card{border:1px solid color-mix(in srgb,var(--adm-color-warning) 55%,var(--ui-border));background:color-mix(in srgb,var(--adm-color-warning) 7%,var(--ui-surface))!important}
+.departure-card{border:1px solid var(--c1-departure-resolution-1);background:var(--c1-departure-resolution-2)!important}@supports (color:color-mix(in srgb,red,blue)){.departure-card{border:1px solid color-mix(in srgb,var(--adm-color-warning) 55%,var(--ui-border));background:color-mix(in srgb,var(--adm-color-warning) 7%,var(--ui-surface))!important}}
 .departure-card h2{font-size:18px;line-height:1.5;overflow-wrap:anywhere;margin:8px 0 12px}
 .departure-card>small{color:var(--ui-muted);font-weight:600}
 .departure-actions{display:flex;flex-wrap:wrap;gap:12px;margin-top:16px}
@@ -20,3 +20,7 @@
 .departure-card .departure-primary,.departure-sheet .departure-primary{background:var(--blue)!important;color:#fff!important;border-color:var(--blue)!important}
 .departure-sheet .departure-danger{background:var(--adm-color-danger)!important;color:#fff!important;border-color:var(--adm-color-danger)!important}
 .departure-card .adm-button:disabled,.departure-sheet .adm-button:disabled{opacity:.45}
+
+/* Fixed sRGB fallbacks for Chromium 88 / Safari 14.1; native mixes stay above. */
+:root{--c1-departure-resolution-1:rgba(255,163.408,21.25,0.576471);--c1-departure-resolution-2:rgba(41.1,34.38,23.95,1.0);}
+:root[data-theme="light"]{--c1-departure-resolution-1:rgba(191.226,50.362,1.31,0.581765);--c1-departure-resolution-2:rgba(234.48,224.05,222.27,1.0);}

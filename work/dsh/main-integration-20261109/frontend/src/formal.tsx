@@ -1,3 +1,4 @@
+import './compat';
 import {EmployeeOverview} from './EmployeeOverview';
 import {filterUnifiedTasks,allUnifiedTasks,listArchivePrompts,listUnifiedScope,listUnifiedHistoryPage,mergeUnifiedTasks,type ArchivePrompt,type HistoryCursor} from './unified-api';
 import {ArchivePromptSheet} from './archive-prompt';

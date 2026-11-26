@@ -6,7 +6,9 @@
 .formal .unified-task-tools .icon-button{background:var(--ui-surface);border:1px solid var(--ui-input-border);border-radius:11px}
 .formal .unified-task-tools select{background-color:var(--ui-surface);border:1px solid var(--ui-strong-border);border-radius:11px;color:var(--ui-text)}
 /* 搜索框内“搜索”按钮：做成蓝色浅底胶囊 */
-.formal .search-submit{border-left:0;margin-right:4px;min-height:36px;padding:0 14px;border-radius:9px;font-weight:600;background:color-mix(in srgb,var(--blue) 14%,transparent)}
+.formal .search-submit{border-left:0;margin-right:4px;min-height:36px;padding:0 14px;border-radius:9px;font-weight:600;background:var(--c1-controls-1)}
+@supports (color:color-mix(in srgb,red,blue)){
+.formal .search-submit{background:color-mix(in srgb,var(--blue) 14%,transparent)}}
 /* 手机悬浮“文字指令”：实心蓝色主按钮 */
 @media(max-width:760px){
   .formal .formal-mobile-text{min-height:44px;padding:0 18px;border:0;border-radius:22px;background:var(--blue);color:#fff;font-size:15px;font-weight:600;box-shadow:0 6px 18px #0000002e,0 0 0 1px #ffffff1a}
@@ -27,7 +29,9 @@
 .formal .trace details>summary::after{content:'展开';font-size:12px;font-weight:400;color:var(--blue)}
 .formal .trace details[open]>summary::after{content:'收起'}
 /* 更多页“退出登录”：加危险色描边 */
-.formal .more-logout{border:1px solid color-mix(in srgb,var(--adm-color-danger) 35%,transparent)}
+.formal .more-logout{border:1px solid var(--c1-controls-2)}
+@supports (color:color-mix(in srgb,red,blue)){
+.formal .more-logout{border:1px solid color-mix(in srgb,var(--adm-color-danger) 35%,transparent)}}
 /* 文字指令弹窗底部“关闭” */
 .formal .td-ghost{border:1px solid var(--ui-input-border);color:var(--ui-secondary)}
 /* 浅色主题下的白色主按钮在白卡片上加深描边 */
@@ -63,4 +67,10 @@
 @media(max-width:760px){.task-row-foot b{font-size:15px}}
 
 /* 离职事项与逾期分别标注；列表首屏无需加载详情分片。 */
-.departure-badge{display:inline-block;font-size:11px;font-weight:600;padding:3px 8px;border-radius:6px;color:color-mix(in srgb,var(--adm-color-warning) 65%,var(--ui-text));background:color-mix(in srgb,var(--adm-color-warning) 14%,var(--ui-surface));white-space:nowrap;vertical-align:middle;margin-left:8px}
+.departure-badge{display:inline-block;font-size:11px;font-weight:600;padding:3px 8px;border-radius:6px;color:var(--c1-controls-3);background:var(--c1-controls-4);white-space:nowrap;vertical-align:middle;margin-left:8px}
+@supports (color:color-mix(in srgb,red,blue)){
+.departure-badge{color:color-mix(in srgb,var(--adm-color-warning) 65%,var(--ui-text));background:color-mix(in srgb,var(--adm-color-warning) 14%,var(--ui-surface))}}
+
+/* Fixed sRGB fallbacks for Chromium 88 / Safari 14.1; native mixes stay above. */
+:root{--c1-controls-1:rgba(10,132,255,0.14);--c1-controls-2:rgba(255,69,58,0.35);--c1-controls-3:rgba(251.5,189.1,92.25,1.0);--c1-controls-4:rgba(57.2,43.76,22.9,1.0);}
+:root[data-theme="light"]{--c1-controls-1:rgba(0,113,227,0.14);--c1-controls-2:rgba(215,0,21,0.35);--c1-controls-3:rgba(138.35,41.5,8.4,1.0);--c1-controls-4:rgba(231.96,211.1,205.54,1.0);}

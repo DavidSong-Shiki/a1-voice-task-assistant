@@ -2,7 +2,9 @@
 :root[data-theme="light"] :is(.record-action,.record-edit,.record-more,.record-person-panel){--rec-act:#0071e3;--rec-ask:#b26a00;--rec-ok:#16834f;}
 :root[data-theme="dark"] :is(.record-action,.record-edit,.record-more,.record-person-panel){--rec-act:#0a84ff;--rec-ask:#ffbd60;--rec-ok:#3fbf7f;}
 .record-action,.record-more,.record-edit{box-sizing:border-box;width:100%;margin:12px 0;padding:16px;border:1px solid var(--ui-border);border-radius:16px;background:var(--ui-surface);}
-.record-action{border-color:color-mix(in srgb,var(--rec-ask) 35%,transparent);}
+.record-action{border-color:var(--c1-recording-detail-1);}
+@supports (color:color-mix(in srgb,red,blue)){
+.record-action{border-color:color-mix(in srgb,var(--rec-ask) 35%,transparent);}}
 .record-action-done{border-color:var(--ui-border);}
 .record-action .record-kicker{margin:0 0 4px;color:var(--rec-ask);font-size:12px;font-weight:600;}
 .record-action-done .record-kicker{color:var(--rec-ok);}
@@ -14,7 +16,9 @@
 .record-quote mark{padding:0 1px;background:none;color:var(--ui-text);border-bottom:2px solid var(--rec-ask);}
 .record-person-inline fieldset,.record-person-panel fieldset{min-width:0;margin:0;padding:0;border:0;}
 .formal :is(.record-person-inline,.record-person-panel) .person-choice{box-sizing:border-box;min-height:56px;margin:8px 0;padding:12px;gap:12px;border-radius:12px;background:var(--ui-inset);box-shadow:inset 0 0 0 1px var(--ui-border);cursor:pointer;}
-.formal :is(.record-person-inline,.record-person-panel) .person-choice:has(input:checked){box-shadow:inset 0 0 0 2px var(--rec-act);background:color-mix(in srgb,var(--rec-act) 12%,var(--ui-surface));}
+.formal :is(.record-person-inline,.record-person-panel) .person-choice:has(input:checked){box-shadow:inset 0 0 0 2px var(--rec-act);background:var(--c1-recording-detail-2);}
+@supports (color:color-mix(in srgb,red,blue)){
+.formal :is(.record-person-inline,.record-person-panel) .person-choice:has(input:checked){background:color-mix(in srgb,var(--rec-act) 12%,var(--ui-surface));}}
 .person-choice>input{flex:none;accent-color:var(--rec-act);}
 .person-choice>span{min-width:0;}
 .person-choice .person-dept{display:block;font-size:16px;font-weight:600;}
@@ -47,3 +51,13 @@
 .record-result button{min-width:0;min-height:48px;text-align:left;white-space:normal;}
 .record-edit textarea{box-sizing:border-box;min-width:0;max-width:100%;}
 @media(prefers-reduced-motion:reduce){.record-action button,.record-person-panel button{transition:none;}.record-action button:active:not(:disabled),.record-person-panel button:active:not(:disabled){transform:none;}}
+
+/* Fixed sRGB fallbacks for Chromium 88 / Safari 14.1; native mixes stay above. */
+:root{--c1-recording-detail-1:rgba(255,189,96,0.35);--c1-recording-detail-2:rgba(23.2,37.84,52.6,1.0);}
+:root[data-theme="light"]{--c1-recording-detail-1:rgba(178,106,0,0.35);--c1-recording-detail-2:rgba(208.56,222.12,237.56,1.0);}
+
+.formal :is(.record-person-inline,.record-person-panel) .person-choice.is-selected{box-shadow:inset 0 0 0 2px var(--rec-act);background:var(--c1-recording-detail-2);}
+
+@supports (color:color-mix(in srgb,red,blue)){
+
+.formal :is(.record-person-inline,.record-person-panel) .person-choice.is-selected{background:color-mix(in srgb,var(--rec-act) 12%,var(--ui-surface));}}

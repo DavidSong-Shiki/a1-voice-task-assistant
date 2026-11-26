@@ -36,7 +36,8 @@
 .formal-form textarea {resize:vertical;min-height:90px;width:100%;}
 .formal-form fieldset {display:grid;gap:8px;min-width:0;border:1px solid var(--formal-edge);border-radius:10px;padding:12px;}
 .formal-legacy {min-width:0;}
-.formal-legacy form,.formal-legacy label:has(textarea),.formal-legacy label:has(select) {display:grid;gap:7px;}
+.formal-legacy form{display:grid;gap:7px;}
+.formal-legacy label:has(textarea),.formal-legacy label:has(select) {display:grid;gap:7px;}
 .formal-legacy button {margin:3px;}
 .formal-legacy textarea {width:100%;min-height:72px;}
 .formal-legacy details,.formal-panel details {margin-block:8px;}
@@ -258,8 +259,10 @@ html.formal-recording-lock .formal .mobile-tabs {pointer-events:none;}
 .formal .archive-prompt-row input[type="checkbox"]:checked:after{content:'';width:10px;height:5px;border-left:2px solid #fff;border-bottom:2px solid #fff;transform:translateY(-1px) rotate(-45deg)}
 .formal .archive-prompt-row input[type="checkbox"]:focus-visible{outline:2px solid #0a84ff;outline-offset:2px}
 .formal .archive-prompt-row input[type="checkbox"]:disabled{opacity:.55}
-.archive-prompt-row:has(input:checked){border-color:color-mix(in srgb,var(--blue) 38%,var(--ui-border));background:color-mix(in srgb,var(--blue) 4%,var(--ui-surface))}
-@media(hover:hover){.archive-prompt-row:hover{border-color:color-mix(in srgb,var(--blue) 26%,var(--ui-border))}}
+.archive-prompt-row:has(input:checked){border-color:var(--c1-formal-1);background:var(--c1-formal-2)}
+@supports (color:color-mix(in srgb,red,blue)) {
+.archive-prompt-row:has(input:checked){border-color:color-mix(in srgb,var(--blue) 38%,var(--ui-border));background:color-mix(in srgb,var(--blue) 4%,var(--ui-surface))}}
+@media(hover:hover){.archive-prompt-row:hover{border-color:var(--c1-formal-3)}@supports (color:color-mix(in srgb,red,blue)) {.archive-prompt-row:hover{border-color:color-mix(in srgb,var(--blue) 26%,var(--ui-border))}}}
 .archive-prompt-copy{display:grid;gap:4px;min-width:0}
 .archive-prompt-copy strong{font-size:15px;font-weight:650;line-height:1.5;overflow-wrap:anywhere}
 .archive-prompt-copy small{font-size:12px;line-height:1.5;color:var(--ui-muted);overflow-wrap:anywhere}
@@ -270,3 +273,7 @@ html.formal-recording-lock .formal .mobile-tabs {pointer-events:none;}
 @media(max-width:760px){.archive-prompt-content{gap:13px}.archive-prompt-row{padding:13px;border-radius:13px}.archive-prompt-copy strong{font-size:14.5px}}
 @media(prefers-reduced-motion:reduce){.archive-prompt-row{transition:none}}
 
+
+/* Fixed sRGB fallbacks for Chromium 88 / Safari 14.1; native mixes stay above. */
+:root{--c1-formal-1:rgba(31.455,142.771,255,0.416471);--c1-formal-2:rgba(24.4,29.28,34.2,1.0);--c1-formal-3:rgba(45.136,149.64,255,0.303529);}
+:root[data-theme="light"]{--c1-formal-1:rgba(2.272,103.602,206.035,0.423765);--c1-formal-2:rgba(227.52,232.04,238.52,1.0);--c1-formal-3:rgba(3.68,97.776,193.039,0.312235);}

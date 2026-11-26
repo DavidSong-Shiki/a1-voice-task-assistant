@@ -17,7 +17,8 @@ input,textarea,select{transform:none!important}
 .hold-overlay.cancel .cancel-circle{transform:scale(1.08)}
 .hold-overlay .live-meter{transition:transform 100ms linear,background-color 180ms ease}
 /* Continuous task stream: separators carry structure without a stack of boxes. */
-.priority-layout>div,.main-scroll main:has(>.status-cards),.main-scroll main:has(>.attention-cards){--list-radius:16px}
+.priority-layout>div{--list-radius:16px}
+.main-scroll main:has(>.status-cards),.main-scroll main:has(>.attention-cards){--list-radius:16px}
 .task-row{border:0!important;border-bottom:1px solid var(--ui-border)!important;border-radius:0;margin-bottom:0;padding-top:21px;padding-bottom:21px;background:var(--ui-surface)!important}
 .task-row:first-of-type{border-top-left-radius:16px;border-top-right-radius:16px}.task-row:last-of-type{border-bottom-left-radius:16px;border-bottom-right-radius:16px;border-bottom:0!important}
 .detail-grid>div>.panel,.detail-grid>aside>.panel{border:0;border-bottom:1px solid var(--ui-border);border-radius:0;margin-bottom:0;padding-top:24px;padding-bottom:24px}
