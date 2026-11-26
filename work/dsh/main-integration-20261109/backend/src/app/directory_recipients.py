@@ -218,13 +218,18 @@ def ba_action(title):
 
 # A concrete deliverable is a task even when everyday speech omits an
 # explicit 'submit' verb. Keep the complete source span and named recipient.
-DELIVERABLE_REQUEST=re.compile(r'^(?:给我|交给我|发给我|给我发|给我提交)(?:一份|一张|一个)?[^，,。；;！？?]{0,36}(?:报告|周报|月报|周记|清单|报表|方案|记录|资料)$')
+DELIVERABLE_REQUEST=re.compile(r'^(?:给我|交给我|发给我|给我发|给我提交)(?:一份|一张|一个)?[^，,。；;！？?]{0,36}(?:报告|周报|月报|日报|周记|清单|报表|方案|记录|资料|总结|小结|计划|计划书|材料|汇总|文档|文件|表格|统计表|明细表|纪要|会议纪要|数据|名单|PPT|ppt)$')
+
+DELIVERABLE_UNSAFE=re.compile(r'那个|这个|那份|这份|那些|这些|上次|之前|刚才|你说的|他说的|说过的|给我|还有|并且|然后')
+DELIVERABLE_QUESTION=re.compile(r'能不能|可不可以|能否|可否(?!决)|有没有|行不行|好不好|可以吗|行吗|好吗')
+DELIVERABLE_OPENER=re.compile(r'交给我|发给我|给我')
+DELIVERABLE_MORE=re.compile(r'再给|还要一份|还有一份|另外一份|另外再|以及一份')
 
 def grounded_action(candidate,source):
     title=candidate['task_text'].strip()
     match=ACTION_OBJECT.fullmatch(title)
     return (not UNCERTAIN_OBJECT.search(title) and candidate['category']=='execution' and candidate['speech_act']=='direct'
-            and (DELIVERABLE_REQUEST.fullmatch(title) or RESULT_FOLLOWUP.fullmatch(title) or match is not None and match[1] not in VAGUE_OBJECTS or ba_action(title) is not None) and title in source
+            and ((DELIVERABLE_REQUEST.fullmatch(title) and not DELIVERABLE_UNSAFE.search(title[2:]) and not DELIVERABLE_QUESTION.search(source) and len(DELIVERABLE_OPENER.findall(source))<=1 and not DELIVERABLE_MORE.search(source)) or RESULT_FOLLOWUP.fullmatch(title) or match is not None and match[1] not in VAGUE_OBJECTS or ba_action(title) is not None) and title in source
             and any(title in evidence for evidence in candidate['evidence'])
             and not candidate['target_task_hint'])
 
