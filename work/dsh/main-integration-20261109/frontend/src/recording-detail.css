@@ -1,7 +1,7 @@
 .record-action,.record-edit,.record-more,.record-person-panel{--rec-act:#0071e3;--rec-ask:#b26a00;--rec-ok:#16834f;min-width:0;overflow-wrap:anywhere;color:var(--ui-text);}
 :root[data-theme="light"] :is(.record-action,.record-edit,.record-more,.record-person-panel){--rec-act:#0071e3;--rec-ask:#b26a00;--rec-ok:#16834f;}
 :root[data-theme="dark"] :is(.record-action,.record-edit,.record-more,.record-person-panel){--rec-act:#0a84ff;--rec-ask:#ffbd60;--rec-ok:#3fbf7f;}
-.record-action,.record-more,.record-edit{box-sizing:border-box;width:100%;max-width:560px;margin:12px auto;padding:16px;border:1px solid var(--ui-border);border-radius:16px;background:var(--ui-surface);}
+.record-action,.record-more,.record-edit{box-sizing:border-box;width:100%;margin:12px 0;padding:16px;border:1px solid var(--ui-border);border-radius:16px;background:var(--ui-surface);}
 .record-action{border-color:color-mix(in srgb,var(--rec-ask) 35%,transparent);}
 .record-action-done{border-color:var(--ui-border);}
 .record-action .record-kicker{margin:0 0 4px;color:var(--rec-ask);font-size:12px;font-weight:600;}
@@ -31,7 +31,7 @@
 .record-link:hover:not(:disabled),.record-secondary:hover:not(:disabled){background:var(--ui-inset);}
 .record-safe{display:flex;flex-wrap:wrap;gap:4px 12px;margin:12px 0 0;color:var(--ui-muted);font-size:12px;}
 .record-safe>span:last-child:not(:first-child)::before{content:"";display:inline-block;width:6px;height:6px;margin-right:6px;border-radius:50%;background:var(--ui-muted);vertical-align:middle;}
-.record-action>.record-edit{margin:12px 0 0;max-width:none;padding:12px;background:var(--ui-inset);}
+.record-action>.record-edit{margin:12px 0 0;border:0;background:none;padding:0;border-radius:0;}
 .record-edit>summary,.record-more>summary{min-height:44px;align-content:center;cursor:pointer;font-weight:600;}
 .record-edit:is(.is-primary,.is-secondary)>summary{display:block;box-sizing:border-box;width:100%;padding:10px 12px;border-radius:12px;text-align:center;list-style:none;color:var(--ui-muted);}
 .record-edit:is(.is-primary,.is-secondary)>summary::-webkit-details-marker{display:none;}
