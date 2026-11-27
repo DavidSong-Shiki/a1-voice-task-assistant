@@ -178,7 +178,7 @@
 
 @media(min-width:1024px){
   .msg-body{grid-template-columns:minmax(0,400px) minmax(0,1fr)}
-  .msg-detail{position:sticky;top:12px;max-height:calc(100dvh - 40px);overflow-y:auto;overscroll-behavior:contain}
+  .msg-detail{position:sticky;top:12px;max-height:calc(100vh - 40px);max-height:calc(100dvh - 40px);overflow-y:auto;overscroll-behavior:contain}
   .msg-selectbar{display:none}
 }
 @media(max-width:1023px){

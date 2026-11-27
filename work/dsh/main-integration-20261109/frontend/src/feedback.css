@@ -1,4 +1,4 @@
-.feedback-popup .feedback-shell{height:min(780px,90dvh);max-height:90dvh;color:var(--ui-text)}
+.feedback-popup .feedback-shell{height:min(780px,90vh);height:min(780px,90dvh);max-height:90vh;max-height:90dvh;color:var(--ui-text)}
 .feedback-popup .modal-head{align-items:flex-start;gap:12px;padding:20px;border-bottom:1px solid var(--ui-border)}
 .feedback-popup .feedback-subtitle{color:var(--ui-muted);font-size:13px;line-height:1.6;margin-top:4px;text-wrap:pretty}
 .feedback-tabs{display:flex;gap:8px;padding:12px 20px;background:var(--ui-surface);border-bottom:1px solid var(--ui-border)}
@@ -50,8 +50,11 @@
 .feedback-card blockquote{margin:12px 0 0;padding:12px;background:var(--ui-raised);border-left:2px solid var(--ui-strong-border);border-radius:6px;font-size:13px;line-height:1.7;color:var(--ui-secondary);overflow-wrap:anywhere;white-space:pre-wrap}
 .feedback-popup button:focus-visible{outline:2px solid var(--adm-color-primary);outline-offset:2px}
 @media(hover:hover) and (pointer:fine){.feedback-popup button:not(:disabled):hover{filter:brightness(.93)}}
-@media(min-width:769px){.adm-popup-body.feedback-popup{width:560px;height:min(780px,90dvh);inset:0;margin:auto;border-radius:16px;overflow:hidden}}
-@media(max-width:768px){.adm-popup-body.feedback-popup{height:var(--a1-viewport-height,100dvh);max-height:var(--a1-viewport-height,100dvh);border-radius:0}.feedback-popup .feedback-shell{height:100%;max-height:100%}.feedback-popup .modal-head{padding-top:max(20px,env(safe-area-inset-top))}.feedback-popup .feedback-content{padding:16px}.feedback-tabs{padding:12px 16px}.feedback-popup .feedback-footer{padding-left:16px;padding-right:16px}}
+@media(min-width:769px){.adm-popup-body.feedback-popup{width:560px;height:min(780px,90vh);height:min(780px,90dvh);inset:0;margin:auto;border-radius:16px;overflow:hidden}}
+@media(max-width:768px){.adm-popup-body.feedback-popup{height:var(--a1-viewport-height,100vh);height:var(--a1-viewport-height,100dvh);max-height:var(--a1-viewport-height,100vh);max-height:var(--a1-viewport-height,100dvh);border-radius:0}
+/* var() values can become invalid only after substitution on old engines. */
+@supports not (height:100dvh){.adm-popup-body.feedback-popup{height:var(--a1-viewport-height,100vh);max-height:var(--a1-viewport-height,100vh)}}
+.feedback-popup .feedback-shell{height:100%;max-height:100%}.feedback-popup .modal-head{padding-top:max(20px,env(safe-area-inset-top))}.feedback-popup .feedback-content{padding:16px}.feedback-tabs{padding:12px 16px}.feedback-popup .feedback-footer{padding-left:16px;padding-right:16px}}
 
 /* Fixed sRGB fallbacks for Chromium 88 / Safari 14.1; native mixes stay above. */
 :root{--c1-feedback-1:rgba(255,159,10,0.12);--c1-feedback-2:rgba(48,209,88,0.12);}

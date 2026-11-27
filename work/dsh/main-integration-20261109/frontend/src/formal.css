@@ -127,9 +127,18 @@
 }
 .compose-workflow .modal-footer>button {min-height:45px;padding:0 16px;border:1px solid var(--ui-border);border-radius:9px;}
 .compose-workflow .modal-footer>.formal-primary {display:flex;align-items:center;justify-content:center;gap:7px;flex:1;}
-.adm-popup-body-position-right.compose-popup {height:var(--a1-viewport-height,100dvh);top:var(--a1-viewport-top,0px);}
-.adm-popup-body-position-bottom.sheet-popup {bottom:var(--a1-viewport-bottom,0px);max-height:min(90dvh,var(--a1-viewport-height,100dvh));}
-.sheet-popup .modal-shell {max-height:min(90dvh,var(--a1-viewport-height,100dvh));}
+.adm-popup-body-position-right.compose-popup {height:var(--a1-viewport-height,100vh);height:var(--a1-viewport-height,100dvh);top:var(--a1-viewport-top,0px);}
+
+/* var() values can become invalid only after substitution on old engines. */
+@supports not (height:100dvh){.adm-popup-body-position-right.compose-popup{height:var(--a1-viewport-height,100vh)}}
+.adm-popup-body-position-bottom.sheet-popup {bottom:var(--a1-viewport-bottom,0px);max-height:min(90vh,var(--a1-viewport-height,100vh));max-height:min(90dvh,var(--a1-viewport-height,100dvh));}
+
+/* var() values can become invalid only after substitution on old engines. */
+@supports not (height:100dvh){.adm-popup-body-position-bottom.sheet-popup{max-height:min(90vh,var(--a1-viewport-height,100vh))}}
+.sheet-popup .modal-shell {max-height:min(90vh,var(--a1-viewport-height,100vh));max-height:min(90dvh,var(--a1-viewport-height,100dvh));}
+
+/* var() values can become invalid only after substitution on old engines. */
+@supports not (height:100dvh){.sheet-popup .modal-shell{max-height:min(90vh,var(--a1-viewport-height,100vh))}}
 .workflow-host,.modal-workflow {display:flex;flex-direction:column;flex:1 1 auto;min-height:0;}
 .modal-workflow.formal-form {margin:0;gap:0;}
 .modal-workflow>.modal-content {min-height:0;overflow:auto;}
