@@ -44,7 +44,7 @@ def test_single_strict_homophone_multi_department_auto_audits_raw_source(pilot):
   audit=[unpack(a)['details'] for a in db.scalars(select(Record).where(Record.kind=='audit')) if unpack(a).get('event')=='person_identity_resolved']
   assert len(audit)==1 and audit[0]['automatic_binding'] is True
   assert audit[0]['original_mention']=='宋正良' and audit[0]['selected_id']==tasks[0]['assignee']['id']
-  assert audit[0]['directory_revision'] and audit[0]['authorization_revision'] and audit[0]['rule_version'].endswith('auto-v5-fuzzy')
+  assert audit[0]['directory_revision'] and audit[0]['authorization_revision'] and audit[0]['rule_version'].endswith('auto-v6-rl-toneless')
   assert audit[0]['original_text_sha256']==hashlib.sha256(text.encode()).hexdigest()
  assert calls==['asr','model'] and ok(c.get('/api/v1/demo-mvp/notifications'))['items']==[]
 
@@ -121,10 +121,18 @@ def test_stale_full_directory_never_autobinds(pilot):
 
 @pytest.mark.parametrize(('names','mention','expected'),[
  (('陈雨','测试别名'),'陈宇','陈雨'),
- (('陈雨','陈宇'),'陈宇','陈宇'),
 ])
 def test_compatible_unique_and_exact_priority(pilot,names,mention,expected):
  install(pilot,names)
  c,r,_,_=flow(pilot,'请'+mention+'完成合成检查，不设截止时间。',mention)
  assert r['workflow']['state']=='succeeded',r['workflow']
  assert r['instruction']['resources'][0]['assignee']['name']==expected
+
+
+def test_literal_compatible_company_homophone_requires_selection(pilot):
+ install(pilot,('陈雨','陈宇'))
+ c,r,calls,_=flow(pilot,'请陈宇完成合成检查，不设截止时间。','陈宇')
+ assert r['workflow']['code']=='PERSON_SELECTION_REQUIRED' and r['instruction'] is None
+ g=ok(c.get(L+'/person-selections/'+r['id']))
+ assert {p['name'] for p in g['candidates']}=={'陈雨','陈宇'}
+ assert ok(c.get('/api/v1/demo-mvp/tasks'))['items']==[] and calls==['asr','model']

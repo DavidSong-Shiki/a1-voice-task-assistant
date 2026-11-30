@@ -51,10 +51,12 @@ def current_roster(db):
         cfg,_,cv,value=directory.current(db)
         from app.delegate_grant import assignee
         from app.admin_center import assignable
+        company_people=[{'id':key,'name':p['name'],**({'aliases':p.get('aliases',[])} if value['synthetic'] else {})}
+                        for key,p in value['payload']['employees'].items() if p['availability']=='present']
         allowed=assignee(db)
         people=[directory.assignment_member(db,key) for key,p in value['payload']['employees'].items() if p['availability']=='present' and (allowed is None or key in allowed) and assignable(db,key)]
     except DirectoryError as error:fail(error)
-    return {'revision':value['roster_revision'],'authorization_revision':cv['authorization_revision'],'organization_id':cfg['organization_id'],'synthetic':value['synthetic'],'formal_directory':True,'people':[{**p,'active':True,'authorized':True,
+    return {'revision':value['roster_revision'],'authorization_revision':cv['authorization_revision'],'organization_id':cfg['organization_id'],'synthetic':value['synthetic'],'formal_directory':True,'company_people':company_people,'people':[{**p,'active':True,'authorized':True,
                  **({'aliases':value['payload']['employees'][p['id']].get('aliases',[])} if value['synthetic'] else {})} for p in people]}
 
 def check_context(db,value):
@@ -86,9 +88,11 @@ def resolve_entries(db,user,content,entries,*,saved=None,mention=None,speech_act
     if raw_mention and content.count(raw_mention)==1 and resolution['status']!='conflict':
         from app.person_resolution import department_names
         from app.local_person_candidates import distance
-        from app.person_phonetics import identity_basis,near_basis,fuzzy_basis,suggestion_basis,unique_people,RULE_VERSION
+        from app.person_phonetics import identity_basis,near_basis,fuzzy_basis,relaxed_basis,suggestion_basis,unique_people,RULE_VERSION
         roster=current_roster(db)
-        try:people=unique_people(roster['people'])
+        try:
+            people=unique_people(roster['people'])
+            company_people=unique_people(roster['company_people'])
         except ValueError:m.fail('DIRECTORY_IDENTITY_CONFLICT',409)
         departments=set()
         verified_department=False
@@ -113,12 +117,21 @@ def resolve_entries(db,user,content,entries,*,saved=None,mention=None,speech_act
             homophone_bases={'strict_toned_homophone','compatible_toned_homophone'}
             literal=[pair for pair in identity if pair[1] in ('exact_name','verified_directory_alias')]
             if literal:
-                # 2026-11-15 user rule: a literal name or verified alias beats a
-                # homophone company-wide; an exact name beats a verified alias.
+                # 2026-11-26 user rule: a company homophone blocks automatic
+                # literal/alias binding; the spoken department still must match.
                 pool=[pair for pair in literal if pair[1]=='exact_name'] or literal
                 matches=[(p,basis) for p,basis in pool if not departments or departments.intersection(department_names(p))]
                 if not matches:m.fail('PERSON_RECIPIENT_CONFLICT' if saved else 'PERSON_RESOLUTION_REQUIRED',409)
-                automatic=len(matches)==1 and (not departments or verified_department)
+                literal_ids={p['id'] for p,_ in pool}
+                homophone_others=[(p,identity_basis(raw_mention,p['name'])) for p in company_people if p['id'] not in literal_ids]
+                homophone_others=[pair for pair in homophone_others if pair[1]]
+                automatic=not homophone_others and len(matches)==1 and (not departments or verified_department)
+                if homophone_others:
+                    available={p['id']:p for p in people}
+                    visible=[(available[p['id']],basis) for p,basis in homophone_others if p['id'] in available]
+                    in_department=[pair for pair in visible if not departments or departments.intersection(department_names(pair[0]))]
+                    seen={p['id'] for p,_ in matches}
+                    matches+=[pair for pair in in_department+[pair for pair in visible if pair not in in_department] if pair[0]['id'] not in seen]
             else:
                 # 2026-11-15 user rule: homophone ambiguity is counted over the
                 # whole company. A spoken department never narrows that count; it
@@ -128,7 +141,7 @@ def resolve_entries(db,user,content,entries,*,saved=None,mention=None,speech_act
                 if not in_department:m.fail('PERSON_RECIPIENT_CONFLICT' if saved else 'PERSON_RESOLUTION_REQUIRED',409)
                 matches=in_department+[pair for pair in homophones if pair not in in_department]
                 automatic=len(homophones)==1
-            rule='multiple_compatible_ids_manual'
+            rule='literal_with_company_homophone_manual' if literal and homophone_others else 'multiple_compatible_ids_manual'
             if automatic:
                 rule={
                     'exact_name':'exact_name_unique_id_auto',
@@ -162,8 +175,24 @@ def resolve_entries(db,user,content,entries,*,saved=None,mention=None,speech_act
                                       basis=sorted({basis for _,basis in matches}),
                                       match_rule={'fuzzy_tone_unique':'fuzzy_tone_unique_id_auto','fuzzy_fh':'fuzzy_fh_unique_id_auto'}[matches[0][1]] if automatic else 'multiple_compatible_ids_manual')
                 else:
+                    relaxed=[(p,relaxed_basis(raw_mention,p['name'])) for p in people]
+                    relaxed=[pair for pair in relaxed if pair[1]]
+                    all_choices=[]
+                    if relaxed:
+                        for person in company_people:
+                            basis='exact_name_reading_unverified_manual' if person['name']==raw_mention else suggestion_basis(raw_mention,person['name'])
+                            if re.fullmatch(r'[小老][\u4e00-\u9fff]',raw_mention) and person['name'].startswith(raw_mention[1]):
+                                basis='surname_requires_explicit_owner_selection'
+                            if not basis and distance(raw_mention,person['name'])<=1:basis='approximate_name_requires_explicit_owner_selection'
+                            if basis:all_choices.append(person)
+                    automatic=len(relaxed)==1 and {p['id'] for p in all_choices}=={relaxed[0][0]['id']} and (not departments or bool(departments.intersection(department_names(relaxed[0][0]))))
+                    if automatic:
+                        person,basis=relaxed[0]
+                        resolution.update(status='unique',matched_name=raw_mention,selected_id=person['id'],
+                                          candidates=[person],basis=[basis],
+                                          match_rule={'toneless_homophone':'toneless_homophone_unique_id_auto','near_rl':'near_rl_unique_id_auto'}[basis])
                     choices=[];bases=[]
-                    for person in people:
+                    for person in ([] if automatic else people):
                         if departments and not departments.intersection(department_names(person)):continue
                         basis='exact_name_reading_unverified_manual' if person['name']==raw_mention else suggestion_basis(raw_mention,person['name'])
                         if re.fullmatch(r'[小老][\u4e00-\u9fff]',raw_mention) and person['name'].startswith(raw_mention[1]):

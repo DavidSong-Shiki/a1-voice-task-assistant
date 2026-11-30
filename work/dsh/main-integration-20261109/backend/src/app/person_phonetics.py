@@ -3,7 +3,7 @@ import re
 from functools import lru_cache
 from pypinyin import pinyin, Style
 
-RULE_VERSION = 'pypinyin-0.54.0-tone3-compatible-unique-id-auto-v5-fuzzy'
+RULE_VERSION = 'pypinyin-0.54.0-tone3-compatible-unique-id-auto-v6-rl-toneless'
 
 @lru_cache(maxsize=4096)
 def readings(name):
@@ -42,6 +42,23 @@ def suggestion_basis(mention, name):
         return 'homophone_dictionary_requires_explicit_owner_selection'
     if len(differences) == 1 and any(near_syllable(x, y) for x in differences[0][0] for y in differences[0][1]):
         return 'near_pronunciation_dictionary_requires_explicit_owner_selection'
+    return None
+
+
+def relaxed_basis(mention, name):
+    basis = suggestion_basis(mention, name)
+    if not basis or len(mention) != len(name):
+        return None
+    if len(mention) >= 3 and mention[0] != name[0]:
+        return None
+    if basis == 'homophone_dictionary_requires_explicit_owner_selection':
+        return 'toneless_homophone'
+    differences = [(x, y) for x, y in zip(readings(mention), readings(name)) if not x.intersection(y)]
+    if len(differences) == 1 and any(
+            ((a.startswith('r') and b.startswith('l')) or
+             (a.startswith('l') and b.startswith('r'))) and a[1:] == b[1:]
+            for a in differences[0][0] for b in differences[0][1]):
+        return 'near_rl'
     return None
 
 

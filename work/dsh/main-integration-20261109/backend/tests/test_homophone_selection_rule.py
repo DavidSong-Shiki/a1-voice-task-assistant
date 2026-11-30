@@ -1,9 +1,9 @@
-"""User rule 2026-11-15: homophone ambiguity is counted company-wide.
+"""User rules through 2026-11-26: homophone ambiguity is counted company-wide.
 
 A spoken department only orders that department's people first; it never
 narrows the homophone count and never auto-selects. A literal name or verified
-alias always wins over a homophone. Both the recording path and the text-command
-path are covered.
+alias with another company homophone requires explicit selection. Both the
+recording path and the text-command path are covered.
 """
 import pytest
 
@@ -96,14 +96,16 @@ def test_unique_literal_name_binds_even_when_model_flags_uncertainty(pilot, tmp_
     assert created['assignee']['id'] == person_id(pilot, 'synthetic-c')
 
 
-def test_literal_name_beats_company_homophone(pilot, tmp_path):
+def test_literal_name_with_company_homophone_requires_selection(pilot, tmp_path):
     extra = ({'userid': 'synthetic-feng', 'name': '李晓锋'},)
     lab = setup_live(pilot, tmp_path, extra_install_members=extra,
                      plan_factory=lambda text: plan(action('检查设备电源', text)))
     item = speak(lab, '请李晓峰检查设备电源。')
-    assert item['workflow']['state'] == 'succeeded', item['workflow']
-    created, = tasks(lab, item)
-    assert created['assignee']['id'] == person_id(pilot, 'synthetic-c')
+    assert item['workflow']['code'] == 'PERSON_SELECTION_REQUIRED', item['workflow']
+    group = ok(lab['c'].get(f'{L}/person-selections/{item["id"]}'))
+    assert {candidate['name'] for candidate in group['candidates']} == {'李晓峰', '李晓锋'}
+    assert item['dispatch']['resource_ids'] == []
+    assert ok(lab['c'].get('/api/v1/demo-mvp/tasks'))['items'] == []
 
 
 class HomophoneTextDirectory(TextDirectory):
@@ -127,3 +129,88 @@ def test_text_dispatch_two_homophones_with_department_requires_selection(pilot, 
     assert result['resources'] == []
     assert ok(c.get('/api/v1/demo-mvp/tasks'))['items'] == []
     assert len(lab['calls']) == 1
+
+
+@pytest.mark.parametrize('blocked',[False,True])
+def test_alias_does_not_mask_company_homophone(pilot,blocked):
+    import asyncio
+    from test_enterprise_directory_author import Reader,grant
+    from app.enterprise_directory import sync
+    from test_directory_recipient_author import flow
+    class Aliases(Reader):
+        async def members(self,department,cursor):
+            page=await super().members(department,cursor)
+            for member in page['list']:
+                member['name']='陈宇' if member['userid']=='synthetic-u1' else '陈雨'
+                if member['userid']=='synthetic-u2':member['aliases']=['陈宇']
+            return page
+    grant(pilot)
+    asyncio.run(sync(Aliases(pilot.cfg['organization_id'])))
+    if blocked:
+        from test_admin_center import grant as admin_grant,A
+        admin_grant(pilot)
+        c=pilot.login()[0]
+        hidden=person_id(pilot,'synthetic-u2')
+        ok(c.patch(A+'/members/'+hidden,json={'version':0,'enabled':False,'handover_mode':'keep'}))
+    c,item,_,_=flow(pilot,'请陈宇完成合成检查，不设截止时间。','陈宇')
+    assert item['workflow']['code']=='PERSON_SELECTION_REQUIRED',item['workflow']
+    group=ok(c.get(f'{L}/person-selections/{item["id"]}'))
+    assert [p['name'] for p in group['candidates']]==(['陈宇'] if blocked else ['陈宇','陈雨'])
+    assert len({p['id'] for p in group['candidates']})==len(group['candidates'])
+    assert all('aliases' not in p for p in group['candidates'])
+    assert item['instruction'] is None
+    assert ok(c.get('/api/v1/demo-mvp/tasks'))['items']==[]
+
+
+def test_plain_alias_without_homophone_still_auto(pilot):
+    import asyncio
+    from test_enterprise_directory_author import Reader,grant
+    from app.enterprise_directory import sync
+    from test_directory_recipient_author import flow
+    class Aliases(Reader):
+        async def members(self,department,cursor):
+            page=await super().members(department,cursor)
+            for member in page['list']:
+                if member['userid']=='synthetic-u1':member['aliases']=['小甲']
+            return page
+    grant(pilot)
+    asyncio.run(sync(Aliases(pilot.cfg['organization_id'])))
+    c,item,_,_=flow(pilot,'请小甲完成合成检查，不设截止时间。','小甲')
+    assert item['workflow']['state']=='succeeded',item['workflow']
+    assert item['instruction']['resources'][0]['assignee']['id']==person_id(pilot,'synthetic-u1')
+    assert len(ok(c.get('/api/v1/demo-mvp/tasks'))['items'])==1
+
+
+@pytest.mark.parametrize('literal_homophone',[False,True])
+def test_text_relaxed_auto_and_literal_company_homophone(pilot,tmp_path,monkeypatch,literal_homophone):
+    import test_text_dispatch as text_module
+    from sqlalchemy import select
+    from app.models import Session,Record
+    from app.service import unpack
+    class Names(TextDirectory):
+        async def members(self,department,cursor):
+            names=('陈宇','陈雨') if literal_homophone else ('劳静','测试别名')
+            people={'2':[{'userid':'text-a','name':names[0]}],
+                    '3':[{'userid':'text-b','name':names[1]}]}
+            return {'list':people.get(department,[]),'has_more':False}
+    monkeypatch.setattr(text_module,'TextDirectory',Names)
+    mention='陈宇' if literal_homophone else '饶静'
+    lab=setup_text(pilot,tmp_path,plan_factory=lambda text:text_plan(text,assignee=mention))
+    c=lab['c']
+    result=final_text(c,post_text(c,'请'+mention+'完成合成检查，不设截止时间。'))
+    created=ok(c.get('/api/v1/demo-mvp/tasks'))['items']
+    with Session() as db:
+        audit=[unpack(a)['details'] for a in db.scalars(select(Record).where(Record.kind=='audit'))
+               if unpack(a).get('event')=='person_identity_resolved']
+        from app.directory_recipients import current_roster
+        assert all(set(p)=={'id','name'} for p in current_roster(db)['company_people'])
+    if literal_homophone:
+        assert result['code']=='PERSON_SELECTION_REQUIRED',result
+        assert result['resources']==[] and created==[] and audit==[]
+    else:
+        assert result['state']=='succeeded',result
+        assert len(created)==1 and created[0]['assignee']['name']=='劳静'
+        assert len(audit)==1 and audit[0]['match_rule']=='near_rl_unique_id_auto'
+        assert audit[0]['automatic_binding'] is True and audit[0]['origin']=='keyboard_text'
+        assert 'company_people' not in str(audit)
+    assert len(lab['calls'])==1
