@@ -594,6 +594,8 @@ function ActorCompose({ client, capability, binding, onOpen, onClose, scenario }
 
   const showPendingBanner = !!pending && flow === 'unknown';
   const processingCommand = command;
+  const hasQuery = peopleQuery.trim() !== '';
+  const resultsReady = hasQuery && !directorySearching && lastAppliedQueryRef.current === peopleQuery.trim();
 
   return (
     <div className="text-dispatch">
@@ -677,12 +679,13 @@ function ActorCompose({ client, capability, binding, onOpen, onClose, scenario }
               <>
                 <div className="td-search">
                   <Search size={15} aria-hidden="true" />
-                  <input value={peopleQuery} onChange={e => setPeopleQuery(e.target.value)} placeholder="搜索姓名或部门" aria-label="搜索接收人" />
+                  <input value={peopleQuery} onChange={e => setPeopleQuery(e.target.value)} placeholder="输入姓名搜索" autoComplete="off" aria-label="搜索接收人" />
                   {directorySearching && <LoaderCircle size={14} className="td-spin td-search-spin" aria-hidden="true" />}
                 </div>
-                <p className="td-muted">同名成员请核对部门与账号标识，无法确认时先向管理员核实。</p>
-                <div className="td-people" role="radiogroup" aria-label="可选接收人">
-                  {people.map(person => (
+                {hasQuery && !resultsReady && !directoryError && <p className="td-muted" role="status">正在查找…</p>}
+                {resultsReady && <p className="td-muted">同名成员请核对部门与账号标识，无法确认时先向管理员核实。</p>}
+                {(resultsReady || (!!assigneeId && people.some(person => person.id === assigneeId))) && <div className="td-people" role="radiogroup" aria-label="可选接收人">
+                  {people.filter(person => resultsReady || person.id === assigneeId).map(person => (
                     <label key={person.id} className={'td-person' + (assigneeId === person.id ? ' selected' : '')}>
                       <input type="radio" name="td-assignee" value={person.id} checked={assigneeId === person.id} onChange={() => { setAssigneeId(person.id); setFormErrors(err => ({ ...err, assignee: '' })); }} />
                       <span className="td-person-name">{person.name}</span>
@@ -690,9 +693,10 @@ function ActorCompose({ client, capability, binding, onOpen, onClose, scenario }
                       <span className="td-person-identity">账号标识：{person.id}</span>
                     </label>
                   ))}
-                  {!people.length && !directorySearching && <p className="td-muted">没有匹配的成员</p>}
-                </div>
-                {directoryHasMore && (
+                  {resultsReady && !people.length && !directorySearching && <p className="td-muted">没有匹配的成员</p>}
+                </div>}
+                {!hasQuery && <p className="td-muted">输入姓名或部门查找成员</p>}
+                {resultsReady && directoryHasMore && (
                   <button type="button" className="td-secondary" onClick={() => void loadMorePeople()} disabled={directoryLoadingMore}>
                     加载更多（已显示 {people.length} / {directoryTotal}）
                   </button>
