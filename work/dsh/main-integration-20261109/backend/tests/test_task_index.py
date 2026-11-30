@@ -1,7 +1,8 @@
-"""task_index triggers, the check/rebuild tool and the shadow comparison.
-
-Every record is synthetic and lives in the shared temporary state or in a
-temporary SQLite file. No real task, message, recording or database is touched.
+"""Test task_index triggers, its check/rebuild tool and shadow comparisons.
+The employee fixture exercises real app writes in shared temporary state;
+standalone SQLite fixtures cover schema upgrades and deliberate index drift.
+Every record is synthetic; no real task, message, recording or database is touched.
+The index must match the Python projection across lifecycle changes and raw writes.
 """
 import json
 import sqlite3
@@ -49,12 +50,14 @@ def _snapshot():
 
 
 def _index_ids():
+    """Return all record identifiers currently projected into task_index."""
     from app.models import Session
     with Session() as db:
         return set(db.execute(text('SELECT record_id FROM task_index')).scalars())
 
 
 def _seed_database(path, rows):
+    """Create a minimal isolated records database from explicit synthetic rows."""
     conn = sqlite3.connect(path)
     conn.execute(RECORDS_SCHEMA)
     for identifier, kind, value, created_at in rows:
@@ -68,6 +71,7 @@ def _seed_database(path, rows):
 
 
 def _run_tool(path, *args):
+    """Run the index CLI against a temporary database and capture its process result."""
     return subprocess.run(
         [sys.executable, str(TOOL), '--database', str(path), *args],
         cwd=BACKEND, capture_output=True, text=True,
@@ -75,11 +79,13 @@ def _run_tool(path, *args):
 
 
 def _json(result):
+    """Require CLI output and decode its JSON report, showing stderr on failure."""
     assert result.stdout.strip(), result.stderr
     return json.loads(result.stdout)
 
 
 def test_app_database_has_index_and_install_is_idempotent(state):
+    """Index installation must retain current triggers and atomically replace stale trigger versions."""
     from app.models import engine
     from app.task_index import TRIGGER_NAMES, TRIGGER_VERSION, ensure_task_index
     expected_names = {
@@ -124,6 +130,7 @@ def test_app_database_has_index_and_install_is_idempotent(state):
 
 
 def test_ensure_task_index_skips_non_sqlite_targets():
+    """A non-SQLite dialect fake must be skipped without installing the SQLite index."""
     from types import SimpleNamespace
     from app.task_index import ensure_task_index
     target = SimpleNamespace(dialect=SimpleNamespace(name='postgresql'))
@@ -131,6 +138,7 @@ def test_ensure_task_index_skips_non_sqlite_targets():
 
 
 def test_install_upgrades_old_index_table(tmp_path):
+    """An old index schema must gain required columns and working triggers idempotently."""
     from app.task_index import COLUMNS, ensure_task_index
     path = tmp_path / 'old-index.sqlite3'
     conn = sqlite3.connect(path)
@@ -157,6 +165,7 @@ def test_install_upgrades_old_index_table(tmp_path):
 
 
 def test_real_task_lifecycle_and_raw_updates_keep_index_equal(employee):
+    """Lifecycle transitions and raw record edits/deletes must keep index projections identical."""
     from app.demo_mvp import dump, unpack
     from app.models import Record, Session, now
     client = employee['c']
@@ -227,6 +236,7 @@ def test_real_task_lifecycle_and_raw_updates_keep_index_equal(employee):
 
 
 def test_request_reply_keeps_index_equal(employee):
+    """Replying to a request must update indexed status and completion time consistently."""
     client = employee['c']
     report = ok(employee['pilot'].draft(client, text='请合成本人汇报合成进度。')[0])
     confirmed = ok(client.post(P + '/inputs/' + report['id'] + '/confirm', json={
@@ -253,6 +263,7 @@ def test_request_reply_keeps_index_equal(employee):
 
 
 def test_check_and_rebuild_tool(tmp_path):
+    """The CLI must detect/repair missing, extra and mismatched index rows without leaking fields."""
     path = tmp_path / 'index-tool.sqlite3'
     value = {
         'source_kind': 'demo_mvp', 'synthetic': True, 'status': 'open',
@@ -270,6 +281,7 @@ def test_check_and_rebuild_tool(tmp_path):
     result = _run_tool(path, 'check')
     assert result.returncode == 2
     assert _json(result)['installed'] is False
+    # Maintenance reports must expose counts without echoing synthetic private field sentinels.
     assert SECRET_TITLE not in result.stdout and SECRET_NAME not in result.stdout
 
     result = _run_tool(path, 'rebuild')
@@ -342,6 +354,7 @@ def test_check_and_rebuild_tool(tmp_path):
 
 
 def test_shadow_check_matches_leader_and_employee_filters(employee):
+    """Shadow comparisons must match role filters and report delegate grants as unexpressible."""
     from app import demo_mvp as m
     from app.models import Record, Session
     from app.task_index import shadow_check

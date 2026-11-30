@@ -1,3 +1,7 @@
+"""Exercise the Windows config_backup tool through its API and local CLI.
+Temporary source trees, manifests, symlinks and a corrupting copy fake cover
+snapshots and verified copies without accessing deployed configuration.
+Unsafe destinations must be rejected and failed copies must leave no partial output."""
 import hashlib
 import importlib.util
 import json
@@ -14,6 +18,7 @@ spec.loader.exec_module(tool)
 
 
 def run(*args):
+    """Run the backup CLI and require one JSON result line without stderr."""
     result = subprocess.run([sys.executable, str(TOOL), *map(str, args)],
                             capture_output=True, text=True, encoding='utf-8')
     assert not result.stderr
@@ -22,6 +27,7 @@ def run(*args):
 
 
 def make_snapshot(tmp_path):
+    """Create a temporary tree with Unicode content, empty folders and excluded entries."""
     src = tmp_path / 'source'
     (src / '子目录').mkdir(parents=True)
     (src / '子目录/配置.txt').write_text('私密内容：你好', encoding='utf-8')
@@ -35,6 +41,7 @@ def make_snapshot(tmp_path):
 
 
 def test_snapshot_manifest_exclusions_and_existing_destination(tmp_path):
+    """Snapshot expected metadata without leaking content or replacing existing output."""
     src, out, entries = make_snapshot(tmp_path)
     specfile = tmp_path / 'spec.json'
     specfile.write_text(json.dumps(entries), encoding='utf-8')
@@ -61,6 +68,7 @@ def test_snapshot_manifest_exclusions_and_existing_destination(tmp_path):
 
 @pytest.mark.parametrize('directory', [False, True])
 def test_snapshot_refuses_symlink(tmp_path, directory):
+    """Reject file and directory symlinks without leaving partial snapshots."""
     src, out, entries = make_snapshot(tmp_path)
     target = src / '子目录' if directory else src / '子目录/配置.txt'
     try:
@@ -73,6 +81,7 @@ def test_snapshot_refuses_symlink(tmp_path, directory):
 
 
 def test_copy_verify_success_and_corruption_cleanup(tmp_path, monkeypatch):
+    """Verify a second copy and clean corrupt output while preserving the source."""
     _, out, entries = make_snapshot(tmp_path)
     tool.snapshot(entries, out)
     dst = tmp_path / 'second'
@@ -82,9 +91,11 @@ def test_copy_verify_success_and_corruption_cleanup(tmp_path, monkeypatch):
     with pytest.raises(FileExistsError):
         tool.copy_verify(out, dst)
     assert tool.verify(dst)['ok']
+    # Corrupt only the destination so source integrity and failed-copy cleanup remain observable.
     original_copy = tool.shutil.copyfile
 
     def corrupt(source, target, **kwargs):
+        """Copy normally, then corrupt non-manifest content to exercise checksum failure."""
         result = original_copy(source, target, **kwargs)
         if Path(target).name != 'manifest.json':
             Path(target).write_bytes(b'damaged')
@@ -101,6 +112,7 @@ def test_copy_verify_success_and_corruption_cleanup(tmp_path, monkeypatch):
 @pytest.mark.parametrize('change,counts', [('extra', (0, 1, 0)), ('missing', (1, 0, 0)),
                                           ('mismatch', (0, 0, 1))])
 def test_verify_counts(tmp_path, change, counts):
+    """Report exact missing, extra and mismatched file counts after controlled mutations."""
     _, out, entries = make_snapshot(tmp_path)
     tool.snapshot(entries, out)
     file = out / 'private/子目录/配置.txt'
@@ -118,12 +130,14 @@ def test_verify_counts(tmp_path, change, counts):
 @pytest.mark.parametrize('args', [[], ['unknown'], ['snapshot'], ['verify'],
                                   ['copy-verify', '--src', 'x']])
 def test_invalid_cli_arguments(args):
+    """Return fixed invalid-arguments output for incomplete or unknown CLI invocations."""
     code, report = run(*args)
     assert code == 2 and report == {'ok': False, 'error': 'invalid_arguments'}
 
 
 @pytest.mark.parametrize('dest', ['../escape', '/absolute', 'C:/absolute', 'a/../escape', 'manifest.json'])
 def test_invalid_spec_destinations(tmp_path, dest):
+    """Reject traversal, absolute destinations and manifest collisions before creating output."""
     src, out, entries = make_snapshot(tmp_path)
     entries[0]['dest'] = dest
     if dest == 'manifest.json':
@@ -136,6 +150,7 @@ def test_invalid_spec_destinations(tmp_path, dest):
 
 
 def test_deploy_directory_only_exclusion_preserves_step_script(tmp_path):
+    """Exclude matching directories while preserving similarly named deployment scripts."""
     deploy = tmp_path / 'deploy'
     (deploy / 'step1').mkdir(parents=True)
     (deploy / 'step1/run.cmd').write_bytes(b'excluded')
@@ -143,5 +158,6 @@ def test_deploy_directory_only_exclusion_preserves_step_script(tmp_path):
     out = tmp_path / 'backup'
     tool.snapshot([{'src': str(deploy), 'dest': 'deploy', 'exclude': ['step*/']}], out)
     assert not (out / 'deploy/step1').exists()
+    # The trailing slash makes the exclusion directory-only; similarly named scripts are required.
     assert (out / 'deploy/step-live.ps1').read_bytes() == b'required-script'
     assert tool.verify(out)['ok']

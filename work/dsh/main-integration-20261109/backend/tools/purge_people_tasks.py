@@ -1,10 +1,8 @@
 #!/usr/bin/env python3
-"""Offline people-task purge. Default is read-only; stop all writers before apply.
-
-The audit hashes the exact pre-commit plan bytes. The final plan embeds those
-bytes as its audit_plan string so the recorded hash can be verified later.
-Only stdlib is used; no application startup/configuration is imported.
-"""
+"""Purge people-linked tasks offline using only the standard library.
+Default to read-only planning; stop all writers before apply and avoid application startup imports.
+Hash exact pre-commit plan bytes for the audit and embed them as audit_plan in the final plan.
+Reject shared links and preserve unrelated records before removing media after commit."""
 from __future__ import annotations
 
 import argparse
@@ -20,10 +18,12 @@ from uuid import uuid4
 
 
 def encode(value):
+    """Encode deterministic, indented JSON bytes with a terminating newline."""
     return (json.dumps(value, ensure_ascii=False, sort_keys=True, indent=2) + '\n').encode()
 
 
 def digest(path):
+    """Return the SHA-256 of the database file for plan evidence."""
     with path.open('rb') as stream:
         return hashlib.file_digest(stream, 'sha256').hexdigest()
 
@@ -48,6 +48,7 @@ def intersects(value, identifiers):
 
 
 def snapshot(db):
+    """Read record objects and related tables in deterministic order from the current transaction."""
     rows = {}
     for row in db.execute('SELECT * FROM records ORDER BY id'):
         item = dict(row)
@@ -63,6 +64,7 @@ def snapshot(db):
 def residual(rows, tables, deleted):
     # Deliberately broad post-check: text containment, including JSON keys/URLs.
     # This is never used to select records for deletion.
+    """Report surviving textual references to deleted IDs without selecting additional deletions."""
     result = []
     for row in rows.values():
         if row['kind'] != 'audit' and row['id'] not in deleted:
@@ -79,8 +81,10 @@ def residual(rows, tables, deleted):
 
 
 def make_plan(rows, tables, people, state):
+    """Build the exact deletion closure, media list and blockers without changing state."""
     blockers = []
     def recording_link(identifier, value):
+        """Resolve the recording link and flag disagreement between explicit and legacy references."""
         recording_id = value.get('recording_id')
         source_ref = value.get('source_ref') or ''
         fallback = source_ref.removeprefix('local-recording:') if source_ref.startswith('local-recording:') else None
@@ -192,6 +196,7 @@ def make_plan(rows, tables, people, state):
 
 
 def main(argv=None):
+    """Plan or apply an explicitly counted offline purge and report commit and media cleanup outcomes."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--database', required=True)
     parser.add_argument('--state-dir', required=True)
@@ -290,6 +295,7 @@ def main(argv=None):
                 expected_rows = [r for r in old_rows if r[column] not in plan['table_ids'][name]]
                 if after_tables[name] != expected_rows:
                     raise ValueError('PRESERVED_TABLE_CHANGED:' + name)
+            # Commit verified record deletion before unlinking media; file failures must report a partial outcome.
             db.commit()
             plan['apply'].update(committed=True, audit_plan_sha256=audit_hash)
             plan['audit_plan'] = audit_bytes.decode()

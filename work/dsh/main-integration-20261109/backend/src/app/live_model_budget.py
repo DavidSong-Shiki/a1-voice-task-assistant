@@ -1,9 +1,8 @@
-"""Explicit persistent stage ledger; no implicit creation, reset or retry.
-
-Money uses integer micro-CNY. Unknown requests retain their full reservation.
-The file stays in a separate persistent budget-state/data, never the business
-state or read-only private profile, and must be preserved at its latest version across
-business restore/rollback; a missing ledger blocks live requests.
+"""Maintain the explicit persistent stage ledger used by LiveAnalyzer.
+Never implicitly create, reset or retry a stage; unknown requests keep full reservations.
+Money uses integer micro-CNY. Keep the ledger in separate budget-state/data,
+not business state or a read-only private profile, and preserve its latest version
+across business restore/rollback; a missing ledger blocks live requests.
 """
 from app import platform_fs as pfs
 import hashlib,json,os,re,sqlite3,stat,secrets
@@ -19,11 +18,16 @@ OUTPUT_RATE=8
 RESERVE=INPUT_BOUND*INPUT_RATE+OUTPUT_CAP*OUTPUT_RATE
 MAX_REQUESTS=64
 
+# Return the current UTC ledger timestamp in ISO format.
 def stamp():return datetime.now(timezone.utc).isoformat()
+# Serialize ledger metadata deterministically for binding and request hashes.
 def canonical(v):return json.dumps(v,sort_keys=True,ensure_ascii=False,separators=(',',':'))
+# Select the stage, account and owner-scope identity recorded in the ledger.
 def binding(cfg):return {k:cfg[k] for k in ('stage_id','account_ref','owner_scope_sha256')}
+# Return the ledger path within the separate budget-state directory.
 def path(state):return Path(state)/'data/live-model-budget.sqlite3'
 def safe(file):
+ """Require an absolute regular private file with no symlink path components."""
  file=Path(file)
  if not file.is_absolute() or any(p.is_symlink() for p in (file,*file.parents)):raise ModelError('MODEL_BUDGET_PATH_REJECTED')
  try:s=file.stat()
@@ -32,9 +36,11 @@ def safe(file):
  return file
 @contextmanager
 def connect(file):
+ """Yield a serialized ledger transaction and normalize storage failures to budget errors."""
  file=safe(file)
  try:
   db=sqlite3.connect(str(file),timeout=5,isolation_level=None);db.row_factory=sqlite3.Row
+  # Serialize claims and settlement durably across independent business transactions.
   db.execute('PRAGMA synchronous=FULL');db.execute('BEGIN IMMEDIATE')
   if 'pricing_json' not in {r[1] for r in db.execute('PRAGMA table_info(attempts)')}:db.execute('ALTER TABLE attempts ADD COLUMN pricing_json TEXT')
   yield db
@@ -44,6 +50,7 @@ def connect(file):
  finally:
   if 'db' in locals():db.close()
 def metadata(db,cfg):
+ """Validate ledger constants, owner binding and initialization-anchor identity."""
  try:v=json.loads(db.execute('SELECT data FROM metadata WHERE id=1').fetchone()[0])
  except Exception:raise ModelError('MODEL_BUDGET_INVALID') from None
  if not isinstance(v,dict):raise ModelError('MODEL_BUDGET_INVALID')
@@ -53,8 +60,10 @@ def metadata(db,cfg):
  if anchor.get('binding')!=binding(cfg) or anchor.get('cap_micro_cny')!=CAP or v.get('stage_anchor_id')!=anchor['initialization_id']:raise ModelError('MODEL_BUDGET_STAGE_ANCHOR_MISMATCH')
  return v
 
+# Return the durable one-time stage initialization sidecar path.
 def anchor_path(file):return Path(file).parent/'live-model-stage-init-20261028.json'
 def read_anchor(file):
+ """Read and validate the private initialized-stage sidecar or block requests."""
  marker=anchor_path(file)
  try:
   safe(marker)
@@ -66,6 +75,7 @@ def read_anchor(file):
  except Exception:raise ModelError('MODEL_BUDGET_STAGE_ANCHOR_INVALID_OR_MISSING') from None
 
 def write_marker(file,value,*,replace=False):
+ """Durably publish a private marker, optionally replacing it atomically."""
  destination=Path(file);target=Path(str(destination)+'.ready-'+secrets.token_hex(8)) if replace else destination
  fd=os.open(target,os.O_CREAT|os.O_EXCL|os.O_WRONLY|pfs.NOFOLLOW,0o600)
  with os.fdopen(fd,'w', encoding='utf-8') as stream:stream.write(canonical(value));stream.flush();os.fsync(stream.fileno())
@@ -73,6 +83,7 @@ def write_marker(file,value,*,replace=False):
  pfs.fsync_dir(destination.parent, directory=False)
 
 def initialize(file,cfg):
+ """Claim and initialize a new ledger once without resetting any existing stage."""
  file=Path(file)
  if not file.is_absolute() or any(p.is_symlink() for p in (file,*file.parents)):raise ModelError('MODEL_BUDGET_PATH_REJECTED')
  if file.exists():raise FileExistsError('existing ledger cannot be initialized')
@@ -91,14 +102,17 @@ def initialize(file,cfg):
  return summary(file,cfg)
 
 def charge(prompt,completion,pricing_json=None):
+ """Compute integer micro-CNY charges, rounding catalog-based rates upward."""
  if pricing_json is None:return prompt*INPUT_RATE+completion*OUTPUT_RATE
  try:
   p=json.loads(pricing_json)
   if not isinstance(p,dict) or set(p)!={'provider','model','in_cents','out_cents'} or any(not isinstance(p[k],str) or not p[k] for k in ('provider','model')) or any(type(p[k]) is not int or p[k]<0 for k in ('in_cents','out_cents')):raise ValueError()
+  # Cents per million tokens become micro-CNY by dividing by 100 and rounding upward.
   return (prompt*p['in_cents']+completion*p['out_cents']+99)//100
  except (ValueError,TypeError,KeyError):raise ModelError('MODEL_BUDGET_INVALID') from None
 
 def totals(db):
+ """Validate all reservations/settlements and return attempt count and held cost."""
  rows=list(db.execute('SELECT state,held_micro_cny,usage_json,pricing_json FROM attempts'))
  for row in rows:
   if row['state'] in ('reserved','unknown'):
@@ -112,14 +126,17 @@ def totals(db):
  if held<0:raise ModelError('MODEL_BUDGET_INVALID')
  return len(rows),held
 def summary(file,cfg):
+ """Return validated stage usage, unknown-attempt count and current stop/readiness state."""
  with connect(file) as db:
   v=metadata(db,cfg);count,held=totals(db)
   return {'stage_id':cfg['stage_id'],'cap_micro_cny':CAP,'held_or_settled_micro_cny':held,'remaining_micro_cny':None,'attempt_count':count,'request_limit':None,'unlimited':True,'legacy_cap_micro_cny':CAP,'legacy_request_limit':MAX_REQUESTS,'per_request_reserve_micro_cny':RESERVE,'stop_code':v['stop_code'],'next_request_allowed':not (v['stop_code'] and v['stop_code']!='MODEL_BUDGET_UNKNOWN_REQUIRES_REVIEW'),'unknown_attempts':db.execute("SELECT COUNT(*) FROM attempts WHERE state IN ('reserved','unknown')").fetchone()[0]}
 
 def reserve(file,cfg,request,wire,*,pricing=None):
+ """Durably claim a unique source/input attempt and reserve its worst-case token cost."""
  key=hashlib.sha256(canonical([binding(cfg),request['recording_id'],request['audio_sha256'],request['input_sha256']]).encode()).hexdigest()
  with connect(file) as db:
   v=metadata(db,cfg)
+  # Any prior claim, including an unknown outcome, permanently consumes this attempt key.
   if db.execute('SELECT 1 FROM attempts WHERE key=?',(key,)).fetchone():raise ModelError('MODEL_ATTEMPT_ALREADY_CLAIMED_NO_RETRY')
   totals(db)
   if v['stop_code'] and v['stop_code']!='MODEL_BUDGET_UNKNOWN_REQUIRES_REVIEW':raise ModelError(v['stop_code'])
@@ -158,6 +175,7 @@ def text_command_identity(text_command_id, input_sha256):
     }
 
 def settle(file,cfg,key,*,usage=None,code=None):
+ """Settle one reserved attempt with valid usage or retain the full unknown-outcome charge."""
  with connect(file) as db:
   v=metadata(db,cfg);row=db.execute('SELECT * FROM attempts WHERE key=?',(key,)).fetchone()
   if not row or row['state']!='reserved':raise ModelError('MODEL_ATTEMPT_SETTLEMENT_CONFLICT')
@@ -166,6 +184,7 @@ def settle(file,cfg,key,*,usage=None,code=None):
   if valid:
    held=charge(usage['prompt_tokens'],usage['completion_tokens'],row['pricing_json']);state='settled';saved=canonical({k:usage[k] for k in ('prompt_tokens','completion_tokens','total_tokens')})
   else:
+   # Unknown usage must not release money that may already have been spent.
    held=charge(INPUT_BOUND,OUTPUT_CAP,row['pricing_json']);state='unknown';saved=None
   db.execute('UPDATE attempts SET state=?,held_micro_cny=?,usage_json=?,finished_at=?,code=? WHERE key=?',(state,held,saved,stamp(),code,key))
  return valid

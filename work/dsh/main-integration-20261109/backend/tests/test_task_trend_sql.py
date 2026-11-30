@@ -1,8 +1,8 @@
-"""SQL chart counts for the fixed admin/leader ranges (item 10).
-
-Synthetic temporary SQLite databases only; no real task or message is touched.
-The SQL path and the retained Python path must produce the same response,
-including zero-filled days, ordering and the unknown-completion fields.
+"""Test SQL chart counts for fixed admin/leader ranges (item 10).
+Temporary SQLite trend_db fixtures and synthetic admin/users fixtures compare
+SQL with retained Python responses, including zero-filled days, ordering and
+unknown-completion fields. No real task or message is touched.
+Shanghai date boundaries, permission scopes and fallback behavior must agree.
 """
 import json
 from datetime import datetime, timedelta, timezone
@@ -26,6 +26,7 @@ LEADER = {'id': 'leader-1', 'role': 'leader'}
 
 @pytest.fixture
 def clean_roster(state):
+    """Remove stale roster state before and after tests to isolate policy generations."""
     path = state / 'config' / 'local-employee-roster.json'
     path.unlink(missing_ok=True)
     yield
@@ -34,6 +35,7 @@ def clean_roster(state):
 
 @pytest.fixture
 def trend_db(state, tmp_path):
+    """Yield a temporary indexed SQLite session and always close its session/engine."""
     from app import task_index
     from app.models import Base
 
@@ -52,6 +54,7 @@ def _add(db, identifier, *, created_at='2026-11-12T03:00:00+00:00', kind='task',
          creator='leader-1', status='open', completed_at=None, archived_at=None,
          reviews=None, reply=None, source_kind='demo_mvp', organization_id=None,
          acceptance_run_id=None):
+    """Insert one configurable synthetic task-like record and commit its index projection."""
     from app import demo_mvp as m
     from app.models import Record
 
@@ -75,6 +78,7 @@ def _add(db, identifier, *, created_at='2026-11-12T03:00:00+00:00', kind='task',
 
 def _seed_rich(db):
     # +00:00 crossing Shanghai midnight.
+    """Seed timestamp boundaries, legacy fallbacks, unknown completions and out-of-scope rows."""
     _add(db, 'utc_cross', created_at='2026-11-12T16:00:00+00:00',
          status='completed', completed_at='2026-11-13T10:00:00+00:00')
     # Z crossing Shanghai midnight.
@@ -132,11 +136,13 @@ def _seed_rich(db):
 
 
 def _by_day(result):
+    """Map trend buckets by date for direct count assertions."""
     return {item['date']: item for item in result['trend']}
 
 
 @pytest.mark.parametrize('days', [1, 7, 14])
 def test_admin_sql_matches_python(trend_db, days):
+    """SQL admin trends must equal Python results for each supported day range."""
     from app import task_trend
 
     _seed_rich(trend_db)
@@ -145,6 +151,7 @@ def test_admin_sql_matches_python(trend_db, days):
 
 @pytest.mark.parametrize('now_at', [NOW, NOW + timedelta(days=7), NOW - timedelta(days=2)])
 def test_leader_sql_matches_python(trend_db, now_at):
+    """SQL leader trends must equal Python results across shifted current-week windows."""
     from app import task_trend
 
     _seed_rich(trend_db)
@@ -161,6 +168,7 @@ def test_leader_sql_matches_python(trend_db, now_at):
     ('2026-11-12T16:00:00+08', '2026-11-12'),
 ])
 def test_created_day_crosses_shanghai_midnight(trend_db, created_at, expected):
+    """Supported timestamp offsets must bucket creation on the correct Shanghai date."""
     from app import task_trend
 
     _add(trend_db, 'one', created_at=created_at)
@@ -181,6 +189,7 @@ def test_created_day_crosses_shanghai_midnight(trend_db, created_at, expected):
     ('2026-11-12T16:00:00+08', '2026-11-12'),
 ])
 def test_completed_day_crosses_shanghai_midnight(trend_db, completed_at, expected):
+    """Supported timestamp offsets must bucket completion on the correct Shanghai date."""
     from app import task_trend
 
     _add(trend_db, 'one', created_at='2026-11-01T00:00:00+00:00',
@@ -193,8 +202,10 @@ def test_completed_day_crosses_shanghai_midnight(trend_db, completed_at, expecte
 
 
 def test_naive_timestamps_are_not_silently_utc(trend_db):
+    """Naive timestamps must be excluded or unknown rather than silently treated as UTC."""
     from app import task_trend
 
+    # Without an offset, no reliable Shanghai day can be inferred from this timestamp.
     _add(trend_db, 'naive_created', created_at='2026-11-12T16:30:00')
     _add(trend_db, 'naive_completed', created_at='2026-11-01T00:00:00+00:00',
          status='completed', completed_at='2026-11-12T16:30:00')
@@ -206,6 +217,7 @@ def test_naive_timestamps_are_not_silently_utc(trend_db):
 
 
 def test_archived_tasks_stay_in_trends(trend_db):
+    """Archived tasks must still contribute to both admin and leader historical counts."""
     from app import task_trend
 
     _add(trend_db, 'archived', created_at='2026-11-12T03:00:00+00:00',
@@ -224,6 +236,7 @@ def test_archived_tasks_stay_in_trends(trend_db):
 
 
 def test_empty_index_is_zero_filled(trend_db):
+    """An empty trend must return ordered daily zero buckets without unknown completions."""
     from app import task_trend
 
     result = task_trend.admin(trend_db, 7, NOW)
@@ -236,6 +249,7 @@ def test_empty_index_is_zero_filled(trend_db):
 
 
 def test_fallback_when_index_unavailable(trend_db, monkeypatch):
+    """Unavailable SQL aggregation must return no result and public wrappers must use Python parity."""
     from app import task_index, task_trend
 
     _seed_rich(trend_db)
@@ -249,6 +263,7 @@ def test_fallback_when_index_unavailable(trend_db, monkeypatch):
 
 
 def _build_db(path, count):
+    """Create a temporary indexed database with a chosen number of completed tasks."""
     from app import task_index
     from app.models import Base
 
@@ -263,10 +278,12 @@ def _build_db(path, count):
 
 
 def _statement_count(db, call):
+    """Return the number of SQL statements used by a call, removing the listener afterward."""
     engine = db.get_bind()
     statements = []
 
     def before(conn, cursor, statement, parameters, context, executemany):
+        """Record each SQL statement executed during a measured trend call."""
         statements.append(statement)
 
     event.listen(engine, 'before_cursor_execute', before)
@@ -278,6 +295,7 @@ def _statement_count(db, call):
 
 
 def test_query_count_is_constant(state, tmp_path):
+    """SQL trend query counts must stay bounded and equal as task counts grow."""
     from app import task_trend
 
     engines = []
@@ -296,11 +314,13 @@ def test_query_count_is_constant(state, tmp_path):
             db.close()
         for engine in engines:
             engine.dispose()
+    # The six-statement ceiling guards against per-record work in aggregation queries.
     assert admin_counts[0] == admin_counts[1] <= 6
     assert leader_counts[0] == leader_counts[1] <= 6
 
 
 def _update_task(identifier, *, created_at=None, **changes):
+    """Apply synthetic record changes with CAS and optionally override creation time."""
     from app.demo_mvp import _cas, unpack
     from app.models import Record, Session
 
@@ -316,6 +336,7 @@ def _update_task(identifier, *, created_at=None, **changes):
 
 
 def test_admin_overview_endpoint_matches_python(clean_roster, admin):
+    """The admin overview endpoint must expose Python-equivalent counts and completion metadata."""
     from app import task_trend
     from app.models import Session
 
@@ -337,6 +358,7 @@ def test_admin_overview_endpoint_matches_python(clean_roster, admin):
 
 
 def test_admin_overview_falls_back_when_index_unavailable(clean_roster, admin, monkeypatch):
+    """The overview endpoint must preserve trend/stats when SQL aggregation becomes unavailable."""
     from app import task_trend
 
     pilot_client, client = admin
@@ -348,6 +370,7 @@ def test_admin_overview_falls_back_when_index_unavailable(clean_roster, admin, m
         calls = []
 
         def unavailable(db, days, now_at=None):
+            """Record the requested range and simulate unavailable SQL aggregation."""
             calls.append(days)
             return None
 
@@ -360,6 +383,7 @@ def test_admin_overview_falls_back_when_index_unavailable(clean_roster, admin, m
 
 
 def test_leader_trend_endpoint_matches_python(users):
+    """Leader trend responses must match scoped Python counts and deny employee access."""
     from app import task_trend
     from app.models import Session
 

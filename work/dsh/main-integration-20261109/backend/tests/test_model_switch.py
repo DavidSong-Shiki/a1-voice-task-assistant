@@ -1,4 +1,7 @@
-"""Synthetic model switching; no network, real tasks, or credentials."""
+"""Synthetic model switching; no network, real tasks, or credentials.
+Test model_settings activation and live_model dispatch across providers.
+Temporary settings and budget ledgers use synthetic keys and MockTransport only; failed probes or stale versions must preserve settings.
+"""
 import os
 import json
 import sqlite3
@@ -17,10 +20,12 @@ KEY = 'SYNTHETIC-QWEN-KEY-ab12'
 
 @pytest.fixture(autouse=True)
 def isolated_settings(monkeypatch):
+    """Remove inherited model settings configuration before each test."""
     monkeypatch.delenv('A1_MODEL_SETTINGS_DIR', raising=False)
 
 
 def configure(tmp_path, monkeypatch, model='qwen3.8-flash'):
+    """Save a private synthetic Qwen settings file and return its isolated directory."""
     from app import model_settings
     folder = tmp_path / 'model-settings'
     folder.mkdir(mode=0o700, exist_ok=True)
@@ -34,6 +39,7 @@ def configure(tmp_path, monkeypatch, model='qwen3.8-flash'):
 
 
 def setup_switch(pilot, tmp_path, monkeypatch, *, revision=None, due=None, activate=False, model='qwen3.8-flash'):
+    """Build a synthetic recording lab with optional activation and a Qwen mock transport."""
     lab = setup_live(pilot, tmp_path)
     folder = tmp_path / 'model-settings'
     folder.mkdir(mode=0o700)
@@ -42,6 +48,7 @@ def setup_switch(pilot, tmp_path, monkeypatch, *, revision=None, due=None, activ
         configure(tmp_path, monkeypatch, model)
     calls = []
     def provider(req):
+        """Validate the Qwen dispatch wire request and return a synthetic plan with usage."""
         body = json.loads(req.content); calls.append(body)
         assert str(req.url) == 'https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions'
         assert req.headers['Authorization'] == 'Bearer ' + KEY
@@ -61,19 +68,23 @@ def setup_switch(pilot, tmp_path, monkeypatch, *, revision=None, due=None, activ
 
 
 def rows(lab):
+    """Read budget attempt rows in their recorded start order."""
     with sqlite3.connect(lab['budget_file']) as db:
         db.row_factory = sqlite3.Row
         return list(db.execute('SELECT * FROM attempts ORDER BY started_at'))
 
 
 def body(**kwargs):
+    """Build an overridable synthetic model activation payload."""
     return {'version': 0, 'provider': 'qwen', 'model': 'qwen3.8-flash', 'api_key': KEY, 'key_name': '新 Key', **kwargs}
 
 
 def mock_probe(monkeypatch, *, status=200, timeout=False, revision=None, finish='stop', during=None, non_json=False):
+    """Install a configurable activation transport and return its captured requests."""
     from app import admin_model
     calls = []
     def provider(req):
+        """Validate the activation probe and simulate the configured response or failure."""
         calls.append(req); payload = json.loads(req.content)
         assert str(req.url) == 'https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions'
         assert payload['enable_thinking'] is False and 'thinking' not in payload
@@ -89,6 +100,7 @@ def mock_probe(monkeypatch, *, status=200, timeout=False, revision=None, finish=
 
 
 def test_legacy_recording_wire_and_ledger_unchanged(pilot, tmp_path):
+    """Preserve legacy DeepSeek request fields and ledger accounting."""
     lab = setup_live(pilot, tmp_path)
     assert speak(lab, '请李晓峰完成合成检查，不设截止时间。')['workflow']['state'] == 'succeeded'
     assert set(lab['calls'][0]) == {'model', 'stream', 'thinking', 'temperature', 'max_tokens', 'response_format', 'messages', 'user_id'}
@@ -99,11 +111,13 @@ def test_legacy_recording_wire_and_ledger_unchanged(pilot, tmp_path):
 @pytest.mark.parametrize('model,in_cents,out_cents', [('qwen3.8-flash', 80, 270), ('qwen3.7-plus', 200, 800)])
 @pytest.mark.parametrize('route', ['recording', 'text'])
 def test_qwen_dispatch_and_pricing(pilot, tmp_path, monkeypatch, route, model, in_cents, out_cents):
+    """Use one settings snapshot per dispatch and settle usage with the selected Qwen pricing."""
     lab = setup_switch(pilot, tmp_path, monkeypatch, model=model)
     from app import model_settings
     snapshots = []
     original = model_settings.snapshot
     def snapshot(file):
+        """Capture each settings snapshot while returning the original value unchanged."""
         snap = original(file); snapshots.append(snap); return snap
     monkeypatch.setattr(model_settings, 'snapshot', snapshot)
     text = '请李晓峰完成合成检查，不设截止时间。'
@@ -117,20 +131,24 @@ def test_qwen_dispatch_and_pricing(pilot, tmp_path, monkeypatch, route, model, i
     assert (saved['provider'], saved['requested_model'], saved['response_model'], saved['settings_version']) == ('qwen', model, model, 1)
     row = rows(lab)[0]
     assert json.loads(row['pricing_json']) == {'provider': 'qwen', 'model': model, 'in_cents': in_cents, 'out_cents': out_cents}
+    # Add 99 before integer division to round the token charge up to whole micro-CNY.
     assert row['held_micro_cny'] == (101 * in_cents + 203 * out_cents + 99) // 100
     assert len(lab['c'].get('/api/v1/demo-mvp/tasks').json()['items']) == 1
 
 
 def test_revision_mismatch_never_dispatches(pilot, tmp_path, monkeypatch):
+    """Keep unknown model revisions charged as unknown and create no tasks."""
     lab = setup_switch(pilot, tmp_path, monkeypatch, revision='qwen-unexpected')
     result = speak(lab, '请李晓峰完成合成检查，不设截止时间。')
     assert result['workflow']['code'] == 'MODEL_PROVIDER_REVISION_UNKNOWN'
     assert lab['c'].get('/api/v1/demo-mvp/tasks').json()['items'] == []
+    # An unknown response model retains the conservative reservation because settlement is unverified.
     assert all(row['state'] == 'unknown' and row['held_micro_cny'] == (2_000_000 * 80 + 4096 * 270 + 99) // 100 for row in rows(lab))
 
 
 @pytest.mark.parametrize('damage', ['json', pytest.param('permissions', marks=pytest.mark.skipif(os.name == 'nt', reason='POSIX 权限位；Windows 由部署 NTFS ACL 保护'))])
 def test_invalid_settings_fail_closed(pilot, tmp_path, monkeypatch, damage):
+    """Reject malformed or insecure settings before provider calls or budget reservations."""
     lab = setup_switch(pilot, tmp_path, monkeypatch)
     file = lab['settings_folder'] / 'settings.json'
     if damage == 'json': file.write_text('{broken')
@@ -141,6 +159,7 @@ def test_invalid_settings_fail_closed(pilot, tmp_path, monkeypatch, damage):
 
 
 def test_mixed_legacy_and_qwen_ledger(pilot, tmp_path, monkeypatch):
+    """Retain legacy ledger entries while reserving and settling Qwen usage with explicit pricing."""
     from app import live_model_budget as budget
     lab = setup_live(pilot, tmp_path)
     assert speak(lab, '请李晓峰完成合成检查，不设截止时间。')['workflow']['state'] == 'succeeded'
@@ -155,6 +174,7 @@ def test_mixed_legacy_and_qwen_ledger(pilot, tmp_path, monkeypatch):
 
 
 def test_admin_get_authority_configuration_and_redaction(pilot, tmp_path, monkeypatch):
+    """Require admin configuration and redact key material from uncached status responses."""
     lab = setup_live(pilot, tmp_path); c = lab['c']
     assert c.get(A).status_code == 403
     grant(pilot)
@@ -173,6 +193,7 @@ def test_admin_get_authority_configuration_and_redaction(pilot, tmp_path, monkey
 
 
 def test_activate_then_recording(pilot, tmp_path, monkeypatch):
+    """Persist a verified private activation and use it for the next recording dispatch."""
     from app import model_settings
     lab = setup_switch(pilot, tmp_path, monkeypatch, activate=True); grant(pilot)
     calls = mock_probe(monkeypatch)
@@ -195,6 +216,7 @@ def test_activate_then_recording(pilot, tmp_path, monkeypatch):
     ({'status': 503}, 502, 'MODEL_UNREACHABLE'), ({'revision': 'different'}, 502, 'MODEL_UNREACHABLE'),
     ({'finish': 'length'}, 502, 'MODEL_UNREACHABLE'), ({'non_json': True}, 502, 'MODEL_UNREACHABLE')])
 def test_failed_probe_preserves_settings(pilot, tmp_path, monkeypatch, failure, expected, code):
+    """Leave settings bytes unchanged for every injected activation probe failure."""
     lab = setup_switch(pilot, tmp_path, monkeypatch); grant(pilot)
     file = lab['settings_folder'] / 'settings.json'; before = file.read_bytes()
     mock_probe(monkeypatch, **failure)
@@ -204,6 +226,7 @@ def test_failed_probe_preserves_settings(pilot, tmp_path, monkeypatch, failure, 
 
 
 def test_activation_validation_csrf_and_key_isolation(pilot, tmp_path, monkeypatch):
+    """Validate activation inputs and CSRF before probing and keep selected keys private."""
     lab = setup_switch(pilot, tmp_path, monkeypatch); grant(pilot)
     calls = mock_probe(monkeypatch); c = lab['c']
     for payload, status, code in [
@@ -224,6 +247,7 @@ def test_activation_validation_csrf_and_key_isolation(pilot, tmp_path, monkeypat
 
 
 def test_no_cross_provider_legacy_key(pilot, tmp_path, monkeypatch):
+    """Refuse using an empty Qwen key as a request to reuse the legacy DeepSeek credential."""
     lab = setup_switch(pilot, tmp_path, monkeypatch, activate=True); grant(pilot)
     calls = mock_probe(monkeypatch)
     response = lab['c'].post(A + '/activate', json=body(api_key=''))
@@ -232,11 +256,14 @@ def test_no_cross_provider_legacy_key(pilot, tmp_path, monkeypatch):
 
 
 def test_successful_probe_rechecks_version_under_lock(pilot, tmp_path, monkeypatch):
+    """Reject activation when settings change during an otherwise successful probe."""
     from app import model_settings
     lab = setup_switch(pilot, tmp_path, monkeypatch); grant(pilot)
     def concurrent_update():
+        """Save a competing settings version while activation is awaiting its probe result."""
         value = model_settings.load(); value['version'] += 1
         model_settings.save(value, expected_version=1)
+    # A successful probe does not authorize overwriting settings changed while the request was in flight.
     mock_probe(monkeypatch, during=concurrent_update)
     response = lab['c'].post(A + '/activate', json=body(version=1))
     assert response.status_code == 409 and response.json()['error']['code'] == 'VERSION_CONFLICT'
@@ -244,6 +271,7 @@ def test_successful_probe_rechecks_version_under_lock(pilot, tmp_path, monkeypat
 
 
 def test_admin_password_session_get(configured, tmp_path, monkeypatch):
+    """Permit model status reads through an authenticated admin password session."""
     pilot, _ = configured
     folder = tmp_path / 'model-settings'; folder.mkdir(mode=0o700)
     monkeypatch.setenv('A1_MODEL_SETTINGS_DIR', str(folder))
@@ -258,6 +286,7 @@ def test_admin_password_session_get(configured, tmp_path, monkeypatch):
     ('请李晓峰今天内完成合成检查，但也要明天下班前，哪个都行。', '今天内', 'DUE_CONFLICT'),
     ('请李晓峰等一阵子完成合成检查。', '等一阵子', 'DEADLINE_UNRESOLVED')])
 def test_qualification_conflicting_and_vague_due_never_dispatch(pilot, tmp_path, monkeypatch, route, text, due, code):
+    """Keep conflicting or unresolved deadlines from dispatching on either input route."""
     lab = setup_switch(pilot, tmp_path, monkeypatch, due=due, model='qwen3.7-plus' if code == 'DEADLINE_UNRESOLVED' else 'qwen3.8-flash')
     result = speak(lab, text) if route == 'recording' else final_text(lab['c'], post_text(lab['c'], text))
     assert result['workflow']['code'] == code, result
@@ -265,6 +294,7 @@ def test_qualification_conflicting_and_vague_due_never_dispatch(pilot, tmp_path,
 
 
 def test_deepseek_legacy_key_activation_and_replacement(pilot, tmp_path, monkeypatch):
+    """Activate the legacy key, replace it privately, and preserve DeepSeek ledger semantics."""
     from app import admin_model, model_settings
     lab = setup_live(pilot, tmp_path); grant(pilot)
     folder = tmp_path / 'model-settings'; folder.mkdir(mode=0o700)
@@ -273,6 +303,7 @@ def test_deepseek_legacy_key_activation_and_replacement(pilot, tmp_path, monkeyp
     replacement = 'SYNTHETIC-REPLACEMENT-KEY-cd34'
     calls = []
     def provider(req):
+        """Validate the DeepSeek activation wire fields and return a synthetic successful probe."""
         payload = json.loads(req.content); calls.append(req)
         assert str(req.url) == 'https://api.deepseek.com/chat/completions'
         assert payload['thinking'] == {'type': 'disabled'} and 'enable_thinking' not in payload
@@ -290,6 +321,7 @@ def test_deepseek_legacy_key_activation_and_replacement(pilot, tmp_path, monkeyp
 
 
 def test_first_activation_timeout_does_not_create_settings(pilot, tmp_path, monkeypatch):
+    """Leave the settings directory unconfigured when the first activation probe times out."""
     lab = setup_switch(pilot, tmp_path, monkeypatch, activate=True); grant(pilot)
     mock_probe(monkeypatch, timeout=True)
     response = lab['c'].post(A + '/activate', json=body())

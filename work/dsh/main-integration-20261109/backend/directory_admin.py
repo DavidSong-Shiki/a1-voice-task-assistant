@@ -1,18 +1,19 @@
-"""Explicit operator directory commands, no daemon, login expansion or raw dump.
-
-Run only against an authorized isolated candidate until publication is approved.
-"""
+"""Run explicit owner/corporation-bound directory maintenance commands.
+This CLI provides no daemon, login expansion or raw employee dump.
+Run only against an authorized isolated candidate until publication is approved."""
 import argparse,asyncio,json,os,sys
 from pathlib import Path
 ROOT=Path(__file__).resolve().parent
 sys.path[:0]=[str(ROOT),str(ROOT/'src')]
 
 def configure(args):
+    """Validate installation and owner scope before installing the explicit maintenance environment."""
     from tools.state_cli import validate_state,safe_path,validate_db
     from app.personal_policy import active,scope_hash
     from app.personal_backup import personal_scope
     state,manifest=validate_state(args.state_dir);private=safe_path(args.private_config)
     cfg,policy=active(state,private)
+    # Reject mismatched installations and private files located inside the exportable state tree.
     if policy['instance_id']!=manifest['instance_id'] or private.is_relative_to(state) or safe_path(cfg['app_secret_file']).is_relative_to(state):raise ValueError()
     if cfg['organization_id']!=args.organization_id or scope_hash(cfg)!=args.owner_scope_sha256:raise ValueError()
     with personal_scope(private):validate_db(state/'data/trial.sqlite3',instance_id=manifest['instance_id'])
@@ -25,6 +26,7 @@ def configure(args):
     return cfg
 
 def main():
+    """Dispatch a reviewed directory operation and print a safe result without employee dumps."""
     parser=argparse.ArgumentParser(description='One explicit owner/corp-bound directory operation; never schedules work')
     parser.add_argument('operation',choices=['refresh','status','authorize-all','disable','sync','approve-staged','abandon-sync','rollback-snapshot'])
     parser.add_argument('--state-dir',required=True);parser.add_argument('--private-config',required=True)
@@ -44,8 +46,10 @@ def main():
             if not args.authorization_ref:raise ValueError()
             result=d.authorize_all(authorization_ref=args.authorization_ref,enabled=args.operation=='authorize-all',synthetic=False,max_age_seconds=args.max_age_seconds)
         elif args.operation in ('sync','refresh'):
+            # Directory reads still require explicit operator approval before contacting the provider.
             if not args.approve_readonly:raise ValueError()
             async def once():
+                """Run one directory read or refresh and always close its provider client."""
                 reader=DingTalkDirectoryReader(organization_id=cfg['organization_id'],token_provider=ApplicationToken(cfg))
                 try:
                     if args.operation=='refresh':

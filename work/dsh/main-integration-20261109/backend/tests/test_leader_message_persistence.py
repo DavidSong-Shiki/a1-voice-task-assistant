@@ -1,4 +1,9 @@
-"""Owner-only inbox and attention gestures over durable records."""
+"""Test durable owner-only leader inbox and attention gestures.
+The pilot fixture and synthetic attention seeds provide isolated records for
+both messages and notifications, including a foreign-scope record.
+Pinning and hiding must respect revisions and scope, survive app rebuilds,
+and leave underlying tasks intact.
+"""
 from uuid import uuid4
 
 import pytest
@@ -9,6 +14,7 @@ from test_personal_pilot import pilot
 
 @pytest.mark.parametrize('surface', ['messages', 'notifications'])
 def test_owner_selection_and_pinning_are_durable(pilot, surface):
+    """Persist scoped pin and clear actions across rebuilds while rejecting stale or foreign selections."""
     from app import demo_mvp as m
     from app.models import Session, Record
     from app.personal_auth import user
@@ -31,9 +37,11 @@ def test_owner_selection_and_pinning_are_durable(pilot, surface):
             db.commit()
 
     def read():
+        """Read the currently selected leader message or notification surface."""
         return ok(client.get(endpoint))
 
     def body(action, ids, snap):
+        """Build a bulk action using the revision field required by the selected surface."""
         field = 'revision' if surface == 'messages' else 'expected_revision'
         return {'action': action, 'ids': ids, field: snap['revision'], 'idempotency_key': str(uuid4())}
 
@@ -43,6 +51,7 @@ def test_owner_selection_and_pinning_are_durable(pilot, surface):
     with Session() as db:
         row = db.get(Record, selected)
         foreign = m._new(db, row.kind, {**unpack(row), 'owner_scope_sha256': 'a'*64})
+        # Only owner scope differs, isolating authorization from the copied notice content.
         foreign_id = foreign.id
         db.commit()
     old_cursor = listing(client, limit=1)['next_cursor'] if surface == 'notifications' else None
@@ -88,4 +97,5 @@ def test_owner_selection_and_pinning_are_durable(pilot, surface):
         assert len(fresh) == 1 and fresh[0]['id'] not in {item['id'] for item in initial['items']}
     with Session() as db:
         assert all(db.get(Record, target).kind == 'task' for target in targets)
+        # Clear persists a hidden marker and retains the notice and its underlying task.
         assert unpack(db.get(Record, selected))['hidden'] is True

@@ -1,8 +1,7 @@
-"""Generic bound-leader/new-file approval, separate from TEST transport scope.
-
-Live all-source capture is deliberately not enabled by this module. Metadata
-must arrive from a trusted signed adapter; text cannot grant source authority.
-"""
+"""Bound-leader approval for newly uploaded source files, separate from TEST transport scope.
+Import and snapshot operations use signed bridge metadata and existing business confirmation.
+Live all-source capture is deliberately disabled here; text cannot grant source authority.
+A pagination snapshot alone is not an incremental source event."""
 from datetime import datetime,timezone
 import hashlib
 import re
@@ -18,6 +17,7 @@ from app.batch_contract import instant
 
 
 def register_policy(db,control,user,*,dispatch_mode='source_auto',source_label='已绑定领导听记来源'):
+    """Replace enabled policies for this binding and persist explicit new-file approval."""
     if dispatch_mode not in ('source_auto','human'):raise BridgeError('INVALID_SOURCE_MODE')
     dws_import.bound(db,user,control)
     db.execute(text('BEGIN IMMEDIATE'))
@@ -36,6 +36,7 @@ def register_policy(db,control,user,*,dispatch_mode='source_auto',source_label='
 
 
 def eligible(policy,event,control):
+    """Return the source decision code after checking binding, upload evidence and resource ID."""
     if not policy.get('enabled'):return 'SOURCE_POLICY_DISABLED'
     for key in ('profile_ref','binding_id','generation'):
         if policy.get(key)!=control[key] or event.get(key)!=control[key]:return 'SOURCE_BINDING_UNKNOWN'
@@ -47,6 +48,7 @@ def eligible(policy,event,control):
     uploaded=event.get('uploaded_at')
     if type(uploaded) is not int:return 'SOURCE_TIME_UNVERIFIED'
     if uploaded<policy['effective_at']:return 'SOURCE_BEFORE_ENABLE'
+    # Permit only a five-second future skew, never arbitrary future upload timestamps.
     if uploaded>time.time()+5:return 'SOURCE_TIME_UNVERIFIED'
     resource=event.get('resource_id')
     if type(resource) is not str or not re.fullmatch('[A-Za-z0-9_-]{1,256}',resource):return 'SOURCE_ID_INVALID'
@@ -54,6 +56,7 @@ def eligible(policy,event,control):
 
 
 def cards(db,user,value):
+    """Build confirmation cards only for direct, resolved actions with valid task and deadline evidence."""
     from app.person_resolution import resolve
     result=[]
     for action in value['actions']:
@@ -83,6 +86,7 @@ def cards(db,user,value):
 
 
 def process_import(db,policy_row,envelope,control):
+    """Verify a source event, deduplicate its content and confirm or hold the imported draft."""
     current=load_control(settings.state_dir,settings.instance_id)
     if current['generation']!=control['generation']:raise BridgeError('SOURCE_BINDING_UNKNOWN')
     control=current
@@ -101,6 +105,7 @@ def process_import(db,policy_row,envelope,control):
     if value.get('source_id')!=event['resource_id'] or value.get('profile_ref')!=control['profile_ref'] or value.get('provider_pagination_complete') is not True:
         raise BridgeError('SOURCE_IMPORT_UNVERIFIED')
     digest=hashlib.sha256(value['text'].encode()).hexdigest()
+    # Repeated source IDs are idempotent only if their imported text is unchanged.
     if old:
         saved=unpack(old)
         if saved['text_sha256']!=digest:raise BridgeError('SOURCE_CONTENT_CONFLICT')
@@ -108,6 +113,7 @@ def process_import(db,policy_row,envelope,control):
     record={'created_by':m.actor(user),'policy_id':policy_row.id,'resource_id':event['resource_id'],
             'uploaded_at':event['uploaded_at'],'input_id':draft.id,'text_sha256':digest,
             'state':'pending_review','code':'HUMAN_CONFIRMATION_REQUIRED','confirmation_method':'human_required'}
+    # Re-read both draft and policy under the write transaction before auto-confirming.
     db.commit();db.execute(text('BEGIN IMMEDIATE'));db.refresh(draft);value=unpack(draft)
     db.refresh(policy_row);policy=unpack(policy_row)
     current=load_control(settings.state_dir,settings.instance_id)
@@ -132,6 +138,7 @@ def process_import(db,policy_row,envelope,control):
 
 
 def commit_snapshot(db,policy_row,envelope,control):
+    """Advance the watermark only for a signed complete snapshot of already processed resources."""
     current=load_control(settings.state_dir,settings.instance_id)
     if current['generation']!=control['generation']:raise BridgeError('SOURCE_BINDING_UNKNOWN')
     db.refresh(policy_row)
@@ -145,6 +152,7 @@ def commit_snapshot(db,policy_row,envelope,control):
     if type(snapshot.get('count')) is not int or snapshot['count']!=len(resources):raise BridgeError('SOURCE_SNAPSHOT_INVALID')
     value=unpack(policy_row)
     if type(window_end) is not int or window_end<value['high_watermark'] or window_end>time.time()+5:raise BridgeError('SOURCE_WATERMARK_INVALID')
+    # Advancing the watermark cannot skip a listed resource that has no processed event.
     processed=[unpack(r) for r in db.scalars(select(Record).where(Record.organization_id==m.ORG,Record.kind=='mvp_policy_event'))]
     for resource in resources:
         if not any(v.get('policy_id')==policy_row.id and v['resource_id']==resource for v in processed):raise BridgeError('SOURCE_SNAPSHOT_UNPROCESSED')

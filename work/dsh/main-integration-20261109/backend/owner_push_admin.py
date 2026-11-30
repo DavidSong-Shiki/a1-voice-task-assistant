@@ -1,14 +1,18 @@
-"""One explicit owner-bound outbox operation. Fixed operations, explicit worker only; no shell commands or bulk send."""
+"""Run one explicit owner-bound outbox operation or the explicitly requested worker.
+Delegate sending, queries and recovery to application push modules after scope validation.
+Operations are fixed: no shell commands or bulk send; unknown sends are not retried here."""
 import argparse,asyncio,json,sys
 from pathlib import Path
 ROOT=Path(__file__).resolve().parent;sys.path[:0]=[str(ROOT),str(ROOT/'src')]
 def watch_stop_file(path, stop, interval=1.0):
+ """Signal cooperative worker shutdown when the deployment stop file appears."""
  while not stop.is_set():
   if path.exists():
    stop.set();return
   stop.wait(interval)
 
 def main():
+ """Dispatch a validated fixed push operation or run the cooperative sender worker."""
  p=argparse.ArgumentParser();p.add_argument('operation',choices=['preview','dispatch-one','query-one','retry-failed','recover-sending','run-worker','approve-grant','approve-daily','daily-enable','daily-disable','channel-robot','channel-work'])
  p.add_argument('--state-dir',required=True);p.add_argument('--private-config',required=True);p.add_argument('--organization-id',required=True);p.add_argument('--owner-scope-sha256',required=True)
  p.add_argument('--outbox-id');p.add_argument('--expected-version',type=int);a=p.parse_args()
@@ -23,6 +27,7 @@ def main():
    stop=threading.Event()
    for sig in (signal.SIGTERM,signal.SIGINT):signal.signal(sig,lambda *_:stop.set())
    stop_file=Path(a.state_dir)/'config'/'owner-push-worker.stop'
+   # Honor a deployment drain request even when it predates worker startup.
    if stop_file.exists():stop.set()
    threading.Thread(target=watch_stop_file,args=(stop_file,stop),daemon=True).start()
    result=asyncio.run(run(stop))
@@ -44,6 +49,7 @@ def main():
    if a.operation=='dispatch-one':result=asyncio.run(push.dispatch_one(a.outbox_id,a.expected_version))
    elif a.operation=='query-one':result=asyncio.run(push.query_one(a.outbox_id,a.expected_version))
    elif a.operation=='retry-failed':push.retry_failed(a.outbox_id,a.expected_version);result={'state':'pending','provider_called':False}
+   # An interrupted send has an unknown result; recovery must not silently enqueue a resend.
    else:push.recover_sending(a.outbox_id,a.expected_version);result={'state':'unknown','retry_allowed':False,'provider_called':False}
   print(json.dumps(result,ensure_ascii=False));return 0
  except Exception as error:

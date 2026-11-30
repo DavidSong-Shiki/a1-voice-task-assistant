@@ -1,4 +1,7 @@
-"""Application side of the signed spool. No CLI subprocess or network access."""
+"""Application side of the signed spool, used by minutes-link import routes.
+No CLI subprocess or network access occurs here; the bridge consumes signed files.
+Keep account, generation, source and deadline checks bound to the same attempt.
+"""
 from datetime import datetime, timezone
 import hashlib
 from pathlib import Path
@@ -17,6 +20,7 @@ from app.bridge_protocol import (BridgeError, load_control, publish, read_privat
 
 
 def configuration():
+    """Load a safe bridge configuration, or return None when unavailable."""
     try:
         return load_control(settings.state_dir, settings.instance_id)
     except (BridgeError, OSError, ValueError):
@@ -24,12 +28,14 @@ def configuration():
 
 
 def capabilities():
+    """Describe configured bridge mode without starting an external read."""
     control = configuration()
     return {'enabled': control is not None, 'mode': control['mode'] if control else 'disabled',
             'external_writes': False, 'explicit_source_only': True}
 
 
 def bound(db, user, control):
+    """Require the current leader account and authorization version to match the bridge."""
     row = db.get(Record, control['account_id'])
     if row is not None:
         db.refresh(row)
@@ -42,6 +48,7 @@ def bound(db, user, control):
 
 
 def request_for(value, control):
+    """Build the immutable attempt envelope used in signed spool messages."""
     return {'version': 1, 'instance_id': settings.instance_id,
             'generation': value['bridge_generation'], 'binding_id': value['binding_id'],
             'leader_id': value['created_by']['id'], 'resource_id': value['candidate_resource_id'],
@@ -49,6 +56,7 @@ def request_for(value, control):
 
 
 def check_generation(value, control):
+    """Reject revoked bridge bindings and sources outside the approved resource set."""
     if value['bridge_generation'] != control['generation'] or value['binding_id'] != control['binding_id'] or value['profile_ref'] != control['profile_ref']:
         raise BridgeError('BRIDGE_REVOKED')
     if value['candidate_resource_id'] not in control['allowed_resource_ids']:
@@ -56,18 +64,22 @@ def check_generation(value, control):
 
 
 def cancellation(value, control):
+    """Publish a signed cancellation for the existing authorized attempt."""
     check_generation(value, control)
     root = spool(settings.state_dir)
     publish(root / 'cancel' / (value['attempt_id'] + '.json'), signed(request_for(value, control), control['key']))
 
 
 def emit(value, control):
+    """Publish the same signed read attempt without creating a new attempt identity."""
     check_generation(value, control)
     root = spool(settings.state_dir)
     publish(root / 'requests' / (value['attempt_id'] + '.json'), signed(request_for(value, control), control['key']))
 
 
 def start(db, row, user, body, *, deadline=None):
+    """Claim one authorized import attempt, commit it and publish its spool request."""
+    # Serialize attempt decisions so concurrent requests cannot claim separate reads.
     db.execute(sqltext('BEGIN IMMEDIATE')); db.refresh(row)
     value = unpack(row)
     key, signature, replay = m._request(db, user, 'dws-fetch:' + row.id, body)
@@ -111,6 +123,7 @@ def start(db, row, user, body, *, deadline=None):
 
 
 def actions(text, acquired_at):
+    """Parse imported text into reviewable actions without guessing relative deadlines."""
     from app.demo_rules import parse_demo_text
     from app.batch_contract import normalize_dates
     normalized=normalize_dates(text)
@@ -119,6 +132,7 @@ def actions(text, acquired_at):
     for entry in parsed.get('actions', []):
         relative = bool(re.search(r'今天|明天|后天|本周|下周|星期|周[一二三四五六日天]', entry.get('due_text') or text))
         issues = list(entry.get('issues', []))
+        # Import time is not recording time, so relative dates require human review.
         if relative:
             issues = [v for v in issues if '录入锚点' not in v and '不晚于录入时间' not in v]
             issues.append('原始录音时间未知，相对日期不能按导入时间换算；请人工填写期限')
@@ -133,6 +147,7 @@ def actions(text, acquired_at):
 
 
 def validate_complete(result, value, control):
+    """Validate a complete signed result's binding, transcript limits and acquisition time."""
     if result.get('request') != request_for(value, control) or result.get('profile_ref') != control['profile_ref'] or result.get('mode') != control['mode']:
         raise BridgeError('RESULT_BINDING_MISMATCH')
     if result.get('status') != 'complete' or result.get('code') != 'DWS_READ_COMPLETE':
@@ -161,8 +176,10 @@ def validate_complete(result, value, control):
 
 
 def create_draft(db, row, value, result, control, user):
+    """Reuse or create a content-bound draft from a validated bridge result."""
     metadata, transcript = validate_complete(result, value, control)
     body = transcript['text']; digest = hashlib.sha256(body.encode()).hexdigest()
+    # Bind deduplication to actor and source; a changed transcript must not replace a draft.
     source_key = hashlib.sha256(m.canonical([m.ORG, user['id'], 'dws_minutes', value['candidate_resource_id']]).encode()).hexdigest()
     source = db.scalar(select(Record).where(Record.organization_id == m.ORG, Record.kind == 'mvp_source', Record.dedup == source_key))
     if source:
@@ -205,6 +222,7 @@ def create_draft(db, row, value, result, control, user):
 
 
 def view(db,row,user):
+    """Project import status with the linked draft's current confirmation state."""
     result=m._view(row)
     if result.get('input_id'):
         draft=m._get(db,result['input_id'],'input',user,creator_only=True)
@@ -214,6 +232,8 @@ def view(db,row,user):
 
 
 def reconcile(db, row, user):
+    """Reconcile signed spool progress/results with the existing import attempt."""
+    # Serialize attempt decisions so concurrent requests cannot claim separate reads.
     db.execute(sqltext('BEGIN IMMEDIATE')); db.refresh(row)
     value = unpack(row)
     if not value.get('attempt_id') or value['state'] not in ('queued', 'reading', 'cancelled'):
@@ -225,6 +245,7 @@ def reconcile(db, row, user):
             cancellation(value, control)
             db.commit(); return m._view(row)
         root = spool(settings.state_dir); result_path = root / 'results' / (value['attempt_id'] + '.json')
+        # A result is usable only after signature and original attempt binding checks.
         if result_path.exists():
             result = verified(read_private(result_path), control['key'])
             if (type(result) is not dict or result.get('request') != request_for(value, control)
@@ -274,6 +295,8 @@ def reconcile(db, row, user):
 
 
 def cancel(db, row, user):
+    """Persist cancellation and notify the bridge without retrying the read."""
+    # Serialize attempt decisions so concurrent requests cannot claim separate reads.
     db.execute(sqltext('BEGIN IMMEDIATE')); db.refresh(row)
     value = unpack(row)
     if value.get('input_id') or value['state'] in ('failed', 'cancelled'):

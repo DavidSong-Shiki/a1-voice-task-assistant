@@ -1,8 +1,7 @@
 """Owner-only standing authorization, daily quota and persistent global halt.
-
-No network, scheduler, automatic authorization renewal, or application startup hook.
-All records reuse the existing private business ledger and audit format.
-"""
+Called by the push outbox, worker and explicit operator approval operations.
+Uses the existing private business ledger and audit format, with Shanghai day boundaries.
+No network, scheduler, automatic authorization renewal or application startup hook."""
 import hashlib,json
 from datetime import datetime,date,timezone,timedelta
 from zoneinfo import ZoneInfo
@@ -15,16 +14,28 @@ from app.personal_policy import authorization_commit
 DAY_ZONE=ZoneInfo('Asia/Shanghai')
 
 def push():
+ """Import the push module lazily to share its policy, clock and rejection type."""
  from app import owner_push
  return owner_push
 
-def at():return push().datetime.now(timezone.utc)
-def daily(p):return p.get('mode')=='owner_daily'
-def key():return 'owner-push-control:'+push().context()[3]
-def all_notices(db):return db.scalars(select(Record).where(Record.organization_id==m.ORG,Record.kind=='mvp_notice'))
-def reject(code):raise push().Rejected(code)
+def at():
+ """Return the push clock's current timezone-aware UTC instant."""
+ return push().datetime.now(timezone.utc)
+def daily(p):
+ """Return whether the policy selects owner daily authorization."""
+ return p.get('mode')=='owner_daily'
+def key():
+ """Return the persistent control deduplication key for the active owner."""
+ return 'owner-push-control:'+push().context()[3]
+def all_notices(db):
+ """Return notice-ledger rows in the application's organization."""
+ return db.scalars(select(Record).where(Record.organization_id==m.ORG,Record.kind=='mvp_notice'))
+def reject(code):
+ """Raise the shared definitive push rejection with the supplied code."""
+ raise push().Rejected(code)
 
 def decode_policy(p,raw,cfg,ctl,scope):
+ """Validate a bound daily policy and derive immutable grant and raw-policy hashes."""
  keys={'version','mode','enabled','worker_enabled','authorization_id','owner_scope_sha256','authorization_generation','authorization_configuration_sha256','agent_id','agent_binding_ref','authorization_ref','authorized_after','expires_at','allowed_events','daily_total_limit','daily_role_limits','min_interval_seconds','max_event_age_seconds','accepted_receiver_delivery','member_receiver_delivery'}
  if not keys-{'accepted_receiver_delivery','member_receiver_delivery'}<=set(p) or set(p)-keys or type(p['version']) is not int or p['version']!=3 or p['mode']!='owner_daily':raise ValueError()
  if any(type(p[k]) is not bool for k in ('enabled','worker_enabled')):raise ValueError()
@@ -42,10 +53,12 @@ def decode_policy(p,raw,cfg,ctl,scope):
  if p['expires_at'] is not None:
   end=datetime.fromisoformat(p['expires_at'])
   if end.tzinfo is None or end<=at() or end<=start:raise ValueError()
+ # Operational switches do not alter the immutable allowance approval hash.
  settings={k:v for k,v in p.items() if k not in ('enabled','worker_enabled','accepted_receiver_delivery','member_receiver_delivery')}
  return {**p,'grant_id':p['authorization_id'],'per_role_limit':p['daily_role_limits'],'policy_sha256':hashlib.sha256(raw).hexdigest(),'grant_settings_sha256':hashlib.sha256(m.canonical(settings).encode()).hexdigest(),'code':None if p['enabled'] else 'SWITCH_DISABLED'}
 
 def control(db,*,required=False):
+ """Load validated owner control, refusing to treat a lost ledger as new approval."""
  owner=push().context()[3];identifier=key()
  row=db.scalar(select(Record).where(Record.organization_id==m.ORG,Record.kind=='mvp_notice',Record.dedup==identifier))
  if row:
@@ -72,6 +85,7 @@ def control(db,*,required=False):
  return None,None
 
 def legacy_unknown(db):
+ """Detect unresolved owner attempts or halted grants in older ledger records."""
  _,_,scope,owner=push().context();grant_ids=set();grants=[]
  for r in all_notices(db):
   v=unpack(r)
@@ -82,13 +96,16 @@ def legacy_unknown(db):
  return any(v.get('owner_scope_sha256')==scope or v.get('grant_id') in grant_ids for v in grants)
 
 def assert_owner_not_halted(db):
+ """Reject sending when either current control or historical evidence records a halt."""
  _,v=control(db)
  if v and v['global_halted'] or legacy_unknown(db):reject('OWNER_GLOBAL_HALTED_UNKNOWN')
 
 def blank_control():
+ """Build disabled, unapproved owner control without granting send allowance."""
  return {'owner_push_grant':True,'record_type':'owner_daily_control','owner_stable_id':push().context()[3],'global_halted':False,'daily_enabled':False,'authorization_id':None,'settings_sha256':None,'activation_id':None,'activated_at':None,'last_day':None,'last_claim_at':None,'last_observed_at':None}
 
 def halt_owner(db,outbox,identifier,reason):
+ """Persist an irreversible unknown-result halt without resetting counters."""
  if outbox.get('recipient_stable_id')!=push().context()[3]:reject('UNKNOWN_OWNER_SCOPE_MISMATCH')
  row,v=control(db)
  if row is None:v=blank_control()
@@ -99,11 +116,13 @@ def halt_owner(db,outbox,identifier,reason):
   m._audit(db,'owner_push_global_halted_unknown',{'id':'pilot-owner','role':'leader','name':'本人通知'},key(),{'outbox_id':identifier,'reason':reason,'allowance_preserved':True})
 
 def short_mode_allowed(db):
+ """Reject short-window operations after daily authorization has been established."""
  _,v=control(db)
  if v and v.get('authorization_id'):reject('OWNER_DAILY_MODE_REQUIRED')
 
 def seed_today(db):
  # Initial migration only: verified existing attempts consume today's allowance.
+ """Seed Shanghai-day counters from deduplicated, validated historical attempts."""
  _,_,scope,owner=push().context();current=at();day=current.astimezone(DAY_ZONE).date().isoformat();seen={};grant_counts={};grants=[];last=None
  for row in all_notices(db):
   v=unpack(row)
@@ -133,16 +152,19 @@ def seed_today(db):
  return day,last.isoformat() if last else None
 
 def approved(db,p):
+ """Return control only when its approval matches the current authorization and settings."""
  row,v=control(db,required=True)
  if v.get('authorization_id')!=p['authorization_id'] or v.get('settings_sha256')!=p['grant_settings_sha256']:reject('DAILY_AUTHORIZATION_APPROVAL_REQUIRED')
  return row,v
 
 def _commit(db,p):
+ """Commit only while the authorization gate confirms the exact policy is unchanged."""
  with authorization_commit(m.settings.state_dir):
   if push().policy()[2].get('policy_sha256')!=p['policy_sha256']:reject('DAILY_POLICY_CHANGED')
   db.commit()
 
 def approve():
+ """Approve changed daily settings under the sender lock without resetting history or enabling sends."""
  from app.owner_push_lock import sender_lock
  from app.owner_push_worker import pending_ids
  _,_,p=push().policy()
@@ -163,6 +185,7 @@ def approve():
    _commit(db,p);return {'state':'approved_disabled','daily_enabled':False}
 
 def enable():
+ """Enable an approved daily policy with a fresh activation ID and unchanged allowance."""
  _,_,p=push().policy()
  if not daily(p) or not p['enabled'] or not p['worker_enabled']:reject('DAILY_SWITCH_DISABLED')
  with Session() as db:
@@ -173,6 +196,7 @@ def enable():
   return {'state':'enabled','activation_id':v['activation_id'],'activated_at':v['activated_at']}
 
 def disable(reason='OPERATOR_DISABLED'):
+ """Disable daily sending while retaining its activation history and consumed quota."""
  with Session() as db:
   db.execute(text('BEGIN IMMEDIATE'));row,v=control(db)
   if row is None:return {'state':'disabled','control_initialized':False}
@@ -182,9 +206,11 @@ def disable(reason='OPERATOR_DISABLED'):
   return {'state':'disabled','activation_id':v.get('activation_id')}
 
 def observe_switches(p):
+ """Persist disabled control when policy or worker switches no longer permit daily mode."""
  if not daily(p) or not p['enabled'] or not p.get('worker_enabled'):disable('POLICY_SWITCH_DISABLED')
 
 def activation_snapshot(db):
+ """Return the currently approved active enable period, or None if unavailable."""
  _,_,p=push().policy()
  if not daily(p) or not p['enabled'] or not p['worker_enabled']:return None
  try:
@@ -193,6 +219,7 @@ def activation_snapshot(db):
  except push().Rejected:return None
 
 def eligible_event(db,p,outbox,event):
+ """Require the event and outbox to belong to the current daily enable period."""
  assert_owner_not_halted(db);_,v=approved(db,p)
  if not v['daily_enabled']:reject('DAILY_DISABLED')
  if not outbox.get('daily_activation_id') or outbox['daily_activation_id']!=v.get('activation_id'):reject('EVENT_NOT_IN_ACTIVE_ENABLE_PERIOD')
@@ -200,11 +227,13 @@ def eligible_event(db,p,outbox,event):
  _clock(v)
 
 def _clock(v,instant=None):
+ """Reject UTC or Shanghai-day clock regression against persisted observations."""
  current=instant or at()
  if v.get('last_observed_at') and current<datetime.fromisoformat(v['last_observed_at']):reject('OWNER_DAILY_CLOCK_REGRESSION')
  if v.get('last_day') and current.astimezone(DAY_ZONE).date().isoformat()<v['last_day']:reject('OWNER_DAILY_CLOCK_REGRESSION')
 
 def quota(db,p,role,*,instant=None):
+ """Return validated daily counters and control after checking limits and send spacing."""
  assert_owner_not_halted(db);control_row,v=approved(db,p)
  if not v['daily_enabled']:reject('DAILY_DISABLED')
  current=instant or at();_clock(v,current);day=current.astimezone(DAY_ZONE).date().isoformat();identifier=key()+':day:'+day
@@ -213,6 +242,7 @@ def quota(db,p,role,*,instant=None):
   q=unpack(row)
   if q.get('record_type')!='owner_daily_quota' or q.get('owner_stable_id')!=v['owner_stable_id'] or q.get('day')!=day or type(q.get('used_total')) is not int or q['used_total']<0 or type(q.get('used_by_role')) is not dict or set(q['used_by_role'])!={'employee','leader'} or any(type(n) is not int or n<0 for n in q['used_by_role'].values()) or sum(q['used_by_role'].values())!=q['used_total']:reject('DAILY_QUOTA_INVALID')
  else:
+  # A missing already-observed day is ledger loss, not a fresh zero allowance.
   if v.get('last_day') and v['last_day']>=day:reject('DAILY_QUOTA_MISSING')
   q={'owner_push_grant':True,'record_type':'owner_daily_quota','owner_stable_id':v['owner_stable_id'],'day':day,'timezone':'Asia/Shanghai','used_total':0,'used_by_role':{'employee':0,'leader':0}}
  if q['used_total']>=p['daily_total_limit'] or q['used_by_role'][role]>=p['daily_role_limits'][role]:reject('OWNER_DAILY_LIMIT_REACHED')
@@ -220,6 +250,8 @@ def quota(db,p,role,*,instant=None):
  return control_row,v,row,q,identifier
 
 def consume(db,p,role):
+ """Persist one role's daily attempt and clock observations in the caller's transaction."""
+ # Quota and control advance together inside the sender's claim transaction.
  current=at();c,v,row,q,identifier=quota(db,p,role,instant=current);q['used_total']+=1;q['used_by_role'][role]+=1
  if row:m._cas(db,row,row.version,q)
  else:m._new(db,'mvp_notice',q,identifier)
@@ -227,6 +259,7 @@ def consume(db,p,role):
  return {'mode':'owner_daily','daily_day':q['day'],'reserved_at':current.isoformat()}
 
 def summary(db,p):
+ """Project daily control, counters and blocking reasons without granting allowance."""
  result={'enabled':False,'global_halted':False,'timezone':'Asia/Shanghai'}
  try:
   _,v=control(db)
@@ -253,4 +286,5 @@ def summary(db,p):
 
 
 def claim_fields(p):
+ """Return mode and Shanghai-day metadata for a persisted send attempt."""
  return {'mode':p.get('mode','short_window'),'daily_day':at().astimezone(DAY_ZONE).date().isoformat() if daily(p) else None}

@@ -1,4 +1,6 @@
-"""Serial loopback ASR probe; JSONL contains metadata only."""
+"""Probe the local authenticated ASR service serially and report latency percentiles.
+The operator supplies audio and a token file; redirects and environment proxies are refused.
+JSONL evidence contains metadata only, never transcript text or credentials."""
 import argparse
 from collections import Counter
 from datetime import datetime, timezone
@@ -14,11 +16,14 @@ import urllib.request
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Refuse redirects so authenticated probes stay on the intended endpoint."""
     def redirect_request(self, req, fp, code, msg, headers, newurl):
+        """Decline creation of a redirected request."""
         return None
 
 
 def main():
+    """Run serial audio probes and periodic health checks, writing metadata and aggregate timings."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--port', type=int, required=True)
     parser.add_argument('--token-file', type=Path, required=True)
@@ -36,6 +41,7 @@ def main():
     payload = args.audio.read_bytes()
     headers = {'X-A1-ASR-Token': token, 'Content-Type': args.content_type,
                'X-A1-Audio-SHA256': hashlib.sha256(payload).hexdigest()}
+    # Keep the token on loopback by disabling proxies and automatic redirects.
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
     failures = Counter()
     totals = []
@@ -43,6 +49,7 @@ def main():
     with args.out.open('w', encoding='utf-8') as output:
         for i in range(1, args.count + 1):
             probes = [('POST', '/v1/transcribe')]
+            # Sample readiness periodically without adding a health request to every transcription.
             if i % 50 == 0:
                 probes.append(('GET', '/healthz'))
             for method, path in probes:
@@ -83,6 +90,8 @@ def main():
                 time.sleep(args.interval)
     totals.sort()
     def percentile(fraction):
+        """Return the nearest-rank latency percentile, or None when no timings were collected."""
+        # Nearest-rank percentiles select an observed latency instead of interpolating synthetic timings.
         return totals[max(0, math.ceil(len(totals) * fraction) - 1)] if totals else None
     print(json.dumps({'success': succeeded, 'failures_by_code': dict(failures),
                       'p50_total_seconds': percentile(.5), 'p95_total_seconds': percentile(.95)}, sort_keys=True))

@@ -16,6 +16,7 @@ from test_personal_pilot import pilot
 
 
 def test_member_full_open_bridge(pilot):
+    """Serve an opt-in member/admin preview with role switching and seeded task lifecycle states."""
     from test_admin_center import grant as enable_admin
     from test_admin_delegate_grant import prepare_real_directory
     from test_leader_console import ok
@@ -34,6 +35,7 @@ def test_member_full_open_bridge(pilot):
     enable_admin(pilot)
 
     def login_as(native):
+        """Create a logged-in test client for the selected synthetic native identity."""
         pilot.identity = {'organization_id': pilot.cfg['organization_id'], 'user_id': native}
         client, response = pilot.login()
         assert response.status_code == 200, response.text
@@ -50,6 +52,7 @@ def test_member_full_open_bridge(pilot):
     ok(owner.patch('/api/v1/admin/members/' + stopped, json={'version': 0, 'enabled': False}))
 
     def assign(client, assignee, title, due=None):
+        """Create a task using current directory revisions and return its resource identifier."""
         people_result = ok(client.get('/api/v1/leader/employees?page_size=100'))
         body = {'idempotency_key': uuid4().hex, 'title': title,
                 'assignee_id': assignee, 'no_due': due is None,
@@ -100,10 +103,13 @@ def test_member_full_open_bridge(pilot):
     assert admin.is_dir(), admin
 
     class Handler(BaseHTTPRequestHandler):
+        """Serve built preview assets and forward requests to the isolated test application."""
         def log_message(self, *_):
+            """Suppress the HTTP server access log for this synthetic preview."""
             pass
 
         def respond(self, status, body, content_type='application/json', extra=None):
+            """Write a complete uncached response with the supplied body and headers."""
             self.send_response(status)
             self.send_header('Content-Type', content_type)
             self.send_header('Content-Length', str(len(body)))
@@ -114,7 +120,9 @@ def test_member_full_open_bridge(pilot):
             self.wfile.write(body)
 
         def static(self, root, relative):
+            """Serve files confined to the selected build directory, with an index fallback."""
             target = (root / unquote(relative).lstrip('/')).resolve()
+            # Resolve before containment checking so encoded traversal cannot escape the build root.
             if not target.is_relative_to(root.resolve()):
                 self.respond(403, b'{}')
                 return
@@ -124,6 +132,7 @@ def test_member_full_open_bridge(pilot):
                          mimetypes.guess_type(target.name)[0] or 'application/octet-stream')
 
         def do_GET(self):
+            """Serve preview assets, evidence, or an API response according to the request path."""
             parsed = urlsplit(self.path)
             path = parsed.path
             if path == '/__health':
@@ -154,9 +163,11 @@ def test_member_full_open_bridge(pilot):
             self.respond(404, b'{}')
 
         def do_POST(self):
+            """Handle preview controls or forward a POST request to the test application."""
             parsed = urlsplit(self.path)
             if parsed.path == '/__stop':
                 self.respond(200, b'{"stopped":true}')
+                # Shutdown must run outside the serving thread to avoid waiting on itself.
                 threading.Thread(target=server.shutdown, daemon=True).start()
                 return
             if parsed.path == '/__role':
@@ -173,17 +184,21 @@ def test_member_full_open_bridge(pilot):
             self.respond(404, b'{}')
 
         def do_PATCH(self):
+            """Forward a PATCH request to the isolated test application."""
             self.api()
 
         def do_DELETE(self):
+            """Forward a DELETE request to the isolated test application."""
             self.api()
 
         def api(self):
+            """Forward an API request under the shared client lock and record its response status."""
             if not self.path.startswith('/api/'):
                 self.respond(404, b'{}')
                 return
             body = self.rfile.read(int(self.headers.get('Content-Length', '0')))
             headers = {'Content-Type': self.headers.get('Content-Type', 'application/json')}
+            # Serialize use of the shared test client and its mutable session cookies.
             with lock:
                 response = clients[state['active']].request(
                     self.command, self.path, content=body or None, headers=headers)

@@ -1,8 +1,8 @@
-"""Full-open member access: directory members log in, own tasks only.
-
-All identities, directories, policies and outbox rows are synthetic and live in
-an isolated temporary state directory.  No provider, DingTalk API or worker is
-contacted.
+"""Test full-open directory member login and identity-scoped task access.
+The members fixture supplies a paginated fake directory and fallback profiles.
+All identities, directories, policies, and outbox rows use isolated synthetic state.
+No provider, DingTalk API, or worker is contacted; member task and inbox access
+must remain scoped to the current identity across auth, leader, employee, and admin APIs.
 """
 import asyncio
 from uuid import uuid4
@@ -29,28 +29,35 @@ PEOPLE = [
 
 @pytest.fixture
 def members(pilot):
+    """Build isolated member identities, a fake directory, and an app with fallback profiles."""
     from app import demo_mvp as m, enterprise_directory as d
 
     people = [(pilot.cfg['owner_user_id'], '合成本人')] + PEOPLE
 
     class Directory:
+        """Supply synthetic department and member pages without contacting the directory service."""
         evidence_kind = 'dingtalk_readonly'
         organization_id = pilot.cfg['organization_id']
 
         async def children(self, parent):
+            """Expose one synthetic department beneath the root only."""
             return [{'dept_id': 2, 'parent_id': 1, 'name': '合成部门'}] if parent == '1' else []
 
         async def members(self, department, cursor):
+            """Return one synthetic directory member per page with a next cursor."""
             values = ([{'userid': userid, 'name': name, 'dept_id_list': [2], 'active': True}
                        for userid, name in people] if department == '2' else [])
             return {'list': values[cursor:cursor + 1], 'has_more': cursor + 1 < len(values),
                     'next_cursor': cursor + 1 if cursor + 1 < len(values) else None}
 
+    # Only the fake directory uses the production-shaped evidence path; all identities remain synthetic.
     d.authorize_all(authorization_ref='synthetic:member-full-open', synthetic=False)
     asyncio.run(d.sync(Directory()))
 
     class Profile:
+        """Provide unavailable-profile responses so directory names remain the display fallback."""
         async def get(self, cfg, ctl, *, fallback):
+            """Return an unavailable profile using the caller-supplied display name."""
             return {'nickname': None, 'display_name': fallback, 'avatar_url': None,
                     'source': 'unavailable', 'synced_at': None, 'fallback_reason': 'PROFILE_UNAVAILABLE'}
 
@@ -63,6 +70,7 @@ def members(pilot):
 
 
 def login(lab, native):
+    """Log in as the requested native identity and return the authenticated client."""
     cfg = lab['pilot'].cfg
     lab['pilot'].identity = {'organization_id': cfg['organization_id'], 'user_id': native}
     client, response = lab['pilot'].login()
@@ -71,6 +79,7 @@ def login(lab, native):
 
 
 def attempt(lab, native, *, organization=None):
+    """Attempt a fresh login for an identity or organization without requiring success."""
     cfg = lab['pilot'].cfg
     lab['pilot'].identity = {'organization_id': organization or cfg['organization_id'],
                              'user_id': native}
@@ -80,6 +89,7 @@ def attempt(lab, native, *, organization=None):
 
 
 def set_policy(lab, identifier, enabled=True):
+    """Persist an explicit member policy under the synthetic administrator's scope."""
     from app.admin_center import _cfg_scope, _policy_row, _save_policy
     from app import demo_mvp as m
     with m.Session() as db:
@@ -92,6 +102,7 @@ def set_policy(lab, identifier, enabled=True):
 
 
 def assign(client, assignee, title):
+    """Create a no-deadline assignment using current roster and authorization revisions."""
     people = ok(client.get(L + '/employees?page_size=100'))
     revisions = {k: people[k] for k in ('roster_revision', 'authorization_revision')}
     response = ok(client.post(L + '/assignments', json={
@@ -101,6 +112,7 @@ def assign(client, assignee, title):
 
 
 def notices(**match):
+    """Return persisted synthetic notice payloads matching every requested field."""
     from app import demo_mvp as m
     from app.models import Record, Session
     from app.service import unpack
@@ -111,6 +123,7 @@ def notices(**match):
 
 
 def test_member_login_scope_labels_and_closed_surfaces(members):
+    """Expose member scope labels and own resources while refusing admin and push surfaces."""
     lab = members
     a = lab['ids']['MEMBER-A']
     client = login(lab, 'MEMBER-A')
@@ -146,6 +159,7 @@ def test_member_login_scope_labels_and_closed_surfaces(members):
 
 
 def test_member_login_refused_absent_synthetic_disabled_and_other_corp(members, monkeypatch):
+    """Reject absent identities, synthetic directory snapshots, disabled members, and other organizations."""
     lab = members
     from app import enterprise_directory as d
 
@@ -155,6 +169,7 @@ def test_member_login_refused_absent_synthetic_disabled_and_other_corp(members, 
     original = d.current
 
     def synthetic(db, **kwargs):
+        """Flag the current fake directory snapshot as synthetic to exercise login rejection."""
         cfg, user, ctl, value = original(db, **kwargs)
         value = dict(value)
         value['synthetic'] = True
@@ -174,6 +189,7 @@ def test_member_login_refused_absent_synthetic_disabled_and_other_corp(members, 
 
 
 def test_member_session_revoked_after_disable_and_directory_absence(members, monkeypatch):
+    """Recheck active sessions against member policy and current directory presence."""
     lab = members
     from app import enterprise_directory as d
 
@@ -195,6 +211,7 @@ def test_member_session_revoked_after_disable_and_directory_absence(members, mon
     original = d.current
 
     def without_member(db, **kwargs):
+        """Remove the current member from a copied directory snapshot to simulate lost access."""
         cfg, user, ctl, value = original(db, **kwargs)
         payload = dict(value['payload'])
         payload['employees'] = {k: v for k, v in payload['employees'].items() if k != identifier}
@@ -208,6 +225,7 @@ def test_member_session_revoked_after_disable_and_directory_absence(members, mon
 
 
 def test_scope_isolation_between_two_members(members):
+    """Restrict task mutations and attachments to the appropriate creator or assignee scope."""
     lab = members
     a = lab['ids']['MEMBER-A']
     b = lab['ids']['MEMBER-B']
@@ -220,6 +238,7 @@ def test_scope_isolation_between_two_members(members):
     b_to_c, _ = assign(cb, c, '乙派给丙')
 
     cc = login(lab, 'MEMBER-C')
+    # The assignee may read an attachment; creator-only deletion must remain protected.
     attachment_url, staged = upload(ca, L, {'id': a_to_b})
     assert staged.status_code == 200, staged.text
     assert ca.get(attachment_url).content
@@ -263,6 +282,7 @@ def test_scope_isolation_between_two_members(members):
 
 
 def test_member_leader_inbox_remains_own_scope(members):
+    """Allow leader inbox reads and receipts only for the member's own notice IDs."""
     lab = members
     b = lab['ids']['MEMBER-B']
     ca = login(lab, 'MEMBER-A')
@@ -291,6 +311,7 @@ def test_member_leader_inbox_remains_own_scope(members):
 
 
 def test_member_mutual_assignment_and_assignee_validation(members):
+    """Allow member assignments to valid recipients and reject unknown or disabled assignees."""
     lab = members
     a = lab['ids']['MEMBER-A']
     b = lab['ids']['MEMBER-B']
@@ -324,6 +345,7 @@ def test_member_mutual_assignment_and_assignee_validation(members):
 
 @pytest.mark.usefixtures('visibility_fake')
 def test_owner_and_delegate_behaviour_unchanged(members):
+    """Preserve owner and delegate roles while enforcing policy disable and grant revocation."""
     lab = members
     a = lab['ids']['MEMBER-A']
     b = lab['ids']['MEMBER-B']
@@ -377,6 +399,7 @@ def test_owner_and_delegate_behaviour_unchanged(members):
 
 @pytest.mark.usefixtures('visibility_fake')
 def test_directory_page_is_integer_and_member_not_limited_by_another_delegate(members):
+    """Return integer page numbers without narrowing ordinary members to another delegate's scope."""
     lab = members
     a = lab['ids']['MEMBER-A']
     b = lab['ids']['MEMBER-B']
@@ -406,6 +429,7 @@ def test_directory_page_is_integer_and_member_not_limited_by_another_delegate(me
 
 
 def test_member_notification_switch_off_default_and_on(members):
+    """Keep inbox delivery enabled while gating external outboxes behind the member receiver switch."""
     lab = members
     a = lab['ids']['MEMBER-A']
     b = lab['ids']['MEMBER-B']
@@ -439,6 +463,7 @@ def test_member_notification_switch_off_default_and_on(members):
 
 
 def test_login_rate_limit_is_per_identity_not_only_peer(members):
+    """Throttle the eleventh login attempt for the same synthetic identity."""
     lab = members
     statuses = []
     for _index in range(11):
@@ -449,6 +474,7 @@ def test_login_rate_limit_is_per_identity_not_only_peer(members):
     assert 'AUTH_THROTTLED' in statuses[10][1]
 
 def test_open_member_access_tool_is_dry_run_by_default_and_keeps_explicit_stops(members):
+    """Open default member access only on apply and preserve explicit member disable policies."""
     lab = members
     pilot = lab['pilot']
     a = lab['ids']['MEMBER-A']
@@ -462,6 +488,7 @@ def test_open_member_access_tool_is_dry_run_by_default_and_keeps_explicit_stops(
     set_policy(lab, c, enabled=False)
 
     def run(*extra):
+        """Run the access-opening CLI against this fixture's state and parse its successful JSON result."""
         import json as jsonlib
         import os as oslib
         import subprocess
@@ -483,6 +510,7 @@ def test_open_member_access_tool_is_dry_run_by_default_and_keeps_explicit_stops(
         assert result.returncode == 0, (result.stdout, result.stderr)
         return jsonlib.loads(result.stdout.strip().splitlines()[-1])
 
+    # The CLI must preview first and preserve explicit stops when apply opens default access.
     dry = run()
     assert dry['state'] == 'dry_run' and dry['changed'] is False
     assert dry['require_approval'] is True and dry['present_members'] == 4
@@ -506,6 +534,7 @@ def test_open_member_access_tool_is_dry_run_by_default_and_keeps_explicit_stops(
 
 
 def submit_for_review(client, task):
+    """Acknowledge if needed and submit a complete synthetic artifact for acceptance."""
     if task.get('receipt', {}).get('state') == 'acknowledged':
         ack = task
     else:
@@ -521,6 +550,7 @@ def submit_for_review(client, task):
 
 
 def test_member_creator_reviews_own_task_and_other_members_are_refused(members):
+    """Allow only the task creator to accept once, with stale-version rejection and a durable receipt."""
     lab = members
     a = lab['ids']['MEMBER-A']
     b = lab['ids']['MEMBER-B']
@@ -540,6 +570,7 @@ def test_member_creator_reviews_own_task_and_other_members_are_refused(members):
     # hidden exactly like any other foreign task.
     assert cb.post(L + '/tasks/' + task_id + '/review', json=body).status_code == 404
     assert cc.post(L + '/tasks/' + task_id + '/review', json=body).status_code == 404
+    # Only the creator may review, and even that identity must supply the current version.
     stale = ca.post(L + '/tasks/' + task_id + '/review', json={
         **body, 'version': original['version'] - 1})
     assert stale.status_code == 409 and stale.json()['error']['code'] == 'VERSION_CONFLICT'
@@ -555,6 +586,7 @@ def test_member_creator_reviews_own_task_and_other_members_are_refused(members):
 
 
 def test_member_creator_review_return_archive_and_repeat_guard(members):
+    """Allow return and resubmission while refusing repeated or archived-task review."""
     lab = members
     a = lab['ids']['MEMBER-A']
     b = lab['ids']['MEMBER-B']

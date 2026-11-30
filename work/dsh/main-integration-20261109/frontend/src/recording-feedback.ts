@@ -1,4 +1,9 @@
+/**
+ * Maps recording workflow codes and phases to workbench recovery guidance.
+ * Labels explain server state without selecting recipients or moving deadlines.
+ */
 // Guidance describes recovery only; it never chooses a recipient or deadline.
+/** Recovery guidance keyed by server codes; editing remains an explicit user action. */
 export const recordingGuidance:Record<string,{title:string;text:string;edit?:boolean}>={
   NATIVE_AUDIO_DOWNLOAD_FAILED:{title:'录音上传失败，请重新录一次',text:'钉钉音频暂时无法下载。'},
   NATIVE_AUDIO_TICKET_UNAVAILABLE:{title:'钉钉录音暂不可用',text:'鉴权服务暂时不可用，请稍后重试。'},
@@ -21,7 +26,9 @@ export const recordingGuidance:Record<string,{title:string;text:string;edit?:boo
   PROVIDER_RESULT_UNKNOWN:{title:'处理结果待核对',text:'服务未返回可核对的结果。请先刷新状态并查看关联任务，不要重复提交。'},
   LEGACY_RECORDING_NOT_QUEUED:{title:'历史录音未自动处理',text:'这条录音没有进入自动处理流程。请先检查关联结果，再决定是否编辑指令。',edit:true},
 };
+/** Human-readable workflow phases used by the recording status renderer. */
 export const recordingPhases:Record<string,string>={queued:'等待处理',transcribing:'正在转写录音',extracting:'正在识别人员、事项和时间',applying:'正在校验并处理指令',complete:'处理完成'};
+/** Return a recording status label with validated queue positions and resolved-item state. */
 export function recordingStatus(flow?:{state:string;phase?:string|null;queue_position?:number;code?:string|null}) {
   if(flow?.code==='ATTENTION_RESOLVED_BY_ITEMS')return '已按条下派';
   if(flow?.state==='processing'&&flow.phase==='queued'&&typeof flow.queue_position==='number'&&Number.isInteger(flow.queue_position)&&flow.queue_position>=0)return flow.queue_position===0?'即将开始处理':`排队中，前面还有 ${flow.queue_position} 条`;

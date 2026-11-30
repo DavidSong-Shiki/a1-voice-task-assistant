@@ -1,4 +1,9 @@
-"""Authorized fuzzy rules over fictional names and isolated synthetic providers."""
+"""Test authorized fuzzy pronunciation rules with fictional directory names.
+install and flow provide fresh pilot state, synthetic directory data and fake
+speech/model results; direct phonetic helpers check dictionary boundaries.
+Automatic binding requires rule-specific uniqueness and compatible evidence;
+company ambiguity must include people excluded from assignable candidates.
+"""
 import pytest
 from sqlalchemy import select
 from test_homophone_auto_rule import install
@@ -17,6 +22,7 @@ from test_leader_console import ok
  ('张安','张昂',None),
 ])
 def test_fuzzy_boundaries(mention,name,basis):
+ """Match only the parameterized pronunciation combinations permitted by the fuzzy rule."""
  from app.person_phonetics import fuzzy_basis
  assert fuzzy_basis(mention,name)==basis
 
@@ -29,6 +35,7 @@ def test_fuzzy_boundaries(mention,name,basis):
  ('张芳',('张帆','张访'),'张帆','near_nasal_retroflex_unique_id_auto'),
 ])
 def test_automatic_and_priority(pilot,mention,names,expected,rule):
+ """Create one task with the expected priority rule and automatic-binding audit."""
  install(pilot,names)
  c,r,calls,_=flow(pilot,'请'+mention+'完成合成检查，不设截止时间。',mention)
  assert r['workflow']['state']=='succeeded',r['workflow']
@@ -49,6 +56,7 @@ def test_automatic_and_priority(pilot,mention,names,expected,rule):
  ('张安',('张昂','测试别名'),{'张昂'}),
 ])
 def test_manual_candidates(pilot,mention,names,expected):
+ """Expose the expected candidate names without creating a task when selection is required."""
  install(pilot,names)
  c,r,calls,_=flow(pilot,'请'+mention+'完成合成检查，不设截止时间。',mention)
  assert r['workflow']['code']=='PERSON_SELECTION_REQUIRED' and r['instruction'] is None
@@ -58,6 +66,7 @@ def test_manual_candidates(pilot,mention,names,expected):
 
 
 def test_fh_plus_tone_never_automatically_assigns(pilot):
+ """Keep combined initial and tone differences out of automatic assignment."""
  install(pilot,('方敏','测试别名'))
  c,r,calls,_=flow(pilot,'请黄明完成合成检查，不设截止时间。','黄明')
  assert r['workflow']['state']=='needs_attention' and r['instruction'] is None
@@ -65,6 +74,7 @@ def test_fh_plus_tone_never_automatically_assigns(pilot):
 
 
 def test_wrong_department_never_automatically_assigns(pilot):
+ """Prevent automatic assignment when the spoken department does not match."""
  install(pilot,('张威','测试别名'))
  c,r,calls,_=flow(pilot,'请合成空部门张伟完成合成检查，不设截止时间。','张伟')
  assert r['workflow']['state']=='needs_attention' and r['instruction'] is None
@@ -80,6 +90,7 @@ def test_wrong_department_never_automatically_assigns(pilot):
 
 
 def test_candidate_only_initials_and_priority_readings():
+ """Distinguish suggestion-only initial changes from higher-priority pronunciation rules."""
  from app.person_phonetics import identity_basis,near_basis,suggestion_basis,fuzzy_basis,RULE_VERSION
  for mention,name in [('饶静','劳静'),('刘洋','牛洋')]:
   assert near_basis(mention,name) is None
@@ -91,6 +102,7 @@ def test_candidate_only_initials_and_priority_readings():
 
 
 def test_relaxed_basis_boundaries():
+ """Limit relaxed matching by initial pair, name length and dictionary compatibility."""
  from app.person_phonetics import relaxed_basis,fuzzy_basis,identity_basis,suggestion_basis
  assert relaxed_basis('饶静','劳静')=='near_rl'
  assert relaxed_basis('刘洋','牛洋') is None
@@ -103,6 +115,7 @@ def test_relaxed_basis_boundaries():
 
 
 def test_toneless_homophone_unique_auto(pilot):
+ """Automatically bind a unique permitted toneless homophone and audit the active rule version."""
  from app.person_phonetics import RULE_VERSION
  install(pilot,('徐诗','测试别名'))
  c,r,calls,_=flow(pilot,'请许世完成合成检查，不设截止时间。','许世')
@@ -119,6 +132,7 @@ def test_toneless_homophone_unique_auto(pilot):
 
 @pytest.mark.parametrize('other',['劳景','饶佳'])
 def test_rl_not_unique_requires_selection(pilot,other):
+ """Require selection when a second relaxed or edit-distance candidate prevents uniqueness."""
  from app.person_phonetics import relaxed_basis,suggestion_basis
  from app.local_person_candidates import distance
  if other=='劳景':
@@ -134,6 +148,7 @@ def test_rl_not_unique_requires_selection(pilot,other):
 
 
 def test_rl_auto_blocked_when_model_uncertain(pilot,tmp_path):
+ """Require explicit selection for a relaxed match when the model marks the person uncertain."""
  from test_live_model_author import setup_live,speak
  from test_recording_dispatch_coverage import action,plan
  text='请饶静完成合成检查，不设截止时间。'
@@ -156,6 +171,7 @@ def test_rl_auto_blocked_when_model_uncertain(pilot,tmp_path):
 
 
 def test_relaxed_department_mismatch_not_auto(pilot):
+ """Reject relaxed binding when department evidence conflicts with the directory."""
  install(pilot,('劳静','测试别名'))
  text='请合成空部门饶静完成合成检查，不设截止时间。'
  c,r,calls,_=flow(pilot,text,'饶静',department_mention='合成空部门')
@@ -176,6 +192,7 @@ def test_relaxed_department_mismatch_not_auto(pilot):
  ('许世','徐诗','许佳'),
 ])
 def test_relaxed_counts_company_not_assignable_only(pilot,mention,target,other):
+ """Count disabled company identities for ambiguity without exposing them as assignable candidates."""
  from app.models import Session
  from app.directory_recipients import current_roster
  from app.local_person_candidates import distance
@@ -191,6 +208,7 @@ def test_relaxed_counts_company_not_assignable_only(pilot,mention,target,other):
  with Session() as db:
   roster=current_roster(db)
   assert blocked not in {p['id'] for p in roster['people']}
+  # Disabled assignment permission must not erase an identity from company-wide ambiguity checks.
   assert blocked in {p['id'] for p in roster['company_people']}
   assert all(set(p)=={'id','name','aliases'} for p in roster['company_people'])
  c,r,calls,_=flow(pilot,'请'+mention+'完成合成检查，不设截止时间。',mention)
@@ -203,6 +221,7 @@ def test_relaxed_counts_company_not_assignable_only(pilot,mention,target,other):
 
 
 def test_relaxed_basis_dictionary_possible_readings():
+ """Accept permitted dictionary readings without treating them as verified personal pronunciations."""
  from app.person_phonetics import relaxed_basis
  # 字典可能读音匹配，不是经核实的人名发音。
  assert relaxed_basis('若静','乐静')=='near_rl'

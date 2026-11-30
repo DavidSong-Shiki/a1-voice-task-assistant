@@ -1,4 +1,7 @@
-"""Owner-scoped internal automation and atomic updates. No provider by default."""
+"""Owner-scoped recording automation and atomic instruction updates for the workbench.
+Audio upload queues work; guarded ASR and model checkpoints feed person selection and confirmation.
+No provider is enabled by default; preserve source hashes, authorization and resource versions.
+Recovery must not repeat a persisted provider claim whose result is missing."""
 import asyncio,copy,re,time,threading,unicodedata
 from datetime import datetime,timezone
 from fastapi import Depends
@@ -14,6 +17,7 @@ from app.personal_policy import authorization_commit
 from app.directory_recipients import RecipientKeyed
 
 class Instruction(RecipientKeyed):
+    """Validate instruction text, recording version and related resource version anchors."""
     version:int=Field(ge=1)
     input_version:int|None=None
     resource_versions:dict[str,int]=Field(default_factory=dict)
@@ -23,6 +27,7 @@ TERMINAL={'cancelled','blocked','succeeded','needs_attention','failed','unknown'
 EDITABLE={'open','in_progress','returned'}
 
 def capability(adapter=None,analyzer=None):
+    """Describe configured providers, live-model budget gates and bounded processing timings."""
     live=getattr(analyzer,'evidence_kind',None)=='live_model_transcript'
     budget_status=analyzer.status() if live else None
     return {'instruction_update_enabled':True,'scope':'workbench_only','notifications_enabled':False,
@@ -33,6 +38,7 @@ def capability(adapter=None,analyzer=None):
             'polling_budget':{'interval_ms':1500,'max_reads':120,'max_seconds':180}}
 
 def resources(db,user,iv):
+    """Return caller-owned resources after validating their input and action bindings."""
     output=[]
     for result in iv.get('results',[]):
         if result.get('resource_kind') not in ('task','task_request'):continue
@@ -44,6 +50,7 @@ def resources(db,user,iv):
     return output
 
 def instruction(db,user,rv):
+    """Return the recording's bound input, revision, resources and query receipts."""
     if not rv.get('input_id'):return None
     row=m._get(db,rv['input_id'],'input',user,creator_only=True);v=m._view(row)
     if v.get('recording_id')!=rv['id']:m.fail('BINDING_INTEGRITY_ERROR',409)
@@ -52,6 +59,7 @@ def instruction(db,user,rv):
             'history':v.get('instruction_history',[]),'query_receipts':[item for item in v.get('results',[]) if item.get('resource_kind')=='query_receipt'],'origin':v.get('instruction_origin',v.get('transcript_origin','manual'))}
 
 def extend(view,db,user,*,detail=False):
+    """Add safe workflow and dispatch projections to a recording view, hiding internal evidence."""
     current=instruction(db,user,view)
     linked=current['resources'] if current else []
     dispatch={'state':('updated' if current and current['revision'] else 'dispatched') if linked and current['state']=='confirmed' else 'not_dispatched',
@@ -72,6 +80,7 @@ def extend(view,db,user,*,detail=False):
         saved=workflow.get('asr_result')
         view['transcript']={'text':saved['text'],'completeness':saved['completeness'],'evidence_kind':saved['evidence_kind'],'provider':saved.get('provider')} if saved else None
         view['instruction']=current
+    # Return progress to the UI without exposing internal claims, authorization or identity evidence.
     for key in ('asr_claim','model_claim','asr_result','model_result','authorization_generation','authorization_configuration_sha256','person_binding_evidence','delegate_actor_id','delegate_grant_version','delegate_live_text_authorized','trial_grant_snapshot','member_actor_id','member_live_authorized'):
         workflow.pop(key,None)
     view.update(workflow=workflow,dispatch=dispatch)
@@ -80,6 +89,7 @@ def extend(view,db,user,*,detail=False):
 def bind_task_reference(db,user,entry,source):
     # Automatic linking requires a literal stable task ID. Titles and model
     # hints alone can be ambiguous and must be resolved in the review UI.
+    """Bind a literal authorized stable task ID or require explicit task selection."""
     evidence='\n'.join(entry.get('evidence') or [source])
     identifiers=set(re.findall(r'(?<![a-f0-9-])[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}(?![a-f0-9-])',evidence,re.I))
     if len(identifiers)>1:m.fail('TASK_SELECTION_REQUIRED',409)
@@ -92,6 +102,7 @@ def bind_task_reference(db,user,entry,source):
 
 
 def parse(db,user,content,model_plan=None,prepared_actions=None,*,entered_at=None):
+    """Compile actions and require supported kinds, resolved people and consistent future deadlines."""
     from app.dws_import import actions
     from app.person_resolution import enrich
     from app.bridge_protocol import BridgeError
@@ -137,6 +148,7 @@ def deadline_correction(source,due_text):
 
 
 def model_deadline(due_text,entered_at,*,source=None,allow_correction=False):
+    """Resolve a source-supported deadline while rejecting conflicts, approximations and past times."""
     from app.demo_rules import CLOCK,CLOCK_PERIOD,DATE,parse_demo_due
     from app.batch_contract import normalize_dates
     from app.bridge_protocol import BridgeError
@@ -183,6 +195,7 @@ def model_deadline(due_text,entered_at,*,source=None,allow_correction=False):
     return due
 
 def model_attention(plan):
+    """Extract bounded manual-review reasons and action summaries from a validated plan."""
     allowed={'assignee','task','due_vague','target_task','conflict','incomplete','unspecified'}
     actions=[];reasons=[]
     for candidate in plan['actions']:
@@ -197,6 +210,7 @@ def model_attention(plan):
     return {'reasons':reasons,'actions':actions}
 
 def compile_model(db,user,content,model_plan,*,entered_at,allow_unresolved=False):
+    """Validate model evidence against source text and enrich supported actions with local identity rules."""
     from app.voice_model import validate,ModelError
     from app.person_resolution import enrich
     try:plan=validate(m.json.dumps(model_plan,ensure_ascii=False),content)
@@ -226,10 +240,12 @@ def compile_model(db,user,content,model_plan,*,entered_at,allow_unresolved=False
     return entries
 
 def card(entry):
+    """Project a prepared action into an internal confirmation card with notifications disabled."""
     return {'action_id':entry['action_id'],'category':entry['category'],'title':entry['title'],
             'assignee_id':entry['assignee_id'],'due_at':entry.get('due_at'),'no_due':entry['no_due'],'notify':False,'linked_task_id':entry.get('linked_task_id')}
 
 def apply_instruction(db,user,row,body,*,origin,commit=True,model_plan=None,prepared_actions=None):
+    """Atomically create or revise bound instructions and resources after scope and version checks."""
     from app.leader_console import recording_view
     rv=m._view(row)
     from app.recording_management import active
@@ -285,6 +301,7 @@ def apply_instruction(db,user,row,body,*,origin,commit=True,model_plan=None,prep
         from app.delegate_grant import check_assignee
         for entry in parsed:
             if entry['category']!='query':check_assignee(db,entry['assignee_id'])
+    # Updates must preserve the action-to-resource mapping and expected resource versions.
     if current and current['state']=='confirmed':
         if any(entry['category']=='query' for entry in parsed):m.fail('QUERY_ALREADY_RECORDED',409)
         old=current['resources']
@@ -357,6 +374,7 @@ def apply_instruction(db,user,row,body,*,origin,commit=True,model_plan=None,prep
     return m._finish(db,key,signature,result,expected_authorization=expected_control) if commit else result
 
 def queue_after_audio(db,user,row,adapter,analyzer,*,commit=True):
+    """Queue an untouched recording with provider, actor and authorization checkpoints."""
     from app.leader_console import recording_view
     value=unpack(row)
     if value.get('deleted') or value.get('workflow') or value.get('input_id'):return False
@@ -378,6 +396,7 @@ def queue_after_audio(db,user,row,adapter,analyzer,*,commit=True):
             if not (delegated or member):
                 value['workflow']={'state':'blocked','phase':None,'code':str(error),'evidence_kind':'live_model_not_requested','deadline_at':None}
                 m._cas(db,row,row.version,value);(db.commit() if commit else None);return False
+    # Queue waiting and provider processing have separate 300-second and 180-second budgets.
     queued=time.time();deadline=queued+300+180
     value['workflow']={'state':'processing','phase':'queued','code':None,'evidence_kind':'synthetic_fixture' if getattr(adapter,'evidence_kind','synthetic_fixture')=='synthetic_fixture' else 'local_asr',
                        'deadline_epoch':deadline,'queue_deadline_epoch':queued+300,'queued_at':datetime.fromtimestamp(queued,timezone.utc).isoformat(),'deadline_at':datetime.fromtimestamp(deadline,timezone.utc).isoformat(),'audio_sha256':value['sha256'],**live_fields}
@@ -388,6 +407,7 @@ def queue_after_audio(db,user,row,adapter,analyzer,*,commit=True):
 
 
 def assert_authorization(flow):
+    """Reject automation whose saved personal authorization no longer matches active policy."""
     if m.settings.mode!='personal_pilot':return
     from app.personal_auth import policy
     try:_,control=policy()
@@ -396,6 +416,7 @@ def assert_authorization(flow):
         m.fail('AUTOMATION_AUTHORIZATION_CHANGED',409)
 
 def bind_delegated_workflow(db,flow,user):
+    """Recheck member or delegated actor authority and install transaction guards."""
     if m.settings.mode!='personal_pilot':return
     from app.delegate_grant import active, restrict, restrict_owner, grants, revision_snapshot
     from app.personal_auth import policy
@@ -424,6 +445,7 @@ def bind_delegated_workflow(db,flow,user):
 
 
 def checkpoint(db,row,value,expected,**fields):
+    """Persist workflow fields only at the expected version under a fresh authorization check."""
     assert_authorization(value['workflow'])
     if row.version!=expected:raise ModelChanged()
     value['workflow'].update(fields);m._cas(db,row,expected,value)
@@ -433,13 +455,14 @@ def checkpoint(db,row,value,expected,**fields):
         db.commit()
     return row.version
 
-class ModelChanged(Exception):pass
+class ModelChanged(Exception):"""Signal a concurrent recording or source change that must win over automation.""";pass
 
 _provider_gate=threading.Lock()
 
 async def run_queued(identifier,user,adapter,analyzer):
     # Nonblocking acquisition works across ASGI test portals as well as the
     # single production event loop, without abandoned executor-thread locks.
+    """Serialize provider work while continuing to check queue expiry and actor authority."""
     while not _provider_gate.acquire(blocking=False):
         from app.models import Session
         with Session() as db:
@@ -454,6 +477,7 @@ async def run_queued(identifier,user,adapter,analyzer):
     finally:_provider_gate.release()
 
 async def _run_queued(identifier,user,adapter,analyzer):
+    """Run checkpointed ASR, model and application stages, preserving terminal uncertainty and edits."""
     from app.models import Session
     from app.leader_console import audio_path
     with Session() as db:
@@ -487,6 +511,7 @@ async def _run_queued(identifier,user,adapter,analyzer):
             if not flow.get('asr_result'):
                 if flow.get('asr_claim'):raise TimeoutError()
                 asr_started=time.monotonic()
+                # This in-process retry budget is shared across stages through the persisted retry marker.
                 for attempt in (1,2):
                     expected=checkpoint(db,row,value,expected,phase='transcribing',asr_claim={'at':now(),'attempts':attempt})
                     try:
@@ -576,6 +601,7 @@ async def _run_queued(identifier,user,adapter,analyzer):
                                       asr_elapsed_ms=round((time.monotonic()-asr_started)*1000))
                 if code in ('MODEL_ATTENTION_REQUIRED','MULTI_ACTION_REVIEW_REQUIRED') and saved_flow.get('model_result',{}).get('plan',{}).get('actions'):
                     saved_flow['attention']=getattr(error,'attention',None) or model_attention(saved_flow['model_result']['plan'])
+                # Persist a terminal result only if the recording still has our expected version.
                 saved_flow.update(state=state,code=code)
                 try:
                     from app.admin_center import observe_outcome
@@ -584,6 +610,7 @@ async def _run_queued(identifier,user,adapter,analyzer):
                 m._cas(db,row,row.version,value);db.commit()
 
 async def recover(application):
+    """Resume eligible processing records for current actors without repeating uncheckpointed outcomes."""
     from app.models import Session,Record
     from sqlalchemy import select
     adapter=getattr(application.state,'recording_transcriber',None);analyzer=getattr(application.state,'recording_analyzer',None)
@@ -630,8 +657,10 @@ async def recover(application):
 
 
 def register(app,*,auth):
+    """Install the authenticated manual instruction-update route."""
     @app.post('/api/v1/leader/recordings/{identifier}/instruction')
     def save(identifier:str,body:Instruction,user=Depends(auth),db=Depends(m.dbdep)):
+        """Apply owner-provided text at the expected version, rejecting scoped edits during processing."""
         m._workspace(user);db.execute(text('BEGIN IMMEDIATE'))
         row=m._get(db,identifier,'leader_recording',user,creator_only=True)
         if user.get('access_scope') and unpack(row).get('workflow',{}).get('state')=='processing':

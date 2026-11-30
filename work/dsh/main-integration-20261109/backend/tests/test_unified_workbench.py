@@ -1,4 +1,6 @@
-"""Unified UI additions, isolated identities and files only."""
+"""Test unified workbench acknowledgment receipts and request attachments.
+Employee fixtures, synthetic request records, and PDF upload helpers exercise
+scoped readback, atomic replies, and idempotent mutations through backend APIs."""
 from uuid import uuid4
 from test_personal_pilot import pilot
 from test_employee_owner import employee
@@ -8,6 +10,7 @@ E='/api/v1/employee'
 L='/api/v1/leader'
 
 def request(employee,recipient=None,kind='report',schema=None):
+ """Convert an isolated seeded task into a request with the requested recipient and schema."""
  from app import demo_mvp as m
  from app.models import Record
  seed=employee['seed'](recipient or employee['own'])
@@ -19,6 +22,7 @@ def request(employee,recipient=None,kind='report',schema=None):
  return ok(employee['c'].get(E+'/requests/'+seed['id'])) if recipient is None else seed
 
 def test_ack_receipt_is_exact_scoped_and_read_only(employee):
+ """Acknowledgment receipt reads match one committed key and cannot expose another task's receipt."""
  c=employee['c'];t=employee['seed']();key=str(uuid4())
  route=E+'/tasks/'+t['id']+'/ack-receipts/'+key
  assert c.get(route).status_code==404
@@ -33,6 +37,7 @@ def test_ack_receipt_is_exact_scoped_and_read_only(employee):
  assert c.get(route.replace(key,str(uuid4()))).status_code==404
 
 def test_request_attachment_scope_atomic_reply_and_readback(employee):
+ """Replies bind only authorized attachments atomically and replay without duplicating results."""
  c=employee['c'];r=request(employee);foreign=request(employee,employee['other'])
  assert upload(c,E,foreign)[1].status_code==404
  url,uploaded=upload(c,E,r);file=ok(uploaded)

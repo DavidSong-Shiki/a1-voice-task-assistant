@@ -1,4 +1,7 @@
-"""Persistent owner-only attention episodes. No external notification transport."""
+"""Persistent owner-only attention episodes for workbench notification routes.
+Project current task and recording access before exposing an event or replay.
+Owner revisions bind pagination and bulk mutations to one visible snapshot;
+this module has no external notification transport."""
 import base64,hashlib,json
 from typing import Annotated,Literal
 from datetime import datetime,timedelta,timezone
@@ -11,33 +14,43 @@ from app.service import unpack
 from app.personal_policy import authorization_commit,scope_hash
 POLLING={'interval_ms':15000,'request_timeout_ms':5000,'max_inflight':1,'max_consecutive_failures':3,'pause_when_hidden':True,'stop_on_auth_error':True}
 KINDS=('leader_attention_state','leader_attention_event')
-class Read(m.Keyed):pass
-class Bulk(m.Keyed):expected_revision:int=Field(ge=0)
+class Read(m.Keyed):"""Carry the idempotency key for marking one notification as read.""";pass
+class Bulk(m.Keyed):"""Require the visible snapshot revision for a bulk notification change.""";expected_revision:int=Field(ge=0)
 
 class SelectedBulk(Bulk):
+    """Validate selected event IDs and the clear, pin or unpin action."""
     action:Literal['clear','pin','unpin']
     ids:list[Annotated[str,Field(pattern=r'^[a-f0-9-]{36}$')]]=Field(min_length=1,max_length=200)
 
 def scope(user):
+    """Require personal workbench access and return the current owner-policy scope hash."""
     m._workspace(user)
     if m.settings.mode!='personal_pilot':m.fail('FEATURE_DISABLED',403)
     from app.personal_auth import policy
     cfg,_=policy();return scope_hash(cfg)
 
-def key(*parts):return hashlib.sha256('\0'.join(parts).encode()).hexdigest()
+def key(*parts):
+    """Hash separated identity parts into a stable notification deduplication key."""
+    return hashlib.sha256('\0'.join(parts).encode()).hexdigest()
 def rows(db,user,kind):
+    """List source-matched notification records owned and created by the caller."""
     return [r for r in db.scalars(select(Record).where(Record.organization_id==m.ORG,Record.kind==kind)) if unpack(r).get('source_kind')==m.SOURCE and unpack(r).get('owner_id')==user['id'] and unpack(r).get('created_by',{}).get('id')==user['id']]
 
-def common(user,owner_scope):return {'source_kind':m.SOURCE,'synthetic':True,'created_by':m.actor(user),'owner_id':user['id'],'owner_scope_sha256':owner_scope,'scope':'workbench_only'}
+def common(user,owner_scope):
+    """Build shared provenance and owner-scope fields for notification records."""
+    return {'source_kind':m.SOURCE,'synthetic':True,'created_by':m.actor(user),'owner_id':user['id'],'owner_scope_sha256':owner_scope,'scope':'workbench_only'}
 def owner_state(db,user):
+    """Load the owner's revision record, rejecting a changed policy scope."""
     result=db.scalar(select(Record).where(Record.organization_id==m.ORG,Record.kind==KINDS[0],Record.dedup==key('owner',user['id'])))
     if result and unpack(result).get('owner_scope_sha256')!=scope(user):m.fail('NOTIFICATION_SCOPE_MISMATCH',409)
     return result
 
 def resource(db,user,identifier,kind):
+    """Load the event's source resource through creator-only access checks."""
     return m._get(db,identifier,kind,user,creator_only=True)
 
 def project(db,user,row,owner_scope=None):
+    """Project a visible event after checking owner scope and source access."""
     v=unpack(row)
     if v.get('owner_id')!=user['id'] or v.get('owner_scope_sha256')!=(owner_scope or scope(user)):m.fail('NOT_FOUND',404)
     r=resource(db,user,v['resource_id'],v['resource_kind']);task=m._view(r)
@@ -54,6 +67,7 @@ def project(db,user,row,owner_scope=None):
             **{k:v.get(k) for k in ('reasons','epoch','active','occurred_at','observed_at','updated_at','read','read_at','pinned_at')},'scope':'workbench_only'}
 
 def visible_events(db,user):
+    """Return nonhidden accessible events ordered by pin, creation time and ID."""
     result=[];owner_scope=scope(user)
     for row in rows(db,user,KINDS[1]):
         if unpack(row).get('hidden',False):continue
@@ -65,6 +79,7 @@ def visible_events(db,user):
     return sorted(result,key=lambda v:(v[1]['pinned_at'] or '',v[0].created_at,v[0].id),reverse=True)
 
 def occurrence(task,previous,reasons,at,created_at):
+    """Derive an attention threshold only when source history supports its timing."""
     if previous is None:return created_at,'resource_created'
     prior=m.aware(previous['observed_at']);candidates=[]
     # A deadline threshold is known only if the resource stayed active and its
@@ -79,6 +94,7 @@ def occurrence(task,previous,reasons,at,created_at):
     return (min(candidates).isoformat(),'derived_threshold') if candidates else (None,'observed_only')
 
 def sync(db,user,*,initializing=False):
+    """Reconcile resource attention episodes and advance the owner revision on visible changes."""
     from app.leader_console import own_rows,attention
     owner_scope=scope(user);owner=owner_state(db,user);fresh=owner is None;at=now()
     if fresh:owner=m._new(db,KINDS[0],{**common(user,owner_scope),'record_type':'owner','revision':0,'initialized_at':at},key('owner',user['id']))
@@ -108,6 +124,7 @@ def sync(db,user,*,initializing=False):
         projection=key(task.get('title',''),task['status'],task.get('request_kind',''))
         values={**common(user,owner_scope),'record_type':'resource','resource_id':target.id,'resource_kind':target.kind,'active':active,'reasons':reasons,'epoch':old.get('epoch',0) if old else 0,'event_id':old.get('event_id') if old else None,'observed_at':at,'last_status':task['status'],'last_due_at':task.get('due_at'),'last_projection_sha256':projection}
         if old and old.get('event_id') and old.get('last_projection_sha256')!=projection:changed=True
+        # Seed existing attention as read; only later entry episodes create unread events.
         if active and (not old or not old['active']):
             epoch=values['epoch']+1;baseline=fresh
             if baseline:occurred,basis=None,'initial_current'
@@ -137,9 +154,11 @@ def sync(db,user,*,initializing=False):
     return owner
 
 def ensure(db,user):
+    """Initialize the owner's attention baseline if no revision record exists."""
     if owner_state(db,user) is None:sync(db,user,initializing=True)
 
 def initialize_for_current_owner():
+    """Create the current owner's baseline under writer and policy gates."""
     if m.settings.mode!='personal_pilot':return
     from app.personal_auth import policy,user as principal
     cfg,_=policy();actor=principal(cfg)
@@ -148,12 +167,18 @@ def initialize_for_current_owner():
         with authorization_commit(m.settings.state_dir):
             policy();ensure(db,actor);policy();db.commit()
 
-def unread(items):return sum(not item['read'] for _,item in items)
-def revision(owner):return unpack(owner)['revision']
+def unread(items):
+    """Count unread event projections in a visible row-item sequence."""
+    return sum(not item['read'] for _,item in items)
+def revision(owner):
+    """Read the revision counter from the owner's state record."""
+    return unpack(owner)['revision']
 
 def cursor_encode(row,rev):
+    """Encode a row position together with the snapshot revision."""
     return base64.urlsafe_b64encode(json.dumps({'at':row.created_at,'id':row.id,'revision':rev},separators=(',',':')).encode()).decode().rstrip('=')
 def cursor_decode(raw):
+    """Validate and decode a notification cursor or reject its malformed fields."""
     try:
         value=json.loads(base64.b64decode(raw+'='*(-len(raw)%4),altchars=b'-_',validate=True))
         if type(value) is not dict or set(value)!= {'at','id','revision'} or type(value['revision']) is not int or value['revision']<0 or not m.re.fullmatch('[a-f0-9-]{36}',value['id']):raise ValueError()
@@ -161,8 +186,10 @@ def cursor_decode(raw):
     except (ValueError,TypeError,KeyError):m.fail('INVALID_NOTIFICATION_CURSOR')
 
 def register(app,*,auth):
+    """Install authenticated notification list, mutation and receipt routes."""
     @app.get('/api/v1/leader/notifications')
     def listing(req:Request,limit:int=Query(20,ge=1,le=50),cursor:str|None=Query(None,max_length=512),after_revision:int|None=Query(None,ge=0),user=Depends(auth),db=Depends(m.dbdep)):
+        """Synchronize attention and return a revision-bound page or unchanged response."""
         if cursor is not None and after_revision is not None:m.fail('INVALID_NOTIFICATION_CURSOR')
         db.execute(text('BEGIN IMMEDIATE'))
         from app.personal_auth import authenticate
@@ -170,6 +197,7 @@ def register(app,*,auth):
             db.expire_all();authenticate(db,req,m.settings.instance_id);owner=sync(db,user);rev=revision(owner);events=visible_events(db,user)
             if cursor:
                 point=cursor_decode(cursor)
+                # A cursor cannot continue across mutations of the visible event snapshot.
                 if point['revision']!=rev:m.fail('NOTIFICATION_SNAPSHOT_CHANGED',409)
                 index=next((i for i,(row,_) in enumerate(events)
                             if (row.created_at,row.id)==(point['at'],point['id'])),None)
@@ -183,6 +211,7 @@ def register(app,*,auth):
 
     @app.post('/api/v1/leader/notifications/{identifier}/read')
     def mark_read(identifier:str,body:Read,req:Request,user=Depends(auth),db=Depends(m.dbdep)):
+        """Mark an accessible event read and return freshly projected counts and content."""
         db.execute(text('BEGIN IMMEDIATE'));scope(user);owner=sync(db,user)
         event=m._get(db,identifier,KINDS[1],user,creator_only=True);project(db,user,event) # ACL before idempotent replay, never return cached private title.
         key_value,signature,replay=m._request(db,user,'notification-read:'+identifier,body)
@@ -200,6 +229,7 @@ def register(app,*,auth):
         return result
 
     def bulk_action(action,body,req,user,db):
+        """Apply an idempotent snapshot-checked notification mutation and audit its effects."""
         db.execute(text('BEGIN IMMEDIATE'));owner_scope=scope(user);owner=sync(db,user)
         selected=isinstance(body,SelectedBulk)
         route='notification-bulk:'+owner_scope if selected else 'notification-'+action
@@ -235,20 +265,24 @@ def register(app,*,auth):
 
     @app.post('/api/v1/leader/notifications/read-all')
     def read_all(body:Bulk,req:Request,user=Depends(auth),db=Depends(m.dbdep)):
+        """Mark all events in the expected visible snapshot as read."""
         return bulk_action('read_all',body,req,user,db)
 
     @app.post('/api/v1/leader/notifications/clear-all')
     def clear_all(body:Bulk,req:Request,user=Depends(auth),db=Depends(m.dbdep)):
+        """Hide all events in the expected visible snapshot within the workbench."""
         return bulk_action('clear_all',body,req,user,db)
 
 
     @app.post('/api/v1/leader/notifications/bulk')
     def selected_bulk(body:SelectedBulk,req:Request,user=Depends(auth),db=Depends(m.dbdep)):
+        """Reject duplicate IDs and apply the selected-event mutation."""
         if len(set(body.ids))!=len(body.ids):m.fail('INVALID_MESSAGE_IDS')
         return bulk_action(body.action,body,req,user,db)
 
     @app.get('/api/v1/leader/notifications/bulk-receipts/{idempotency_key}')
     def selected_receipt(idempotency_key:str,req:Request,user=Depends(auth),db=Depends(m.dbdep)):
+        """Return the caller's committed bulk receipt after rechecking authorization."""
         if not m.re.fullmatch('[a-f0-9-]{36}',idempotency_key):m.fail('INVALID_RECEIPT_KEY')
         route='notification-bulk:'+scope(user)
         request_key=key(user['id'],route,idempotency_key)

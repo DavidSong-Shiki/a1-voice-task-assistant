@@ -1,8 +1,7 @@
-"""ASR v2 boundary tests. Synthetic fixture only; never execute real DWS.
-
-Worker/race cases will use the integrator's explicit fixture/admin seam once
-provided. No placeholder skips are counted as verification.
-"""
+"""Exercise ASR v2 job boundaries through leader API clients and synthetic audio.
+The fixture host, signed bridge files, and controlled clock drive worker states;
+never execute real DWS. Worker/race coverage uses the explicit fixture/admin
+seam when provided; placeholder skips do not count as verification."""
 import os
 import copy
 import hashlib
@@ -20,6 +19,7 @@ L = '/api/v1/leader'
 
 
 def start_job(client, item, **overrides):
+    """Submit a versioned transcription request, defaulting to no remote upload consent."""
     return client.post(L + '/recordings/' + item['id'] + '/transcription-jobs', json={
         'idempotency_key': uuid4().hex,
         'version': item['version'],
@@ -29,6 +29,7 @@ def start_job(client, item, **overrides):
 
 
 def test_unconfigured_provider_cannot_create_a_transcription_job(users):
+    """An unconfigured provider rejects job creation without creating jobs or tasks."""
     client = users['leader']
     capability = ok(client.get(L + '/config'))['recording']['transcription']
     assert capability['provider'] == 'not_configured'
@@ -49,6 +50,7 @@ def test_unconfigured_provider_cannot_create_a_transcription_job(users):
     {'task_uuid': 'synthetic-unapproved-remote-object'},
 ])
 def test_client_cannot_select_transcription_identity_or_remote_target(users, forbidden):
+    """Client-supplied provider identity or remote targets are rejected before job creation."""
     client = users['leader']
     item = ok(upload(client, recording(client)))
     response = start_job(client, item, **forbidden)
@@ -57,6 +59,7 @@ def test_client_cannot_select_transcription_identity_or_remote_target(users, for
 
 
 def test_other_leader_or_employee_cannot_start_job_for_owner_audio(users):
+    """Foreign leaders and employees cannot start or list the owner's transcription jobs."""
     item = ok(upload(users['leader'], recording(users['leader'])))
     for viewer in (users['other'], users['employee']):
         assert start_job(viewer, item, remote_upload_consent=True).status_code in (403, 404)
@@ -69,6 +72,7 @@ COMPLETE = {'state': 'complete', 'text': '请安装部小王在2026-10-28下午3
 
 @pytest.fixture
 def asr(users, tmp_path, monkeypatch):
+    """Yield a synthetic bridge host with controlled responses, time, and bounded job-driving helpers."""
     from app.bridge_protocol import publish
     from app.asr_jobs import tick
 
@@ -89,18 +93,22 @@ def asr(users, tmp_path, monkeypatch):
     host.step()
 
     def select(upload_result=None, reads=None):
+        """Replace the fixture upload result and read sequence used by the host."""
         publish(path, {'default': {'upload': upload_result or {'state': 'complete'},
                                    'reads': reads if reads is not None else [COMPLETE]}}, replace=True)
 
     def advance(seconds=21):
+        """Advance the fake clock and refresh the signed lease before stepping the host."""
         clock[0] += seconds
         tick()  # refresh the signed account lease before the worker heartbeat
         host.step()
 
     def current(job):
+        """Return the owner's current public projection of a transcription job."""
         return ok(users['leader'].get(L + '/transcription-jobs/' + job['id']))
 
     def drive(job, until=('succeeded', 'needs_review', 'pending', 'unknown', 'failed', 'blocked'), steps=6):
+        """Step reconciliation and host work until an expected state appears within the step bound."""
         for _ in range(steps):
             tick(); host.step(); tick()
             value = current(job)
@@ -118,6 +126,7 @@ def asr(users, tmp_path, monkeypatch):
 
 
 def create(asr, *, sample=0, key=None):
+    """Upload synthetic audio and return its recording, transcription job, and replayable request body."""
     item = ok(upload(asr['leader'], recording(asr['leader']), wav_bytes(sample)))
     body = {'idempotency_key': key or uuid4().hex, 'version': item['version'],
             'remote_upload_consent': False}
@@ -126,18 +135,21 @@ def create(asr, *, sample=0, key=None):
 
 
 def action(asr, job, name, **body):
+    """Submit a versioned job action with a fresh idempotency key."""
     return asr['leader'].post(L + '/transcription-jobs/' + job['id'] + '/' + name, json={
         'idempotency_key': uuid4().hex, 'version': job['version'], **body,
     })
 
 
 def assert_no_dispatch(asr):
+    """Assert that transcription created neither execution tasks nor task requests."""
     assert ok(asr['leader'].get(L + '/tasks'))['total'] == 0
     assert not records('task') and not records('task_request')
 
 
 @pytest.mark.skipif(os.name == 'nt', reason='依赖未纳入 git 的旧 bridge/runner 脚本（import fcntl），用户 2026-11-24 决定 Windows 跳过')
 def test_one_job_per_recording_and_server_audio_hash_with_strict_owner_scope(asr):
+    """Repeated creation keeps one hash-bound job whose reads and actions remain owner-scoped."""
     item, job, body = create(asr)
     assert job['source']['audio_sha256'] == hashlib.sha256(wav_bytes()).hexdigest()
     assert job['source']['byte_size'] == len(wav_bytes())
@@ -155,6 +167,7 @@ def test_one_job_per_recording_and_server_audio_hash_with_strict_owner_scope(asr
 
 @pytest.mark.skipif(os.name == 'nt', reason='依赖未纳入 git 的旧 bridge/runner 脚本（import fcntl），用户 2026-11-24 决定 Windows 跳过')
 def test_synthetic_complete_creates_one_labeled_review_draft_and_no_dispatch(asr):
+    """A complete synthetic transcript creates one labeled review draft and never dispatches tasks."""
     _, job, _ = create(asr)
     value = asr['drive'](job)
     assert value['state'] in ('succeeded', 'needs_review') and value['review_required'] is True
@@ -175,6 +188,7 @@ def test_synthetic_complete_creates_one_labeled_review_draft_and_no_dispatch(asr
 @pytest.mark.skipif(os.name == 'nt', reason='依赖未纳入 git 的旧 bridge/runner 脚本（import fcntl），用户 2026-11-24 决定 Windows 跳过')
 def test_upload_unknown_without_id_never_reuploads_or_allows_read_or_sha_bypass(asr):
     # State-category replay of the supervisor public projection, not private wire.
+    """An unknown upload outcome forbids retries, read resumption, and duplicate-audio bypasses."""
     asr['select'](upload_result={'state': 'unknown', 'code': 'ASR_UPLOAD_OUTCOME_UNKNOWN'})
     item, job, body = create(asr)
     value = asr['drive'](job)
@@ -197,6 +211,7 @@ def test_upload_unknown_without_id_never_reuploads_or_allows_read_or_sha_bypass(
 
 @pytest.mark.skipif(os.name == 'nt', reason='依赖未纳入 git 的旧 bridge/runner 脚本（import fcntl），用户 2026-11-24 决定 Windows 跳过')
 def test_only_explicit_pending_can_resume_same_id_read_after_interval(asr):
+    """Verified pending reads resume only after the interval and reuse the same remote identifier."""
     from app.asr_jobs import root
     from app.bridge_protocol import read_private
 
@@ -227,6 +242,7 @@ def test_only_explicit_pending_can_resume_same_id_read_after_interval(asr):
 ])
 @pytest.mark.skipif(os.name == 'nt', reason='依赖未纳入 git 的旧 bridge/runner 脚本（import fcntl），用户 2026-11-24 决定 Windows 跳过')
 def test_empty_unknown_or_unverified_wait_never_grants_read_resume(asr, read):
+    """Empty or unverified responses cannot create drafts or authorize further reads."""
     asr['select'](reads=[read])
     _, job, _ = create(asr)
     value = asr['drive'](job)
@@ -243,6 +259,7 @@ def test_empty_unknown_or_unverified_wait_never_grants_read_resume(asr, read):
 
 @pytest.mark.skipif(os.name == 'nt', reason='依赖未纳入 git 的旧 bridge/runner 脚本（import fcntl），用户 2026-11-24 决定 Windows 跳过')
 def test_pending_read_budget_is_bounded_and_never_restarts_upload(asr):
+    """Pending reads stop at the configured attempt budget without repeating the upload."""
     asr['select'](reads=[{'state': 'pending', 'retryable': True,
                          'evidence': 'explicit_provider_pending'}])
     _, job, _ = create(asr)
@@ -260,6 +277,7 @@ def test_pending_read_budget_is_bounded_and_never_restarts_upload(asr):
 
 @pytest.mark.skipif(os.name == 'nt', reason='依赖未纳入 git 的旧 bridge/runner 脚本（import fcntl），用户 2026-11-24 决定 Windows 跳过')
 def test_expired_read_request_without_result_cannot_resume_by_elapsed_time(asr):
+    """An expired unprocessed read stays unknown and cannot resume merely because time passed."""
     from app.asr_jobs import tick, root
     from app.bridge_protocol import read_private
 
@@ -289,6 +307,7 @@ def test_expired_read_request_without_result_cannot_resume_by_elapsed_time(asr):
 
 @pytest.mark.skipif(os.name == 'nt', reason='依赖未纳入 git 的旧 bridge/runner 脚本（import fcntl），用户 2026-11-24 决定 Windows 跳过')
 def test_cancel_before_host_work_performs_no_upload(asr):
+    """Cancellation before host execution prevents uploads and draft creation."""
     from app.asr_jobs import tick
 
     _, job, _ = create(asr)
@@ -300,6 +319,7 @@ def test_cancel_before_host_work_performs_no_upload(asr):
 
 @pytest.mark.skipif(os.name == 'nt', reason='依赖未纳入 git 的旧 bridge/runner 脚本（import fcntl），用户 2026-11-24 决定 Windows 跳过')
 def test_cancel_after_upload_started_preserves_unknown_and_rejects_late_result(asr, monkeypatch):
+    """Cancellation during upload preserves uncertainty and prevents late draft creation."""
     from app.asr_jobs import tick
 
     _, job, _ = create(asr)
@@ -308,6 +328,7 @@ def test_cancel_after_upload_started_preserves_unknown_and_rejects_late_result(a
     cancelled = []
 
     def cancel_after_start(request):
+        """Cancel the job on the first upload callback before returning the original fixture result."""
         if request['action'] == 'upload' and not cancelled:
             cancelled.append(ok(action(asr, asr['current'](job), 'cancel')))
         return original_fixture(request)
@@ -323,6 +344,7 @@ def test_cancel_after_upload_started_preserves_unknown_and_rejects_late_result(a
 
 @pytest.mark.skipif(os.name == 'nt', reason='依赖未纳入 git 的旧 bridge/runner 脚本（import fcntl），用户 2026-11-24 决定 Windows 跳过')
 def test_revocation_between_request_and_execution_blocks_old_authority(asr):
+    """Revoking bridge control before execution blocks stale authority without host operations."""
     from app.asr_jobs import tick
     from app.bridge_protocol import revoke_control, BridgeError
 
@@ -340,6 +362,7 @@ def test_revocation_between_request_and_execution_blocks_old_authority(asr):
 
 @pytest.mark.skipif(os.name == 'nt', reason='依赖未纳入 git 的旧 bridge/runner 脚本（import fcntl），用户 2026-11-24 决定 Windows 跳过')
 def test_claim_without_result_after_host_restart_never_repeats_upload(asr):
+    """A persisted claim without a result becomes unknown after restart rather than uploading again."""
     from app.asr_jobs import tick, root
     from app.bridge_protocol import publish, read_private
 
@@ -358,6 +381,7 @@ def test_claim_without_result_after_host_restart_never_repeats_upload(asr):
 
 @pytest.mark.skipif(os.name == 'nt', reason='依赖未纳入 git 的旧 bridge/runner 脚本（import fcntl），用户 2026-11-24 决定 Windows 跳过')
 def test_revoked_pending_job_cannot_resume_after_wait(asr):
+    """Revoked authority prevents a pending job from resuming even after its read interval."""
     from app.bridge_protocol import revoke_control
     from app.asr_jobs import tick
 
@@ -378,6 +402,7 @@ def test_revoked_pending_job_cannot_resume_after_wait(asr):
 @pytest.mark.parametrize('pages', [0, 6])
 @pytest.mark.skipif(os.name == 'nt', reason='依赖未纳入 git 的旧 bridge/runner 脚本（import fcntl），用户 2026-11-24 决定 Windows 跳过')
 def test_invalid_transcript_page_budget_cannot_import_complete_draft(asr, pages):
+    """Out-of-budget transcript page counts prevent draft import and task dispatch."""
     asr['select'](reads=[{**COMPLETE, 'pages': pages}])
     _, job, _ = create(asr)
     value = asr['drive'](job)

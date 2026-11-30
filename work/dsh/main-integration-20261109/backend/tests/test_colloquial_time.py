@@ -1,3 +1,6 @@
+"""Check colloquial deadline normalization and recording workflow integration.
+Fixed Beijing anchors and pilot/setup_live fakes cover aliases and missing clocks.
+Explicit times take precedence; uncertain ranges and past times must not be guessed."""
 from datetime import datetime,timedelta
 from zoneinfo import ZoneInfo
 import pytest
@@ -17,6 +20,7 @@ ANCHOR='2026-11-09T02:00:00+08:00'
  ('本周五下午',13,'17:00'),('下周一上午',16,'12:00'),('这周天晚上',15,'20:00'),
  ('2026年11月10日晚上',10,'20:00')])
 def test_aliases(setup,phrase,day,clock):
+ """Normalize supported aliases to their specified Beijing date and clock."""
  from app.recording_workflow import model_deadline
  assert model_deadline(phrase,ANCHOR,source='请李晓峰'+phrase+'完成进度报告。')==f'2026-11-{day:02d}T{clock}:00+08:00'
 @pytest.mark.parametrize('phrase,source',[
@@ -25,9 +29,11 @@ def test_aliases(setup,phrase,day,clock):
  ('明天午饭后','请李晓峰明天午饭后开始检查设备。'),('明天晚上前','请李晓峰明天晚上前完成报告。'),
  ('明天下班','请李晓峰明天下班后完成报告。'),('今晚','请李晓峰今晚到明早检查设备。')])
 def test_not_guessed(setup,phrase,source):
+ """Reject uncertain, conflicting or non-deadline source phrases instead of guessing."""
  from app.recording_workflow import model_deadline
  with pytest.raises(HTTPException):model_deadline(phrase,ANCHOR,source=source)
 def test_explicit_time_wins_and_past_stays_past(setup):
+ """Prefer an explicit clock and reject a deadline already in the past."""
  from app.recording_workflow import model_deadline
  assert model_deadline('明天下午3点',ANCHOR,source='请李晓峰明天下午3点完成报告。').endswith('15:00:00+08:00')
  with pytest.raises(HTTPException) as error:model_deadline('下午','2026-11-09T18:00:00+08:00')
@@ -38,12 +44,15 @@ def test_explicit_time_wins_and_past_stays_past(setup):
 ])
 @pytest.mark.parametrize('missing',['具体截止时刻','期限具体时刻','due_text'])
 def test_real_workflow_colloquial_and_missing_clock(pilot,tmp_path,spoken,title,missing):
+ """Dispatch colloquial recording text using the configured missing-clock period boundary."""
  def make(text):
+  """Return a fake plan with the parameterized missing-clock field."""
   a=action(title,text,due='明天下午');a['missing_fields']=[missing];return plan(a,attention=True)
  lab=setup_live(pilot,tmp_path,plan_factory=make)
  item=speak(lab,'让李晓峰明天下午'+spoken+'。')
  assert item['workflow']['state']=='succeeded',item['workflow']
  task=ok(lab['c'].get(L+'/tasks/'+item['dispatch']['resource_ids'][0]))
+ # Resolve tomorrow from recording creation in Beijing, not the machine's local date.
  day=datetime.fromisoformat(item['created_at']).astimezone(ZoneInfo('Asia/Shanghai'))+timedelta(days=1)
  assert datetime.fromisoformat(task['due_at'])==day.replace(hour=17,minute=0,second=0,microsecond=0)
  assert len(lab['calls'])==1

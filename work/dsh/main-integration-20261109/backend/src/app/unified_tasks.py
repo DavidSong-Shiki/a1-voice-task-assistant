@@ -1,4 +1,6 @@
-"""Unified read-only task surface over existing authorized role views."""
+"""Unified read-only task surface over existing authorized role views.
+The workbench reads sent and received tasks through the registered tasks API.
+Role guards and visible revisions must remain valid before returning a snapshot."""
 from datetime import datetime,timezone
 from fastapi import Depends,HTTPException
 from fastapi.responses import JSONResponse
@@ -9,6 +11,7 @@ from app import member_departure as departure
 
 
 def received_attention(value):
+ """Preserve supplied attention or derive overdue and two-day deadline warnings."""
  if 'attention' in value:return value['attention']
  if value.get('status') in ('completed','replied','cancelled','terminated') or not value.get('due_at'):return []
  due=(m.aware(value['due_at'])-datetime.now(timezone.utc)).total_seconds()
@@ -16,9 +19,11 @@ def received_attention(value):
 
 
 def register(app,snapshot_owner,employee_auth):
+ """Register unified reads backed by role authorization and departure views."""
  departure.register_resolution(app,snapshot_owner,employee_auth)
  @app.get('/api/v1/tasks')
  def listing(scope:str='all',leader_scope=Depends(snapshot_owner),employee=Depends(employee_auth),db=Depends(m.dbdep)):
+  """Merge sent and received tasks into a guarded, revision-consistent complete list."""
   user,leader_guard=leader_scope
   employee_guard=db.info['employee_commit_guard']
   archived=m.scope_archived(scope)
@@ -46,17 +51,20 @@ def register(app,snapshot_owner,employee_auth):
   ordered=sorted(items.values(),key=lambda value:value['id'])
   ordered.sort(key=lambda value:value.get('created_at') or '',reverse=True)
   after=[leader_lifecycle.visible_revision(db,user,'leader'),leader_lifecycle.visible_revision(db,employee,'employee')]
+  # Reject a mixed snapshot if either role's visible task revision changed during assembly.
   if before!=after:m.fail('TASKS_CHANGED',409)
   leader_guard();employee_guard()
   return JSONResponse({'contract_version':'tasks.v1','scope':scope,'revision':':'.join(after),'items':ordered,'total':len(ordered),'complete':True},headers={'Cache-Control':'no-store'})
 
  @app.get('/api/v1/tasks/{identifier}')
  def detail(identifier:str,leader_scope=Depends(snapshot_owner),employee=Depends(employee_auth),db=Depends(m.dbdep)):
+  """Resolve a visible task through role endpoints or an authorized departure case."""
   user,leader_guard=leader_scope
   employee_guard=db.info['employee_commit_guard']
   endpoints={r.path:r.endpoint for r in app.routes if hasattr(r,'endpoint')}
   for path,actor,relationship in (('/api/v1/employee/tasks/{identifier}',employee,'received'),('/api/v1/employee/requests/{identifier}',employee,'received'),('/api/v1/leader/tasks/{identifier}',user,'sent')):
    try:value=dict(endpoints[path](identifier=identifier,user=actor,db=db))
+   # Only absence permits trying another role view; other authorization errors propagate.
    except HTTPException as error:
     if error.status_code!=404:raise
     continue

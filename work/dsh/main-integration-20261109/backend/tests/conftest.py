@@ -1,10 +1,14 @@
-"""One shared trial engine/state fixture per pytest process. No product bypass."""
+"""Shared pytest fixtures initialize one private trial engine and state per process.
+Tests use generated accounts and FastAPI clients without a product bypass.
+The call hook removes stale roster and push grants from prior policy generations.
+"""
 import json
 import os
 import pytest
 
 @pytest.fixture(scope='session')
 def state(tmp_path_factory):
+    """Create the process-wide private trial state and initialize its generated credentials."""
     root=tmp_path_factory.mktemp('trial-auth')
     root.chmod(0o700)
     for part in ('data','config','logs','backups'):(root/part).mkdir(mode=0o700)
@@ -17,6 +21,7 @@ def state(tmp_path_factory):
 
 @pytest.fixture
 def setup(state):
+    """Reset business records and yield the app, login helper, credentials, and shared state."""
     from test_auth import PrivateAccount,PrivateAccounts
     from app.account_cli import initialize
     from app.models import Session,Record
@@ -32,6 +37,7 @@ def setup(state):
     from fastapi.testclient import TestClient
     clients=[]
     def login(subject):
+        """Log in the requested fixture subject and return a CSRF-ready client and account."""
         account=next(v for v in credentials if v['subject_id']==subject)
         c=TestClient(app);clients.append(c)
         r=c.post('/api/v1/trial/auth/login',json={'username':account['username'],'password':account['password']})

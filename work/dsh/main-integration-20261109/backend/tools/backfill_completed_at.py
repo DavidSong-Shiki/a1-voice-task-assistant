@@ -1,12 +1,8 @@
 #!/usr/bin/env python3
-"""Backfill completed_at on completed execution tasks and completed requests.
-
-Read-only by default: it prints JSON counts and writes nothing. Writing requires
---apply together with an explicit --database path; there is no default database.
-
-The timestamp comes only from the record itself: the last accepted review for a
-task, or reply.submitted_at for a task_request. created_at is never used.
-"""
+"""Backfill completed_at on completed execution tasks and completed requests offline.
+Dry runs print JSON counts and write nothing; --apply requires an explicit database path.
+There is no default database. Use only the last accepted task review or reply.submitted_at.
+Never infer completion from created_at; preserve concurrent edits with version checks."""
 from __future__ import annotations
 
 import argparse
@@ -61,6 +57,7 @@ def apply_rows(conn, updates):
     """Write one batch in a short transaction; count rows a concurrent edit won."""
     changed = 0
     skipped = 0
+    # Reserve the writer slot, then keep each update conditional on the version observed during scanning.
     conn.execute('BEGIN IMMEDIATE')
     try:
         for row_id, version, kind, value in updates:
@@ -81,6 +78,7 @@ def apply_rows(conn, updates):
 
 
 def main(argv=None):
+    """Scan eligible completed records and optionally write source-backed timestamps in versioned batches."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--database', required=True,
                         help='explicit SQLite database path (no default)')
@@ -111,6 +109,7 @@ def main(argv=None):
                     continue
                 if not isinstance(value, dict):
                     continue
+                # Restrict repair to application task records and exclude acceptance-run fixtures.
                 if value.get('source_kind') != SOURCE or value.get('acceptance_run_id'):
                     continue
                 if value.get('status') != 'completed':

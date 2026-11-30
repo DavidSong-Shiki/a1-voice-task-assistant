@@ -1,23 +1,11 @@
-"""Fixed-range chart counts computed from task_index.
-
-The admin overview and the leader trend chart used to load every task and
-bucket it in Python.  For the fixed ranges the screens actually offer (admin:
-the 7/14-day selector; leader: the current Monday-Sunday week) they now come
-from a constant number of GROUP BY queries over task_index.
-
-Timestamps are ISO-8601 strings.  The application writes UTC with a +00:00
-offset (models.now()), but imported or legacy rows may use Z, another offset,
-or no zone at all.  admin_center._parse accepts only tz-aware values, so the
-SQL day expression deliberately returns NULL for naive strings and for formats
-SQLite cannot parse.  Those rows are resolved by the same Python helpers in
-_residual_counts.  This keeps the SQL path byte-identical to the Python path
-instead of silently treating a naive timestamp as UTC.
-
-Archived tasks are intentionally not filtered: history must not disappear from
-the trends.  The SQL scope mirrors admin_center._task_records (organization,
-task/task_request, demo_mvp, no acceptance_run_id) and leader_console.own_rows
-(organization, task/task_request, demo_mvp, created_by), respectively.
-"""
+"""Fixed-range task_index chart counts replace all-task Python bucketing for admin
+7/14-day views and the leader Monday-Sunday week using constant GROUP BY queries.
+models.now writes UTC +00:00 ISO strings; legacy values may use Z, offsets or no zone.
+SQL returns NULL for naive or SQLite-unreadable timestamps, matching admin_center._parse;
+_residual_counts uses Python helpers to preserve the original exact results.
+Archives remain in history. Admin scope mirrors admin_center._task_records (organization,
+task/task_request, demo_mvp, no acceptance_run_id); leader scope mirrors
+leader_console.own_rows (organization, task/task_request, demo_mvp, created_by)."""
 from __future__ import annotations
 
 import json
@@ -64,6 +52,7 @@ def _day_sql(column):
 
 
 def _params(now_at, window_start, creator=None):
+    """Build aggregate query parameters with optional leader ownership scoping."""
     params = {
         'org': m.ORG,
         'source': m.SOURCE,
@@ -76,6 +65,7 @@ def _params(now_at, window_start, creator=None):
 
 
 def _result(day_list, created, completed, tasks_completed, unknown):
+    """Fill requested calendar buckets and attach completion totals and unknown counts."""
     trend = []
     for day in day_list:
         key = day.isoformat()
@@ -234,17 +224,20 @@ def admin_python(db, days, now_at=None):
 
 
 def admin(db, days, now_at=None):
+    """Return the admin trend using SQL when available and the Python fallback otherwise."""
     result = admin_sql(db, days, now_at)
     return result if result is not None else admin_python(db, days, now_at)
 
 
 def _week_dates(now_at):
+    """Return the Monday-through-Sunday dates for the current Shanghai week."""
     today = now_at.astimezone(TZ).date()
     monday = today - timedelta(days=today.weekday())
     return [monday + timedelta(days=index) for index in range(7)]
 
 
 def _week_start(day_list):
+    """Return Shanghai midnight at the start of the supplied week."""
     return datetime.combine(day_list[0], time.min, tzinfo=TZ)
 
 
@@ -302,5 +295,6 @@ def leader_python(db, user, now_at=None):
 
 
 def leader(db, user, now_at=None):
+    """Return the leader trend using SQL when available and the Python fallback otherwise."""
     result = leader_sql(db, user, now_at)
     return result if result is not None else leader_python(db, user, now_at)

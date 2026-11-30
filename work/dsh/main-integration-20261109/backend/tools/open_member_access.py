@@ -1,14 +1,9 @@
 #!/usr/bin/env python3
-"""Open the personal workbench to the company directory (Item 17).
-
-Dry run by default. --apply flips admin_settings.require_approval to False, so
-every present, non-synthetic enterprise-directory member defaults to enabled
-unless an explicit admin_member_policy row stops them. Only the settings record
-is written; member policy rows and owner/delegate grants are never touched, and
-the owner can never be stopped.
-
-Counts-only output: member names and identifiers are never printed.
-"""
+"""Open personal workbench access to the company directory (Item 17).
+Dry run by default; --apply sets admin_settings.require_approval to False.
+Present, non-synthetic directory members default to enabled unless explicit policy stops them.
+Only settings are written; member policy and owner/delegate grants remain unchanged.
+The owner cannot be stopped. Print counts only, never member names or identifiers."""
 from __future__ import annotations
 
 import argparse
@@ -25,6 +20,7 @@ def configure(state_dir: Path, private_config: Path) -> None:
     # personal_runner sets inside PID 1, so this operator command must install
     # the same complete runtime env itself (TRIAL_INSTANCE_ID and origins are
     # required by app.config). Reuse directory_admin's validated setup path.
+    """Install the validated owner-bound environment used by directory maintenance."""
     sys.path[:0] = [str(ROOT), str(ROOT / 'src')]
     from tools.state_cli import safe_path, validate_state
     from app.personal_policy import active, scope_hash
@@ -40,6 +36,7 @@ def configure(state_dir: Path, private_config: Path) -> None:
 
 
 def counts(db, cfg) -> dict:
+    """Return aggregate directory login and approval-setting counts without member identifiers."""
     from app import admin_center
     candidates = admin_center._candidates(db, cfg)
     views = admin_center._member_views(db, cfg, candidates)
@@ -56,6 +53,7 @@ def counts(db, cfg) -> dict:
 
 
 def main(argv=None) -> int:
+    """Preview or disable approval while preserving other settings and recording an audit."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--state-dir', required=True, type=Path)
     parser.add_argument('--private-config', required=True, type=Path)
@@ -81,6 +79,7 @@ def main(argv=None) -> int:
             result['state'] = 'already_open' if before['require_approval'] is False else 'dry_run'
             print(json.dumps(result, ensure_ascii=False, sort_keys=True))
             return 0
+        # Reload settings under the write lock so the update preserves their current values.
         db.execute(text('BEGIN IMMEDIATE'))
         row = admin_center._settings_row(db)
         current = admin_center._settings(db)

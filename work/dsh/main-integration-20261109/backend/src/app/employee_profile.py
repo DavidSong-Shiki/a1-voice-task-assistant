@@ -1,11 +1,16 @@
-"""Only the verified owner's authorized member profile. No arbitrary user ID."""
+"""Read only the verified owner's authorized DingTalk member profile.
+Employee API profile requests use this cached provider; no arbitrary user ID is accepted.
+Validate returned identity and avatar hosts before exposing profile fields.
+"""
 import asyncio,time
 from urllib.parse import urlsplit
 import httpx
 from app.models import now
 
+# Return a trimmed bounded display value without control characters, or None.
 def display(value):return value.strip() if type(value) is str and 0<len(value.strip())<=100 and not any(ord(c)<32 for c in value) else None
 def avatar(value):
+ """Allow only credential-free HTTPS avatar URLs on approved DingTalk/CDN domains."""
  if type(value) is not str or len(value)>2048:return None
  try:
   p=urlsplit(value);host=p.hostname or ''
@@ -13,9 +18,13 @@ def avatar(value):
  except ValueError:return None
 
 class OwnerProfile:
+ """Cache the authorized owner's validated profile with bounded failure fallbacks."""
+ # Initialize the injected HTTP transport, profile cache and asynchronous refresh lock.
  def __init__(self,*,transport=None):self.transport=transport;self.cache={};self.lock=asyncio.Lock()
  async def get(self,cfg,ctl,*,fallback):
+  """Fetch or reuse a policy-bound owner profile and return a safe fallback on failure."""
   key=(cfg['organization_id'],cfg['owner_user_id'],ctl['generation'],ctl['configuration_sha256'])
+  # Coalesce concurrent refreshes and bind cached data to the current authorization.
   async with self.lock:
    cached=self.cache.get(key)
    if cached and cached[0]>time.monotonic():return dict(cached[1],display_name=cached[1].get('display_name') or fallback)
@@ -37,5 +46,6 @@ class OwnerProfile:
      value=data['result'];nick=display(value.get('nick'));name=display(value.get('name'));photo=avatar(value.get('avatar'))
      if nick or name or photo:result={'nickname':nick,'display_name':nick or name or fallback,'avatar_url':photo,'source':'dingtalk_member_profile','synced_at':now(),'fallback_reason':None if nick and photo else 'PROFILE_FIELDS_PARTIAL'}
    except (httpx.HTTPError,ValueError,TypeError,KeyError):pass
+   # Cache failures briefly so transient provider errors do not persist like successes.
    self.cache={key:(time.monotonic()+(300 if result['synced_at'] else 30),dict(result))}
    return result

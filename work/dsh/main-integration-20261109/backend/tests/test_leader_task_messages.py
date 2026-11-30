@@ -1,4 +1,9 @@
-"""Incremental task message and progress receipts. All identities and transport are synthetic."""
+"""Test leader task messages and employee progress receipts over isolated state.
+The employee fixture supplies synthetic identities; standing policy fixtures and
+the mock sender adapter exercise explicit push opt-in and unknown outcomes.
+Message replay must preserve receipts without mutating tasks, and unknown sends
+must block further external dispatch while in-app messages remain durable.
+"""
 import asyncio
 import json
 from uuid import uuid4
@@ -13,14 +18,17 @@ from test_personal_pilot import pilot
 
 
 def path(task):
+    """Return the leader message endpoint for the supplied task."""
     return '/api/v1/leader/tasks/' + task['id'] + '/messages'
 
 
 def request(task, kind='reminder', **fields):
+    """Build a versioned task-message request with a fresh idempotency key."""
     return {'idempotency_key': str(uuid4()), 'version': task['version'], 'kind': kind, **fields}
 
 
 def test_message_commit_replay_lookup_scope_and_task_immutability(employee):
+    """Persist task messages with exact receipts and scope checks without changing task fields."""
     c = employee['c']
     task = employee['seed']()
     url = path(task)
@@ -49,6 +57,7 @@ def test_message_commit_replay_lookup_scope_and_task_immutability(employee):
         assert message['task_id'] == task['id'] and message['task_title'] == task['title']
         assert message['actor']['id'] == 'pilot-owner' and message['actor']['name']
     current = ok(c.get(E + '/tasks/' + task['id']))
+    # A supplemental message is an inbox event, so it must not change these task fields.
     for name in ('version', 'assignee', 'title', 'command_history'):
         assert current[name] == task[name]
     other = employee['seed'](employee['other'])
@@ -59,6 +68,7 @@ def test_message_commit_replay_lookup_scope_and_task_immutability(employee):
 
 
 def test_completed_gate_and_employee_progress_fields_and_receipt(employee):
+    """Validate progress fields, preserve the original receipt and reject messages for completed tasks."""
     c = employee['c']
     task = employee['seed']()
     employee_url = E + '/tasks/' + task['id']
@@ -87,6 +97,7 @@ def test_completed_gate_and_employee_progress_fields_and_receipt(employee):
 
 
 def test_explicit_daily_opt_in_mock_unknown_and_same_request_lookup(employee):
+    """Require explicit event approval and preserve one unknown mock send across replay and receipt lookup."""
     from app import owner_push as push, owner_push_daily as daily
     from test_employee_lifecycle_events import outboxes
 
@@ -112,6 +123,7 @@ def test_explicit_daily_opt_in_mock_unknown_and_same_request_lookup(employee):
     assert json.loads(wire.content)['msg']['action_card']['single_url'].endswith('/app/?task_id=' + task['id'])
     card = json.loads(wire.content)['msg']['action_card']
     assert card['markdown'].split('\n\n[遇到问题？点此反馈](', 1)[0] == '## 领导补充指令\n\n任务：' + task['title']
+    # The external card links to private content instead of embedding the instruction itself.
     assert '合成私密指令' not in wire.content.decode()
     receipt = path(task) + '/receipts/' + first_req['idempotency_key']
     assert ok(c.get(receipt))['push']['state'] == 'unknown'

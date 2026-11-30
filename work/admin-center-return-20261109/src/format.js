@@ -1,3 +1,9 @@
+/**
+ * Share display labels and formatting helpers across the administration center.
+ * Pages use these helpers for times, storage sizes, status badges, and employment errors.
+ * Date-only input is anchored to UTC+08:00; uncertain writes must direct users to read state first.
+ */
+/** Format recent activity relatively, falling back to a localized calendar date. */
 export function timeLabel(value) {
   if (!value) return '尚未使用';
   const date = new Date(value);
@@ -9,6 +15,7 @@ export function timeLabel(value) {
   return date.toLocaleDateString('zh-CN', { month: 'long', day: 'numeric' });
 }
 
+/** Format a valid timestamp as a localized date and time, or return a placeholder. */
 export function clockLabel(value) {
   if (!value) return '—';
   const date = new Date(value);
@@ -16,15 +23,19 @@ export function clockLabel(value) {
   return date.toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
 }
 
+/** Format a calendar day, anchoring date-only inputs at UTC+08:00 midnight. */
 export function dayLabel(value, long = false) {
   if (!value) return '—';
+  // Anchor bare calendar dates in the business offset rather than parsing them as UTC midnight.
   const date = new Date(String(value).length === 10 ? value + 'T00:00:00+08:00' : value);
   if (Number.isNaN(date.getTime())) return '—';
   return date.toLocaleDateString('zh-CN', long ? { month: 'long', day: 'numeric' } : { month: '2-digit', day: '2-digit' });
 }
 
+/** Format a byte count using binary size thresholds and display precision by unit. */
 export function bytes(value) {
   const number = Number(value) || 0;
+  // The display uses binary thresholds even though the visible unit labels are GB, MB, and KB.
   if (number >= 1024 * 1024 * 1024) return (number / 1024 / 1024 / 1024).toFixed(2) + ' GB';
   if (number >= 1024 * 1024) return (number / 1024 / 1024).toFixed(1) + ' MB';
   if (number >= 1024) return (number / 1024).toFixed(0) + ' KB';
@@ -36,13 +47,19 @@ const STATUS_LABELS = { active: '已启用', disabled: '已停用', pending: '�
 const MEMBER_ROLES = { admin: '管理员', delegate: '负责人', employee: '员工', viewer: '只读' };
 const CATEGORY_LABELS = { photo: '照片', document: '文件', audio: '录音音频', temp: '临时文件' };
 
+/** Share task, member, role, and storage labels while preserving unfamiliar backend values. */
 export const labels = {
+  /** Return the state label, preserving unknown values and using a placeholder for missing input. */
   state: (value) => STATE_LABELS[value] || value || '—',
+  /** Return the status label, preserving unknown values and using a placeholder for missing input. */
   status: (value) => STATUS_LABELS[value] || value || '—',
+  /** Return the role label, preserving unknown values and using a placeholder for missing input. */
   role: (value) => MEMBER_ROLES[value] || value || '—',
+  /** Return the category label, preserving unknown values and using a placeholder for missing input. */
   category: (value) => CATEGORY_LABELS[value] || value || '—',
 };
 
+/** Return the badge color for a display label, defaulting to neutral. */
 export const tone = (value) => ({
   已启用: 'green', 可登录: 'green', 直接下派成功: 'green', 已完成: 'green', 通知正常: 'green',
   待开通: 'amber', 待补全: 'amber', 通知异常: 'amber', 通知失败: 'amber',
@@ -54,6 +71,7 @@ export const tone = (value) => ({
   人工补全后已下派: 'violet', 只读: 'neutral',
 })[value] || 'neutral';
 
+/** Map employment failures to user guidance and require a reread for uncertain outcomes. */
 export function employmentError(problem) {
   return ({
     MEMBER_NOT_FOUND: '成员已不存在，请刷新成员列表。',

@@ -1,8 +1,11 @@
-"""Read-only coverage of the calendar deadline path used by instruction save."""
+"""Read-only checks of the calendar deadline path used when saving an instruction.
+The isolated state fixture exercises import actions and model_deadline directly.
+A fully specified minute in the source must survive both parsing stages."""
 from datetime import datetime
 
 
 def test_attention_calendar_minute_survives_instruction_parse(state):
+    """Preserve the source's calendar minute through import parsing and deadline revalidation."""
     from app.dws_import import actions
     from app.recording_workflow import model_deadline
 

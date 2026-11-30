@@ -1,8 +1,7 @@
-"""Single-use, explicitly owner-approved external capture. No general session delegation.
-
-All capabilities are ephemeral private identity rows, stripped from business backups.
-An upload attempt is consumed before reading bytes. Unknown writes are queried only.
-"""
+"""Single-use, explicitly owner-approved external capture routes.
+These routes delegate recording capture only, never a general authenticated session.
+Capabilities are ephemeral private identity rows stripped from business backups.
+Consume the upload attempt before reading bytes; query unknown writes without replay."""
 from app import platform_fs as pfs
 import copy,hashlib,json,os,re,secrets
 from datetime import datetime,timedelta,timezone
@@ -18,26 +17,39 @@ from app.recording_management import active
 from app.personal_policy import FEATURES
 
 COOKIE='__Host-a1_capture';CSRF='__Host-a1_capture_csrf'
-def capability_enabled():return FEATURES.get('external_capture_pairing') is True
+def capability_enabled():
+    """Return whether policy explicitly enables external capture pairing."""
+    return FEATURES.get('external_capture_pairing') is True
 def require_enabled():
+    """Reject capture access when the feature flag is disabled."""
     if not capability_enabled():m.fail('CAPTURE_PAIRING_DISABLED',403)
 
 UUID=r'[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}'
-def utc():return datetime.now(timezone.utc)
-def expired(v):return datetime.fromisoformat(v)<=utc()
-def update(db,row,value):m._cas(db,row,row.version,value)
+def utc():
+    """Return the current timezone-aware UTC clock."""
+    return datetime.now(timezone.utc)
+def expired(v):
+    """Return whether a stored ISO expiry has passed."""
+    return datetime.fromisoformat(v)<=utc()
+def update(db,row,value):
+    """Apply a pairing or recording payload with record-version protection."""
+    m._cas(db,row,row.version,value)
 def one(db,kind,ident=None,dedup=None):
+    """Find one organization-scoped record by ID or deduplication key and kind."""
     stmt=select(Record).where(Record.organization_id==m.ORG,Record.kind==kind)
     return db.scalar(stmt.where(Record.id==ident) if ident else stmt.where(Record.dedup==dedup))
 def required(row):
+    """Decode a required capability record or report it unavailable."""
     if row is None:m.fail('CAPTURE_PAIR_UNAVAILABLE',404)
     return unpack(row)
 def owner(db,req):
+    """Authenticate the owner and return policy plus the matching personal session."""
     cfg,p=a.policy();a.authenticate(db,req,m.settings.instance_id)
     row=one(db,'personal_session',dedup=a.sha(req.cookies.get(a.SESSION,'')))
     return cfg,p,row
 
 def check_pair(db,pair,*,capture=True):
+    """Validate pairing scope, revocation and, for capture, parent-session and lease expiry."""
     if capture:require_enabled()
     v=required(pair);cfg,p=a.policy()
     if any(v.get(k)!=p[k] for k in ('generation','configuration_sha256','owner_scope_sha256','instance_id')):m.fail('CAPTURE_OWNER_SESSION_INVALID',401)
@@ -50,6 +62,7 @@ def check_pair(db,pair,*,capture=True):
     return v
 
 def auth_capture(db,req):
+    """Authenticate the capture lease and enforce double-submit and hashed CSRF checks."""
     require_enabled()
     token=req.cookies.get(COOKIE,'')
     if not token or len(token)>256:m.fail('CAPTURE_AUTH_REQUIRED',401)
@@ -62,6 +75,7 @@ def auth_capture(db,req):
     return pair,v,lease,lv
 
 def public(db,row):
+    """Project pairing status and recipient validity without exposing capture credentials."""
     from app.directory_recipients import public as recipient
     v=required(row);state=v['state']
     enabled=capability_enabled()
@@ -72,12 +86,14 @@ def public(db,row):
     return {'id':row.id,'version':row.version,'state':state,'stored_state':v['state'],'capability_enabled':enabled,'expires_at':v['expires_at'],'lease_expires_at':v.get('lease_expires_at'),'verification_code':v.get('verification_code'),'recording_id':v.get('recording_id'),'recipient_selection':recipient(db,v.get('recipient_selection'))}
 
 def limited(db,pair):
+    """Return only minimal recording metadata permitted to the external capture client."""
     v=unpack(pair);ident=v.get('recording_id')
     if not ident:return None
     row=one(db,'leader_recording',ident);rv=required(row)
     return {'id':row.id,'version':row.version,'mime_type':rv['mime_type'],'audio_saved':bool(rv.get('sha256')),'requires_owner_confirmation':not bool(rv.get('capture_confirmed_at'))}
 
 def commit(db,guard):
+    """Recheck policy, caller guard and directory authorization before committing."""
     from app.personal_policy import authorization_commit
     with authorization_commit(m.settings.state_dir):
         a.policy();guard()
@@ -88,36 +104,45 @@ def commit(db,guard):
         db.commit()
 
 def idem(db,scope,key,body):
+    """Validate a scoped capture idempotency key and return any saved pairing reference."""
     digest=a.sha(scope+'\0'+key);signature=a.sha(m.canonical(body));row=one(db,'capture_idempotency',dedup=digest)
     if row and unpack(row)['signature']!=signature:m.fail('IDEMPOTENCY_CONFLICT',409)
     return digest,signature,unpack(row).get('pair_id') if row else None
 
-def saved_idem(db,key,sig,pair):m._new(db,'capture_idempotency',{'signature':sig,'pair_id':pair.id},key)
+def saved_idem(db,key,sig,pair):
+    """Save a capture mutation's signature and pairing reference without committing."""
+    m._new(db,'capture_idempotency',{'signature':sig,'pair_id':pair.id},key)
 def owner_pair(db,req,ident):
+    """Load a pairing only within the authenticated owner's instance and policy scope."""
     cfg,p,parent=owner(db,req);row=one(db,'capture_pairing',ident);v=required(row)
     if v['owner_scope_sha256']!=p['owner_scope_sha256'] or v['instance_id']!=p['instance_id']:m.fail('CAPTURE_PAIR_UNAVAILABLE',404)
     return row,v,cfg,p,parent
 
 def external_path(method,path):
+    """Identify the narrow set of routes allowed to an external capture client."""
     return (method=='POST' and path in ('/api/v1/capture/claim','/api/v1/capture/recordings') or method=='GET' and path=='/api/v1/capture/session' or method=='PUT' and re.fullmatch('/api/v1/capture/recordings/'+UUID+'/audio',path) is not None)
 
-class PairCreate(RecipientKeyed):pass
-class Version(m.Keyed):version:int=Field(ge=1)
-class Approve(Version):verification_code:str=Field(pattern=r'^\d{6}$')
-class Claim(m.Strict):pair_code:str=Field(pattern=r'^[A-Z2-9]{5}-[A-Z2-9]{5}$')
+class PairCreate(RecipientKeyed):"""Accept an optional version-bound recipient selection for a new capture pair.""";pass
+class Version(m.Keyed):"""Require a current version and idempotency key for pairing mutations.""";version:int=Field(ge=1)
+class Approve(Version):"""Require the six-digit verification code when approving a claimed pairing.""";verification_code:str=Field(pattern=r'^\d{6}$')
+class Claim(m.Strict):"""Validate the human-readable pairing code presented by an external client.""";pair_code:str=Field(pattern=r'^[A-Z2-9]{5}-[A-Z2-9]{5}$')
 class Create(m.Keyed):
+    """Validate metadata for the single recording created under a capture pair."""
     pair_id:str=Field(pattern='^'+UUID+'$')
     title:str=Field(min_length=1,max_length=200)
     filename:str=Field(min_length=1,max_length=200)
     mime_type:str=Field(min_length=1,max_length=100)
     duration_ms:int|None=Field(default=None,ge=0,le=3600000)
 class Confirm(RecipientKeyed):
+    """Require the saved audio hash and version for owner confirmation of capture."""
     version:int=Field(ge=1)
     audio_sha256:str=Field(pattern=r'^[a-f0-9]{64}$')
 
 def register(app,*,auth):
+    """Install owner pairing management and narrowly scoped external capture routes."""
     @app.post('/api/v1/leader/capture-pairs')
     def create_pair(body:PairCreate,req:Request,user=Depends(auth),db=Depends(m.dbdep)):
+        """Create a short-lived pairing and bind any explicit recipient under owner scope."""
         require_enabled()
         db.execute(text('BEGIN IMMEDIATE'));cfg,p,parent=owner(db,req)
         k,s,prior=idem(db,'pair-create:'+p['owner_scope_sha256'],body.idempotency_key,body.model_dump())
@@ -138,10 +163,12 @@ def register(app,*,auth):
 
     @app.get('/api/v1/leader/capture-pairs/{identifier}')
     def get_pair(identifier:str,req:Request,user=Depends(auth),db=Depends(m.dbdep)):
+        """Return the authenticated owner's pairing status."""
         row,*_=owner_pair(db,req,identifier);return {'pair':public(db,row)}
 
     @app.post('/api/v1/leader/capture-pairs/{identifier}/approve')
     def approve(identifier:str,body:Approve,req:Request,user=Depends(auth),db=Depends(m.dbdep)):
+        """Approve the claimed code and bound its lease by the parent session and ten minutes."""
         require_enabled()
         db.execute(text('BEGIN IMMEDIATE'));row,v,cfg,p,parent=owner_pair(db,req,identifier)
         k,s,prior=idem(db,'pair-approve:'+identifier,body.idempotency_key,body.model_dump());check_pair(db,row)
@@ -153,6 +180,7 @@ def register(app,*,auth):
 
     @app.post('/api/v1/leader/capture-pairs/{identifier}/revoke')
     def revoke(identifier:str,body:Version,req:Request,user=Depends(auth),db=Depends(m.dbdep)):
+        """Idempotently revoke an owner-scoped pairing with version protection."""
         db.execute(text('BEGIN IMMEDIATE'));row,v,*_=owner_pair(db,req,identifier)
         k,s,prior=idem(db,'pair-revoke:'+identifier,body.idempotency_key,body.model_dump())
         if prior:return {'pair':public(db,row)}
@@ -162,6 +190,7 @@ def register(app,*,auth):
 
     @app.post('/api/v1/capture/claim')
     def claim(body:Claim,req:Request,db=Depends(m.dbdep)):
+        """Consume an unclaimed code and issue capture-only cookies pending owner approval."""
         require_enabled()
         # Persist rate accounting even for invalid codes, independently of claim CAS.
         db.execute(text('BEGIN IMMEDIATE'));a.rate(db,req,'capture-claim',10);db.commit()
@@ -177,11 +206,13 @@ def register(app,*,auth):
 
     @app.get('/api/v1/capture/session')
     def session(req:Request,db=Depends(m.dbdep)):
+        """Return the capture lease's current pairing state and limited recording view."""
         row,v,_,_=auth_capture(db,req)
         return {'pair_id':row.id,'state':v['state'],'verification_code':v['verification_code'],'expires_at':v.get('lease_expires_at') or v['expires_at'],'recording':limited(db,row)}
 
     @app.post('/api/v1/capture/recordings')
     def create(body:Create,req:Request,db=Depends(m.dbdep)):
+        """Create the pair's sole recording, blocked until explicit owner confirmation."""
         from app.leader_console import MIMES
         db.execute(text('BEGIN IMMEDIATE'));pair,v,lease,lv=auth_capture(db,req)
         if pair.id!=body.pair_id:m.fail('CAPTURE_PAIR_UNAVAILABLE',404)
@@ -200,6 +231,7 @@ def register(app,*,auth):
 
     @app.put('/api/v1/capture/recordings/{identifier}/audio')
     async def upload(identifier:str,req:Request,db=Depends(m.dbdep)):
+        """Consume one upload attempt, save validated audio and recheck the lease before commit."""
         from app.leader_console import MIMES,MAX_BYTES,audio_dir,magic
         db.execute(text('BEGIN IMMEDIATE'));pair,v,lease,lv=auth_capture(db,req)
         if v.get('recording_id')!=identifier:m.fail('NOT_FOUND',404)
@@ -213,6 +245,7 @@ def register(app,*,auth):
         except ValueError:m.fail('INVALID_AUDIO_HEADERS',422)
         if version!=row.version:m.fail('VERSION_CONFLICT',409)
         if length>MAX_BYTES:m.fail('AUDIO_TOO_LARGE',413)
+        # Consume the sole attempt before reading bytes; failures require state lookup.
         v.update(state='uploading',upload_key_sha256=a.sha(key));update(db,pair,v)
         commit(db,lambda:auth_capture(db,req))
         folder=audio_dir();temp=folder/('.upload-'+secrets.token_hex(16));size=0;digest=hashlib.sha256();prefix=b''
@@ -227,6 +260,7 @@ def register(app,*,auth):
                 stream.flush();os.fsync(stream.fileno())
             if not size:m.fail('AUDIO_EMPTY',422)
             if not magic(prefix,mime):m.fail('AUDIO_FORMAT_INVALID',422)
+            # Streaming can outlive approval: reload identity, lease and version before saving.
             db.rollback();db.expire_all();db.execute(text('BEGIN IMMEDIATE'));pair,v,_,_=auth_capture(db,req)
             if v.get('recording_id')!=identifier or v['state']!='uploading' or v.get('upload_key_sha256')!=a.sha(key):m.fail('CAPTURE_UPLOAD_ALREADY_STARTED',409)
             row=one(db,'leader_recording',identifier);rv=required(row);active(rv)
@@ -242,6 +276,7 @@ def register(app,*,auth):
 
     @app.post('/api/v1/leader/recordings/{identifier}/confirm-capture')
     def confirm(identifier:str,body:Confirm,req:Request,background_tasks:BackgroundTasks,user=Depends(auth),db=Depends(m.dbdep)):
+        """Verify owner approval and audio identity before queuing authorized recording processing."""
         require_enabled()
         from app.leader_console import recording_view,audio_path
         from app.recording_workflow import queue_after_audio,run_queued
@@ -275,5 +310,6 @@ def register(app,*,auth):
         result={'recording':recording_view(row,db,user,detail=True),'operation':'capture_confirmed','automatic_processing_queued':queued}
         db.info['capture_commit_guard']=lambda:(require_enabled(),owner(db,req),check_pair(db,pair,capture=False))
         result=m._finish(db,k,s,result)
+        # Start processing only after the owner-confirmed transaction has committed.
         if queued:background_tasks.add_task(run_queued,row.id,user,transcriber,analyzer)
         return result

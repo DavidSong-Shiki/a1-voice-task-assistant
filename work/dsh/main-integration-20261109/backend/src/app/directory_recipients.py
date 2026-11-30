@@ -1,7 +1,8 @@
-"""Server-owned recipient binding over a complete enterprise directory snapshot.
-
-No providers, shell or external writes. Directory identity is never model input.
-"""
+"""Bind workbench recipients to a complete enterprise directory snapshot.
+Recording processing calls these server-owned checks before compiling dispatch actions.
+Directory identity is resolved locally and is never model input; no provider calls,
+shell operations or external writes occur here. Preserve source grounding, current
+authorization revisions and explicit selection whenever identity evidence is ambiguous."""
 import copy,re,hashlib
 from pydantic import Field
 from app import demo_mvp as m
@@ -11,20 +12,26 @@ from app.models import now
 from app.demo_rules import EXPLICIT_NO_DUE
 
 class RecipientSelection(m.Strict):
+    """Require an employee ID and exact roster and authorization revisions."""
     employee_id:str=Field(min_length=1,max_length=128)
     roster_revision:str=Field(min_length=64,max_length=64)
     authorization_revision:int=Field(ge=1)
 
 class RecipientKeyed(m.Keyed):
+    """Allow a version-bound explicit recipient on an idempotent request."""
     recipient_selection:RecipientSelection|None=None
     def model_dump(self,*args,**kwargs):
+        """Omit absent recipient selections so legacy request signatures remain unchanged."""
         value=super().model_dump(*args,**kwargs)
         if value.get('recipient_selection') is None:value.pop('recipient_selection',None)
         return value
 
-def fail(error):m.fail(str(error),404 if str(error)=='DIRECTORY_EMPLOYEE_UNAVAILABLE' else 409)
+def fail(error):
+    """Translate directory availability failures to not-found and other failures to conflict."""
+    m.fail(str(error),404 if str(error)=='DIRECTORY_EMPLOYEE_UNAVAILABLE' else 409)
 
 def bind(db,selection):
+    """Validate current assignment access and revisions, then freeze minimal recipient evidence."""
     request=selection.model_dump() if isinstance(selection,RecipientSelection) else selection
     try:
         # Availability precedes version reporting so revoked IDs stay unavailable.
@@ -34,6 +41,7 @@ def bind(db,selection):
     return {**request,'employee':{k:copy.deepcopy(person[k]) for k in ('id','name','departments','identity_source','identity_evidence')},'bound_at':now()}
 
 def public(db,saved):
+    """Project a saved recipient as valid, stale or unavailable against the current directory."""
     if not saved:return None
     result={k:saved[k] for k in ('employee_id','roster_revision','authorization_revision')};result.update(state='unavailable',employee=None)
     try:
@@ -47,6 +55,7 @@ def public(db,saved):
     return result
 
 def current_roster(db):
+    """Return full-company identity evidence plus the currently assignable recipient subset."""
     try:
         cfg,_,cv,value=directory.current(db)
         from app.delegate_grant import assignee
@@ -60,6 +69,7 @@ def current_roster(db):
                  **({'aliases':value['payload']['employees'][p['id']].get('aliases',[])} if value['synthetic'] else {})} for p in people]}
 
 def check_context(db,value):
+    """Require saved directory revisions to match current authorized directory state."""
     context=value.get('directory_context')
     if not context:m.fail('DIRECTORY_REVIEW_REQUIRED',409)
     try:
@@ -75,6 +85,7 @@ SUBJECT_FREE=r'^(?:请)?(?:完成|检查|核对|提交|汇报|确认|处理)'
 # Same conservative full-source blockers as the reviewed single-action gate.
 UNSAFE=r'[？?]|不要|别让|不让|取消|如果|假如|要是|是否|据说|说过|曾经|[“”「」『』"]'
 def resolve_entries(db,user,content,entries,*,saved=None,mention=None,speech_act='direct'):
+    """Resolve one grounded action against directory evidence and any saved recipient."""
     from app.person_resolution import resolve
     if len(entries)!=1:m.fail('COMPLETE_SINGLE_ACTION_REQUIRED',409)
     if speech_act not in ('direct','correction') or re.search(UNSAFE,content):m.fail('NON_DIRECT_OR_UNCERTAIN_ACTION',409)
@@ -185,6 +196,7 @@ def resolve_entries(db,user,content,entries,*,saved=None,mention=None,speech_act
                                 basis='surname_requires_explicit_owner_selection'
                             if not basis and distance(raw_mention,person['name'])<=1:basis='approximate_name_requires_explicit_owner_selection'
                             if basis:all_choices.append(person)
+                    # Relaxed matching is automatic only when company-wide alternatives agree.
                     automatic=len(relaxed)==1 and {p['id'] for p in all_choices}=={relaxed[0][0]['id']} and (not departments or bool(departments.intersection(department_names(relaxed[0][0]))))
                     if automatic:
                         person,basis=relaxed[0]
@@ -241,6 +253,7 @@ BA_ACTION=re.compile(r'^把(?P<object>[^，,。；;！？?]{2,40}?)(?P<verb>完�
 BA_VERBS={'完成':'完成','做完':'完成','弄完':'完成','搞定':'完成','整理好':'整理','处理完':'处理','检查完':'检查','核对好':'核对','提交':'提交'}
 
 def ba_action(title):
+    """Normalize a bounded Chinese object-before-verb action or return no safe equivalent."""
     match=BA_ACTION.fullmatch(title)
     if not match or match['object'] in VAGUE_OBJECTS or UNCERTAIN_OBJECT.search(match['object']):return None
     return BA_VERBS[match['verb']]+match['object']
@@ -255,6 +268,7 @@ DELIVERABLE_OPENER=re.compile(r'交给我|发给我|给我')
 DELIVERABLE_MORE=re.compile(r'再给|还要一份|还有一份|另外一份|另外再|以及一份')
 
 def grounded_action(candidate,source):
+    """Return whether a direct execution candidate has concrete, exact source evidence."""
     title=candidate['task_text'].strip()
     match=ACTION_OBJECT.fullmatch(title)
     return (not UNCERTAIN_OBJECT.search(title) and candidate['category']=='execution' and candidate['speech_act']=='direct'
@@ -265,6 +279,7 @@ def grounded_action(candidate,source):
 def command_title(candidate,source,title,*,bound_recipient=False):
     # Newly automated shapes must cover the entire clause, including a location
     # that the model may have left out of its extracted title.
+    """Return a complete source-grounded command title only for a supported clause shape."""
     mention=candidate['assignee_mention']
     department=candidate['department_mention']
     if mention:
@@ -291,6 +306,7 @@ def command_title(candidate,source,title,*,bound_recipient=False):
     return (match['soft_before'] or '')+(match['location'] or '')+title+(match['soft_after'] or '')
 
 def corrected_command_title(candidate,source):
+    """Recover an explicit action or deadline correction without changing the spoken recipient."""
     if candidate['speech_act']!='correction' or not candidate['assignee_mention']:
         return None
     from app.recording_workflow import deadline_correction
@@ -313,6 +329,7 @@ def corrected_command_title(candidate,source):
 
 
 def grounded_command_title(candidate,source,*,bound_recipient=False):
+    """Ground a candidate title in the complete supported command, including linked actions."""
     title=candidate['task_text'].strip().rstrip('。！!')
     source=source.strip().rstrip('。！!')
     if candidate['speech_act']=='correction':
@@ -353,6 +370,7 @@ def grounded_command_title(candidate,source,*,bound_recipient=False):
 
 def spoken_deadline_hint(content,grounded_title=None):
     # Remove explicit no-deadline markers so they cannot hide other time phrases.
+    """Find remaining source time hints after removing accepted title and no-deadline wording."""
     if grounded_title:
         content=content.replace(grounded_title,ACTION_LINK.sub(' ',grounded_title),1)
         content=re.sub(SOFT_TIMING,'',content)
@@ -360,6 +378,7 @@ def spoken_deadline_hint(content,grounded_title=None):
 
 
 def merge_same_recipient_actions(content,plan):
+    """Merge two compatible, explicitly linked actions for the same single spoken recipient."""
     first,second=plan['actions']
     if any(c['missing_fields'] or not grounded_action(c,content) for c in (first,second)):return
     if not first['assignee_mention'] or second['assignee_mention'] not in (None,first['assignee_mention']):return
@@ -373,11 +392,13 @@ def merge_same_recipient_actions(content,plan):
     return {**plan,'needs_attention':False,'actions':[combined]}
 
 def result_followup(title):
+    """Match a bounded result-followup action after stripping soft timing wording."""
     action=re.sub(rf'^{SOFT_TIMING}{PAUSE}|{PAUSE}{SOFT_TIMING}$','',title)
     return RESULT_FOLLOWUP.fullmatch(action)
 
 
 def result_antecedent(title):
+    """Return whether an action supplies acceptable context for a later result follow-up."""
     if result_followup(title):
         return False
     if MEETING_ASSIGNMENT.fullmatch(title):
@@ -387,6 +408,7 @@ def result_antecedent(title):
 
 
 def relax_soft_due(plan):
+    """Clear only deadline uncertainty explained entirely by supported soft timing words."""
     actions=[]
     changed=False
     for candidate in plan['actions']:
@@ -400,6 +422,7 @@ def relax_soft_due(plan):
 
 
 def plan_entries(db,user,row,content,plan,recipient):
+    """Validate a model plan and compile grounded single or independently checked batch entries."""
     from app.recording_workflow import compile_model
     from app.person_selections import apply_resolution
     from app.voice_model import validate,ModelError
@@ -567,6 +590,7 @@ def plan_entries(db,user,row,content,plan,recipient):
 
 
 def prepare(db,user,row):
+    """Revalidate recording checkpoints and directory context; return entries, resolution and anchor."""
     from app.service import unpack
     from app.recording_workflow import assert_authorization
     from app.person_selections import binding
@@ -626,6 +650,7 @@ def prepare(db,user,row):
             and resolution.get('match_rule') not in ('exact_name_unique_id_auto','verified_directory_alias_unique_id_auto',
                                                       'strict_toned_unique_id_auto','compatible_toned_unique_id_auto')):
         resolution.update(status='needs_selection',automatic_binding=False,selected_id=None,code='PERSON_EVIDENCE_NOT_UNIQUE',basis=['model_person_uncertainty_requires_explicit_owner_selection'])
+    # Preserve the existing action identity so a repeated selection refers to the same action.
     old=flow.get('person_selection');action_id=old['action_id'] if old else entries[0]['action_id'];entries[0]['action_id']=action_id
     anchor={**binding(db,user,row),'recording_version':row.version,'source_sha256':hashlib.sha256(content.encode()).hexdigest(),'recipient_sha256':hashlib.sha256(m.canonical(value.get('recipient_selection')).encode()).hexdigest()}
     return roster,entries,resolution,anchor

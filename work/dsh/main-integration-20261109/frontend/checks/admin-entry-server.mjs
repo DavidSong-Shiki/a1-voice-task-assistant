@@ -1,3 +1,8 @@
+/**
+ * Serve built workbench and admin pages with synthetic session and API responses.
+ * Used by admin-entry.mjs to exercise capability revocation, failures, and probe races.
+ * Keep identities synthetic and bind this fixture server to loopback.
+ */
 // Isolated fixture server for admin entry + return navigation checks.
 // Serves the built leader/admin apps locally and mocks the session contract.
 // No production access, no real identities or business data.
@@ -18,13 +23,14 @@ const features = {};
 let sessionCalls = 0;
 let mode = process.env.CAPABILITY_MODE || 'allow';
 
-const json = (res, status, value, headers = {}) => {
+const json = /** Send the fixture response as JSON with the supplied status. */(res, status, value, headers = {}) => {
   res.writeHead(status, {'Content-Type': 'application/json', 'Cache-Control': 'no-store', ...headers});
   res.end(JSON.stringify(value));
 };
 const cookie = 'Set-Cookie';
 const csrf = '__Host-a1_personal_csrf=fixture-csrf; Path=/; SameSite=Strict';
 
+/** Return capabilities for the selected fixture mode and session-call number. */
 function capability(call) {
   if (mode === 'missing') return undefined;
   if (mode === 'deny') return {can_open_admin: false};
@@ -34,14 +40,14 @@ function capability(call) {
   if (mode === 'probe-401') return {can_open_admin: true};
   return {can_open_admin: true};
 }
-const sessionBody = (caps) => ({
+const sessionBody = /** Build a synthetic session, omitting capabilities when testing a missing grant. */(caps) => ({
   mode: 'personal_pilot', user: owner, features, actor_binding_sha256: binding,
   ...(caps ? {capabilities: caps} : {}),
 });
 
-const page = (n) => ({items: [], total: 0, page: n, page_size: 100});
+const page = /** Return an empty fixture page with the requested page number. */(n) => ({items: [], total: 0, page: n, page_size: 100});
 
-const server = createServer(async (req, res) => {
+const server = createServer(/** Serve built pages and synthetic API routes, returning fixture errors for unexpected failures. */async (req, res) => {
   try {
     const url = new URL(req.url, 'http://localhost');
     const path = url.pathname;
@@ -69,8 +75,9 @@ const server = createServer(async (req, res) => {
       sessionCalls += 1;
       if (mode === 'fail') return json(res, 503, {error: {code: 'UNAVAILABLE'}});
       if (mode === 'probe-hang' && sessionCalls > 1) return; // never answers: client timeout path
+      // Delay an older allowed response until the client can issue a newer denied probe.
       if (mode === 'probe-race' && sessionCalls === 2) {
-        setTimeout(() => { try { json(res, 200, sessionBody(capability(2))); } catch {} }, 1500);
+        setTimeout(/** Send a delayed allowed probe result to exercise stale-response rejection. */() => { try { json(res, 200, sessionBody(capability(2))); } catch {} }, 1500);
         return;
       }
       if (mode === 'probe-401' && sessionCalls > 1) return json(res, 401, {error: {code: 'AUTH_REQUIRED'}});
@@ -125,4 +132,4 @@ const server = createServer(async (req, res) => {
   }
 });
 
-server.listen(port, '127.0.0.1', () => console.log(`fixture ${mode} listening on ${port}`));
+server.listen(port, '127.0.0.1', /** Announce fixture readiness to the parent browser-check process. */() => console.log(`fixture ${mode} listening on ${port}`));

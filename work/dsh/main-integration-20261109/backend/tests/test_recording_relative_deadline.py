@@ -1,4 +1,7 @@
-"""Automatic recording deadlines use the captured server timestamp."""
+"""Test automatic deadlines anchored to the captured server timestamp.
+Fixed timestamps and mocked personal-pilot providers cover Shanghai calendar boundaries.
+Processing time must not shift deadlines; uncertain and conflicting timing stays in review.
+"""
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
@@ -24,9 +27,11 @@ from test_personal_pilot import pilot
     ('2026-11-05T02:06:21+08:00', '今晚八点半', '2026-11-05T20:30:00+08:00'),
 ])
 def test_relative_deadline_is_deterministic(setup, monkeypatch, anchor, phrase, expected):
+    """Resolve relative deadlines repeatedly from capture time without reading processing time."""
     from app import recording_workflow as workflow
 
     def processing_clock():
+        """Fail if deadline resolution reads processing time instead of its capture anchor."""
         pytest.fail('deadline resolution must not read the processing clock')
 
     monkeypatch.setattr(workflow, 'now', processing_clock)
@@ -39,6 +44,7 @@ def test_relative_deadline_is_deterministic(setup, monkeypatch, anchor, phrase, 
     '明天早上10点左右', '明天夜间1点', '2026-11-06夜间15:00', '明天清晨6点左右', '明天中午10点', '明天凌晨12点', '明天早上12点', '明天下午3点60分', '明天下午13点', '明天晚上12点', '明天晚上12:00', '明天晚上十二点半', '周五下午3点', '今天上午1点',
 ])
 def test_uncertain_or_past_deadline_is_not_invented(setup, phrase):
+    """Reject uncertain, invalid, or past deadlines instead of inventing timestamps."""
     from app.recording_workflow import model_deadline
 
     with pytest.raises(HTTPException) as error:
@@ -47,9 +53,11 @@ def test_uncertain_or_past_deadline_is_not_invented(setup, phrase):
 
 
 def test_mocked_live_workflow_dispatches_exact_relative_deadline(pilot, tmp_path):
+    """Dispatch the exact next-day Shanghai deadline through the mocked workflow."""
     lab = setup_live(pilot, tmp_path, due_text='明天下午3点')
     recording = speak(lab, '请仓储部李晓峰明天下午3点完成合成检查。')
     assert recording['workflow']['state'] == 'succeeded', recording['workflow']
+    # Convert the capture instant before advancing the local date, including UTC midnight boundaries.
     zone = ZoneInfo('Asia/Shanghai')
     at = datetime.fromisoformat(recording['created_at']).astimezone(zone)
     due = (at + timedelta(days=1)).replace(hour=15, minute=0, second=0, microsecond=0)
@@ -61,6 +69,7 @@ def test_mocked_live_workflow_dispatches_exact_relative_deadline(pilot, tmp_path
 
 @pytest.mark.parametrize('due_text', ['明天下午3点左右', '明天下午3点'])
 def test_ambiguous_model_deadline_remains_in_review(pilot, tmp_path, due_text):
+    """Keep approximate spoken timing unresolved even if the model supplies an exact time."""
     lab = setup_live(pilot, tmp_path, due_text=due_text)
     recording = speak(lab, '请仓储部李晓峰明天下午3点左右完成合成检查。')
     assert recording['workflow']['state'] == 'needs_attention'
@@ -70,6 +79,7 @@ def test_ambiguous_model_deadline_remains_in_review(pilot, tmp_path, due_text):
 
 
 def test_mocked_recording_with_saved_early_morning_plan_dispatches(pilot, tmp_path):
+    """Dispatch an early-morning plan using the recording date and exact local time."""
     from test_recording_dispatch_coverage import action, plan
 
     phrase = '明天早上10点'
@@ -92,6 +102,7 @@ def test_mocked_recording_with_saved_early_morning_plan_dispatches(pilot, tmp_pa
     ('陈雨，检查机房设备，明天上午和后天下午三点前。', 'DUE_CONFLICT'),
 ])
 def test_only_explicitly_withdrawn_deadline_is_ignored(setup, source, code):
+    """Ignore an earlier deadline only when explicitly withdrawn in the source."""
     from app.recording_workflow import model_deadline
 
     phrase = '后天下午三点前'

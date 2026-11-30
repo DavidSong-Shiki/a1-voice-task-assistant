@@ -1,4 +1,6 @@
-"""Admin-only model activation; keys are never returned or logged."""
+"""Admin-only model activation and saved-key management for the admin center.
+Routes use the model catalog and private model settings, with a provider probe
+before activation. Full keys are never returned or logged."""
 import secrets
 from datetime import datetime, timezone
 
@@ -14,6 +16,7 @@ TRANSPORT = None
 
 
 class ActivateBody(BaseModel):
+    """Validate a versioned model selection with a saved or newly supplied provider key."""
     model_config = ConfigDict(extra='forbid')
     version: StrictInt
     provider: StrictStr
@@ -24,22 +27,26 @@ class ActivateBody(BaseModel):
 
 
 class RenameBody(BaseModel):
+    """Validate a versioned saved-key rename request."""
     model_config = ConfigDict(extra='forbid')
     version: StrictInt
     name: StrictStr
 
 
 def _configured():
+    """Reject model operations when the private settings directory is not configured."""
     if settings.settings_dir() is None:
         admin._problem('MODEL_SETTINGS_NOT_CONFIGURED', 503)
 
 
 def _legacy_file(app):
+    """Return the legacy API-key path from the recording analyzer configuration."""
     cfg = getattr(getattr(app.state, 'recording_analyzer', None), 'cfg', {})
     return cfg.get('api_key_file') if isinstance(cfg, dict) else None
 
 
 def _legacy(app):
+    """Read the legacy key, returning None when model configuration is invalid."""
     try:
         return settings.legacy_key(_legacy_file(app))
     except ModelError:
@@ -47,6 +54,7 @@ def _legacy(app):
 
 
 def _response(app, value):
+    """Build uncached catalog and settings JSON exposing only masked key metadata."""
     providers = []
     for identifier, provider in catalog.PROVIDERS.items():
         models = []
@@ -71,11 +79,13 @@ def _response(app, value):
 
 
 def _error(error):
+    """Translate model settings failures into conflict or unavailable responses."""
     code = str(error)
     admin._problem(code, 409 if code == 'VERSION_CONFLICT' else 503)
 
 
 def _name(name, keys, provider, key_id=None):
+    """Validate a trimmed key name that is unique within its provider."""
     name = name.strip() if isinstance(name, str) else ''
     if not 1 <= len(name) <= 30 or any(entry['provider'] == provider and entry['id'] != key_id and entry['name'].casefold() == name.casefold() for entry in keys):
         admin._problem('MODEL_KEY_NAME_INVALID', 400)
@@ -83,8 +93,10 @@ def _name(name, keys, provider, key_id=None):
 
 
 def register(app, admin_user):
+    """Register model catalog, activation, rename, and deletion routes for administrators."""
     @app.get('/api/v1/admin/model')
     def get_model(user=Depends(admin_user)):
+        """Return current model settings and masked keys, including legacy fallback."""
         _configured()
         try:
             return _response(app, settings.load())
@@ -93,6 +105,7 @@ def register(app, admin_user):
 
     @app.post('/api/v1/admin/model/activate')
     async def activate(body: ActivateBody, user=Depends(admin_user)):
+        """Probe the requested model and persist activation only after successful validation."""
         _configured()
         try:
             current = settings.load()
@@ -123,11 +136,13 @@ def register(app, admin_user):
             if saved is None:
                 admin._problem('MODEL_KEY_INVALID', 400)
             key = saved['key']
+            # Probe before saving so failed credentials do not replace the active configuration.
             payload = {'model': body.model, 'messages': [{'role': 'system', 'content': '只输出JSON'},
                        {'role': 'user', 'content': '返回 {"ok":true}'}],
                        'response_format': {'type': 'json_object'}, 'temperature': 0,
                        'max_tokens': 32, 'stream': False, **catalog.payload_fields(body.provider)}
             try:
+                # Keep bearer credentials off redirect targets and environment-configured proxies.
                 async with httpx.AsyncClient(timeout=10, trust_env=False, follow_redirects=False,
                                              transport=TRANSPORT or httpx.AsyncHTTPTransport(retries=0)) as client:
                     response = await client.post(catalog.PROVIDERS[body.provider]['url'],
@@ -157,6 +172,7 @@ def register(app, admin_user):
                           'to': active, 'result': 'ok'})
             value = {'schema_version': 2, 'version': version + 1, 'active': active, 'keys': keys,
                      'checked_at': at, 'status': 'ok', 'audit': audit[-50:]}
+            # Recheck the version at persistence to reject concurrent settings changes.
             settings.save(value, expected_version=version)
             return _response(app, value)
         except ModelError as error:
@@ -164,13 +180,16 @@ def register(app, admin_user):
 
     @app.patch('/api/v1/admin/model/keys/{key_id}')
     def rename_key(key_id: str, body: RenameBody, user=Depends(admin_user)):
+        """Rename a saved key using the request version to detect stale changes."""
         return manage_key(key_id, body.version, user, name=body.name)
 
     @app.delete('/api/v1/admin/model/keys/{key_id}')
     def delete_key(key_id: str, version: int, user=Depends(admin_user)):
+        """Delete an unused saved key using the supplied settings version."""
         return manage_key(key_id, version, user)
 
     def manage_key(key_id, version, user, *, name=None):
+        """Apply a version-checked key rename or deletion and append a bounded audit entry."""
         _configured()
         try:
             value = settings.load()
@@ -185,6 +204,7 @@ def register(app, admin_user):
                 entry['updated_at'] = at
                 action = 'rename'
             else:
+                # The active model must retain its key until another selection is activated.
                 if value['active']['key_id'] == key_id:
                     admin._problem('MODEL_KEY_IN_USE', 409)
                 value['keys'].remove(entry)
@@ -192,6 +212,7 @@ def register(app, admin_user):
             value['version'] += 1
             value['audit'] = (value['audit'] + [{'at': at, 'actor': user['id'], 'action': action,
                 'key_id': key_id, 'name': entry['name'], 'result': 'ok'}])[-50:]
+            # Recheck the version at persistence to reject concurrent settings changes.
             settings.save(value, expected_version=version)
             return _response(app, value)
         except ModelError as error:

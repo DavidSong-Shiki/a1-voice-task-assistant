@@ -1,4 +1,7 @@
-"""Exercise the production state validator after a real local grant command."""
+"""Exercise production state validation after real local delegate commands.
+Fresh temporary personal state, fake directory/SSO/ASR and local subprocesses
+cover grant, backup, restore, web startup, disabled sender and revocation.
+Production validation rules apply to these synthetic records; no external delivery occurs."""
 import json
 import os
 from pathlib import Path
@@ -15,6 +18,7 @@ from test_personal_pilot import pilot, prepare_in_fresh_local_process
 
 
 def test_grant_survives_real_cli_status_runner_sender_and_revoke(pilot, tmp_path):
+    """Validate granted state across CLI, restore, web startup, disabled sender and revoke."""
     from app.enterprise_directory import stable_id
     from app.personal_policy import scope_hash
 
@@ -28,6 +32,7 @@ def test_grant_survives_real_cli_status_runner_sender_and_revoke(pilot, tmp_path
                   '--owner-scope-sha256', scope_hash(cfg)]
 
     def run(*args):
+        """Run a bounded local command in the isolated state environment and require success."""
         result = subprocess.run([sys.executable, '-B', *args], cwd=root, env=env,
                                 capture_output=True, text=True, timeout=20)
         assert result.returncode == 0, result.stdout + result.stderr
@@ -141,6 +146,7 @@ with TestClient(app,base_url=cfg['public_origin']) as client:
         grants = db.execute(
             "SELECT dedup, version, data FROM records WHERE kind='personal_leader_grant' ORDER BY dedup").fetchall()
     assert [dedup for dedup,_,_ in grants]==[scope_hash(cfg),scope_hash(cfg)+':peer2']
+    # Restore deliberately disables grants and advances versions instead of restoring live authority.
     assert all(version==2 and json.loads(raw)['enabled'] is False for _,version,raw in grants)
     assert json.loads(run('delegate_admin.py', 'status', *scope_args)) == {'enabled': True, 'version': 1}
 
@@ -154,6 +160,7 @@ with TestClient(app,base_url=cfg['public_origin']) as client:
                               capture_output=True, text=True, timeout=20)
     assert rejected.returncode == 2 and not rejected_target.exists()
 
+    # The runner binds loopback only; startup validation is exercised on temporary synthetic state.
     with socket.socket() as reserve:
         reserve.bind(('127.0.0.1', 0))
         port = reserve.getsockname()[1]

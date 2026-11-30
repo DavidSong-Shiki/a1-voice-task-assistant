@@ -15,17 +15,21 @@ from test_personal_pilot import pilot  # noqa: F401 - fixture re-export
 
 
 class DirectoryReader:
+    """Provide a paginated synthetic directory for business-layer approval checks."""
     evidence_kind = 'synthetic_fixture'
 
     def __init__(self, corp, people):
+        """Bind the fake directory to its organization and a copied list of people."""
         self.organization_id = corp
         self.people = list(people)
 
     async def children(self, parent):
+        """Return a copy of the synthetic department tree for the requested parent."""
         tree = {'1': [{'dept_id': 2, 'parent_id': 1, 'name': '合成安装部'}]}
         return copy.deepcopy(tree.get(parent, []))
 
     async def members(self, department, cursor):
+        """Return one member per page from the synthetic department with cursor metadata."""
         values = []
         if department == '2':
             values = [{'userid': userid, 'name': name, 'dept_id_list': [2], 'active': True}
@@ -44,6 +48,7 @@ def prepare_directory(pilot, people):
 
 
 class PresentDirectoryReader(DirectoryReader):
+    """Reuse synthetic directory responses with the evidence required by member login checks."""
     evidence_kind = 'dingtalk_readonly'
 
 
@@ -57,6 +62,7 @@ def prepare_present_directory(pilot, people):
 
 
 def counts():
+    """Return per-kind record counts for the current business organization."""
     from app import demo_mvp as m
     from app.models import Record, Session
     with Session() as db:
@@ -66,6 +72,7 @@ def counts():
 
 
 def test_directory_new_member_blocks_dispatch_and_employee_access_without_admin_visit(admin):
+    """Verify newly discovered unapproved members are blocked before any admin listing is requested."""
     pilot, client = admin
     initial = [('synthetic-u1', '合成员工甲')]
     prepare_directory(pilot, initial)
@@ -113,6 +120,7 @@ def test_directory_new_member_blocks_dispatch_and_employee_access_without_admin_
 
 
 def test_settings_defaults_apply_to_new_directory_member_without_admin_visit(admin):
+    """Verify new members inherit viewer defaults at the business gate before admin pages are read."""
     pilot, client = admin
     ok(client.put(A + '/settings', json={
         'version': 0, 'require_approval': False,
@@ -137,6 +145,7 @@ def test_settings_defaults_apply_to_new_directory_member_without_admin_visit(adm
 
 
 def test_enabling_approval_preserves_explicit_viewer_without_widening(admin):
+    """Verify changing approval defaults preserves explicit viewer and dispatch restrictions."""
     pilot, client = admin
     ok(client.put(A + '/settings', json={
         'version': 0, 'require_approval': False,
@@ -152,6 +161,7 @@ def test_enabling_approval_preserves_explicit_viewer_without_widening(admin):
 
 
 def test_toggle_does_not_reopen_explicitly_disabled_member(admin):
+    """Verify toggling approval cannot re-enable an explicitly disabled member."""
     pilot, client = admin
     listing = ok(client.get(A + '/members'))
     item = member(listing['items'], 'employee-a')
@@ -172,6 +182,7 @@ def test_toggle_does_not_reopen_explicitly_disabled_member(admin):
 
 
 def test_session_capability_matches_admin_grant_without_writes(pilot):
+    """Verify session capabilities track grant validity and scope without writing on reads."""
     from app import demo_mvp as m
     from app.models import Record, Session
     from app.service import unpack
@@ -214,6 +225,7 @@ def test_session_capability_matches_admin_grant_without_writes(pilot):
 
 
 def test_delegate_session_cannot_open_admin(pilot):
+    """Verify an authenticated delegate receives no admin capability or endpoint access."""
     from app import demo_mvp as m
     from app.delegate_grant import actor_id
     from app.personal_policy import scope_hash
@@ -234,6 +246,7 @@ def test_delegate_session_cannot_open_admin(pilot):
 
 
 def test_policy_cache_invalidates_after_policy_save(admin):
+    """Verify policy changes update assignability within the same database session."""
     pilot, client = admin
     from app.admin_center import _cfg_scope, _policy_row, _save_policy, assignable
     from app.models import Session
@@ -243,6 +256,7 @@ def test_policy_cache_invalidates_after_policy_save(admin):
     with Session() as db:
         assert assignable(db, 'employee-a') is False
         cfg, _ctl, scope = _cfg_scope()
+        # Recheck in the same session to detect stale cached authorization after a save.
         _save_policy(db, cfg, scope, {'id': 'pilot-owner', 'name': '合成管理员'}, 'employee-a', {'enabled': True, 'role': 'employee', 'view_scope': 'self', 'dispatch_scope': 'assigned', 'note': None}, None)
         assert assignable(db, 'employee-a') is True
         row = _policy_row(db, 'employee-a')
@@ -255,11 +269,13 @@ def test_policy_cache_invalidates_after_policy_save(admin):
 
 
 def test_member_policy_version_conflict_is_rejected(admin):
+    """Verify a stale member policy version cannot overwrite a newer role change."""
     pilot, client = admin
     listing = ok(client.get(A + '/members'))
     item = member(listing['items'], 'employee-a')
     ok(client.patch(A + '/members/employee-a', json={
         'version': item['policy_version'], 'role': 'viewer'}))
+    # Reusing the pre-update version must not overwrite a concurrently changed role.
     stale = client.patch(A + '/members/employee-a', json={
         'version': item['policy_version'], 'role': 'employee'})
     assert stale.status_code == 409

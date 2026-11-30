@@ -1,4 +1,9 @@
-"""Report, confirmation and query semantics on the paired personal API."""
+"""Test report, confirmation and query semantics on the paired personal APIs.
+The pilot fixture and setup_live helper supply synthetic directory members,
+recordings and model plans for one owner and two delegates in temporary state.
+Linked-task permissions, reply receipts and attachment visibility must remain
+actor-scoped across manual confirmation and automatic recording dispatch.
+"""
 import re
 from uuid import uuid4
 
@@ -12,6 +17,7 @@ L='/api/v1/leader'
 
 
 def test_report_confirmation_query_roles_and_automatic_linking(pilot,tmp_path):
+    """Requests, replies and linked queries must preserve actor permissions and automatic dispatch semantics."""
     from app import demo_mvp as m, enterprise_directory as directory
     from app.delegate_grant import actor_id,key
     from app.models import Record
@@ -19,6 +25,7 @@ def test_report_confirmation_query_roles_and_automatic_linking(pilot,tmp_path):
     from sqlalchemy import select
 
     def plan(source):
+        """Return a synthetic report/confirmation/query action with an optional task-ID hint."""
         identifier=re.search(r'[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}',source)
         category='query' if source.startswith('查询') else 'confirmation' if '确认' in source else 'report'
         return {'schema_version':'workbench.1','needs_attention':False,'actions':[{
@@ -43,6 +50,7 @@ def test_report_confirmation_query_roles_and_automatic_linking(pilot,tmp_path):
     sender,_=pilot.login()
 
     def create(category,text,linked=None,client=sender,recipient=stable_owner):
+        """Confirm a synthetic draft for the chosen actor/recipient and return response, URL and payload."""
         draft=ok(pilot.draft(client,text=text)[0])
         payload={'idempotency_key':uuid4().hex,'version':draft['version'],'manual_text_usable':True,
                  'actions':[{'action_id':draft['actions'][0]['action_id'],'category':category,
@@ -59,6 +67,7 @@ def test_report_confirmation_query_roles_and_automatic_linking(pilot,tmp_path):
     assert report_view['request_kind']=='report' and report_view['linked_task_id'] is None
     assert resource in {item['id'] for item in ok(owner.get(E+'/requests'))['items']}
     assert resource in {item['task_id'] for item in ok(owner.get(E+'/messages'))['items']}
+    # The third participant must not learn request existence through detail, reply or attachment routes.
     assert bystander.get(E+'/requests/'+resource).status_code==404
     from test_task_attachments import upload as upload_file
     assert upload_file(bystander,E,report_view)[1].status_code==404
@@ -74,6 +83,7 @@ def test_report_confirmation_query_roles_and_automatic_linking(pilot,tmp_path):
     assert detail['attachments'][0]['id']==attachment['id']
     assert bystander.get(detail['attachments'][0]['download_url']).status_code==404
 
+    # An explicit link must preserve access checks on the original task as well as the request.
     linked_report=ok(create('report','请李晓峰报告任务 '+original+' 的进度。',original)[0])['results'][0]['resource_id']
     assert ok(owner.get(E+'/requests/'+linked_report))['linked_task_id']==original
     assert create('report','请李晓峰报告任务 '+original+' 的进度。',original,client=bystander)[0].status_code==404

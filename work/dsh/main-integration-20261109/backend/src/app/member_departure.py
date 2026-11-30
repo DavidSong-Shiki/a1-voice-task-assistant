@@ -1,4 +1,8 @@
-"""Transactional departure classification, archive marks and admin operations."""
+"""Classify departures, add archive marks and expose admin/resolution operations.
+Admin member controls and task completion call these transactional helpers.
+Cases belong to an employment episode; revoked or closed cases cannot reopen work.
+Only queued departure notices may be cancelled when custody or employment changes.
+"""
 from uuid import uuid4
 from datetime import datetime
 from zoneinfo import ZoneInfo
@@ -15,23 +19,28 @@ KIND = 'admin_departure_case'
 
 
 class Command(m.Strict):
+    """Require a version and idempotency key for employment mutations."""
     version: int = Field(ge=0)
     idempotency_key: str = Field(min_length=8, max_length=100)
 
 
 class Departure(Command):
+    """Carry the optional reason for a confirmed departure."""
     reason: object = None
 
 
 class Custodian(Command):
+    """Identify the proposed custodian for a departure episode."""
     custodian_id: str = Field(min_length=1, max_length=128)
 
 
 def notify_case(db, case_row):
+    """Create one decider-specific departure event, inbox item and policy-gated outbox record."""
     from app import task_events, owner_push, admin_center as a
     value = unpack(case_row)
     if not value.get('decider_id') or value['status'] != 'pending':
         return
+    # A custody change can notify a new decider once without duplicating the old recipient's event.
     recipient_key = case_row.id + ':' + value['decider_id']
     key = 'departure-event:' + recipient_key
     if db.scalar(select(Record.id).where(Record.organization_id == m.ORG,
@@ -81,6 +90,7 @@ def notify_case(db, case_row):
 
 
 def cases(db, episode_id):
+    """Return all departure cases belonging to an employment episode."""
     if not episode_id:
         return []
     return [row for row in db.scalars(select(Record).where(
@@ -89,6 +99,7 @@ def cases(db, episode_id):
 
 
 def custodian(db, member_id, episode_id):
+    """Recover the latest audited custodian choice for the member's episode."""
     from app import admin_center as a
     if not episode_id:
         return None
@@ -104,6 +115,7 @@ def custodian(db, member_id, episode_id):
 
 
 def archive(db, row, member_id, employment):
+    """Add departure archive marks for eligible parties while preserving legacy marks."""
     value = unpack(row)
     if value.get('status') not in m.ARCHIVED_STATUSES:
         return False
@@ -146,6 +158,7 @@ def completed(db, row):
 
 
 def process(db, member_id, employment):
+    """Archive closed work and create stable episode-bound cases for unfinished work."""
     from app import admin_center as a
     result = {'archived': 0, 'cases': 0, 'custody_required': 0}
     for row, value in a._task_records(db):
@@ -176,6 +189,7 @@ def process(db, member_id, employment):
 
 
 def cancel_case_outbox(db, case_id):
+    """Cancel only cancellable departure notices for one case."""
     cancel_outbox(db, None, case_id=case_id)
 
 
@@ -201,6 +215,7 @@ def cancel_outbox(db, episode_id, *, case_id=None):
 
 
 def preview(db, candidate):
+    """Count assigned/created open and closed work without changing employment."""
     from app import admin_center as a
     counts = dict.fromkeys(('assigned_closed', 'assigned_open', 'created_closed', 'created_open'), 0)
     for row, value in a._task_records(db):
@@ -213,6 +228,7 @@ def preview(db, candidate):
 
 
 def mutate(db, user, identifier, body, action):
+    """Apply an idempotent versioned admin employment action and audit its stored response."""
     from app import admin_center as a
     cfg, _, _, _ = a._admin(db, user)
     db.execute(text('BEGIN IMMEDIATE'))
@@ -304,10 +320,12 @@ def mutate(db, user, identifier, body, action):
 
 
 def register(app, prefix, admin_user):
+    """Register admin preview, departure, return and custodian mutation routes."""
     from app import admin_center as a
 
     @app.get(prefix + '/members/{identifier}/departure-preview')
     def departure_preview(identifier: str, user=Depends(admin_user), db=Depends(m.dbdep)):
+        """Return a known member's employment impact without applying changes."""
         cfg, _, _, _ = a._admin(db, user)
         candidate = next((item for item in a._candidates(db, cfg) if item['id'] == identifier), None)
         if candidate is None:
@@ -316,34 +334,41 @@ def register(app, prefix, admin_user):
 
     @app.post(prefix + '/members/{identifier}/departure')
     def departure(identifier: str, body: Departure, user=Depends(admin_user), db=Depends(m.dbdep)):
+        """Confirm the member's departure through the shared versioned mutation path."""
         return mutate(db, user, identifier, body, 'confirm')
 
     @app.post(prefix + '/members/{identifier}/departure/revoke')
     def revoke(identifier: str, body: Command, user=Depends(admin_user), db=Depends(m.dbdep)):
+        """Revoke a departure and pending cases through the shared mutation path."""
         return mutate(db, user, identifier, body, 'revoke')
 
     @app.post(prefix + '/members/{identifier}/return-confirm')
     def returned(identifier: str, body: Command, user=Depends(admin_user), db=Depends(m.dbdep)):
+        """Confirm return to active employment through the shared mutation path."""
         return mutate(db, user, identifier, body, 'return')
 
     @app.post(prefix + '/members/{identifier}/custodian')
     def set_custodian(identifier: str, body: Custodian, user=Depends(admin_user), db=Depends(m.dbdep)):
+        """Record an eligible custodian and update pending creator cases."""
         return mutate(db, user, identifier, body, 'custodian')
 
 
 class Resolution(Command):
+    """Validate a case-bound choice to end/archive work or reassign it."""
     case_id: str = Field(min_length=1, max_length=128)
     action: Literal['cancel_archive', 'reassign']
     target_id: str | None = Field(default=None, max_length=128)
 
 
 def visible_cases(db, user):
+    """Return cases whose designated decider resolves to the current member identity."""
     return [row for row in db.scalars(select(Record).where(
         Record.organization_id == m.ORG, Record.kind == KIND).order_by(Record.created_at.desc(), Record.id.desc()))
         if unpack(row).get('decider_id') and e.directory_id(unpack(row)['decider_id']) == e.directory_id(user['id'])]
 
 
 def custodian_case(db, user, task_id):
+    """Return a pending creator case only for the current departed employment episode."""
     for case in visible_cases(db, user):
         value = unpack(case)
         if value.get('task_id') != task_id or value.get('role') != 'creator' or value.get('status') != 'pending':
@@ -356,6 +381,7 @@ def custodian_case(db, user, task_id):
 
 
 def case_view(db, row):
+    """Project case details with member identity and the episode's departure time."""
     from app import admin_center as a
     value = unpack(row)
     cfg, _, _ = a._cfg_scope()
@@ -369,14 +395,17 @@ def case_view(db, row):
 
 
 def summary(db, row):
+    """Return compact departure-case state for task views."""
     value = case_view(db, row)
     return {key: value[key] for key in ('id', 'status', 'role')} | {'departed_member_name': value['departed_member']['name']}
 
 
 def register_resolution(app, snapshot_owner, employee_auth):
+    """Register guarded task departure-resolution read and mutation routes."""
     path = '/api/v1/leader/tasks/{identifier}/departure-resolution'
 
     def lookup(db, identifier, user, case_id=None):
+        """Load a task/request and a case visible to the current designated decider."""
         row = db.get(Record, identifier)
         case = next((case for case in visible_cases(db, user)
                      if unpack(case)['task_id'] == identifier and (case_id is None or case.id == case_id)), None)
@@ -387,6 +416,7 @@ def register_resolution(app, snapshot_owner, employee_auth):
 
     @app.get(path)
     def get_resolution(identifier: str, leader_scope=Depends(snapshot_owner), db=Depends(m.dbdep)):
+        """Return current case details and actions allowed by task/case state."""
         user, guard = leader_scope
         row, case = lookup(db, identifier, user)
         task = unpack(row)
@@ -400,6 +430,7 @@ def register_resolution(app, snapshot_owner, employee_auth):
 
     @app.post(path)
     def resolve(identifier: str, body: Resolution, leader_scope=Depends(snapshot_owner), employee=Depends(employee_auth), db=Depends(m.dbdep)):
+        """Resolve a current pending case once, closing or reassigning version-matched work."""
         from app import admin_center as a
         from app.task_events import queue
         user, guard = leader_scope
@@ -412,6 +443,7 @@ def register_resolution(app, snapshot_owner, employee_auth):
         value = unpack(case)
         employment = e.employment_row(db, value['departed_member_id'])
         current = unpack(employment) if employment else {}
+        # Old cases cannot act on a later departure or a member whose departure was revoked.
         if current.get('episode_id') != value['episode_id'] or current.get('status') not in ('departed', 'return_pending'):
             m.fail('CASE_REVOKED', 409)
         task = unpack(row)
@@ -447,6 +479,7 @@ def register_resolution(app, snapshot_owner, employee_auth):
             except m.HTTPException:
                 m.fail('TARGET_NOT_ASSIGNABLE', 400)
             task.setdefault('reassign_history', []).append({'from': old, 'to': target, 'by': m.actor(user), 'at': at})
+            # Acceptance belongs to the previous assignee; the replacement must receive work anew.
             task.update(assignee=target, status='open', acknowledgment=None, updated_at=at)
             if row.kind == 'task_request':
                 task['reply'] = None

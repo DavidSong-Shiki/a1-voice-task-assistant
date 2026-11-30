@@ -1,7 +1,7 @@
-"""Owner-bound live transcript analyzer. Audio/directory never leave the host.
-
-Fixed official endpoint/model, no redirects/proxy/tools/retries. Stage ledger
-reserves before I/O and is independent of business transaction rollback.
+"""Analyze owner-bound transcripts and keyboard text for the recording workflow.
+Audio and directory records stay on the host; requests include text and directory names.
+Use approved endpoints/models with no redirects, proxies, tools or transport retries.
+The stage ledger reserves before I/O independently of business transaction rollback.
 """
 from app import platform_fs as pfs
 import asyncio,hashlib,json,re,stat
@@ -17,6 +17,7 @@ STAGE='a1-live-real-transcript-20261028'
 KEYS={'version','enabled','mode','stage_id','authorization_ref','account_ref','owner_scope_sha256','authorized_after','pricing_verified_at','pricing_valid_until','pricing_ref','asr_socket','api_key_file','budget_state_dir'}
 
 def directory_context(db,user,anchor):
+ """Build fresh-directory name hints and a Shanghai-local time anchor for the text prompt."""
  from app.enterprise_directory import current
  try:
   _,_,_,snapshot=current(db)
@@ -25,10 +26,12 @@ def directory_context(db,user,anchor):
  except Exception:raise ModelError('DIRECTORY_REVIEW_REQUIRED') from None
  at=anchor if isinstance(anchor,datetime) else datetime.fromisoformat(anchor)
  if at.tzinfo is None:at=at.replace(tzinfo=timezone.utc)
+ # Calendar-language parsing uses the Shanghai date rather than the host's local timezone.
  at=at.astimezone(timezone(timedelta(hours=8)))
  return {'recorded_at':at.strftime('%Y-%m-%d')+' 周'+'一二三四五六日'[at.weekday()]+at.strftime(' %H:%M'),'speaker_role':'负责人' if user.get('role')!='member' else '成员','directory_names':names}
 
 def aware(value):
+ """Parse an explicitly timezone-aware profile timestamp or raise a profile error."""
  try:
   d=datetime.fromisoformat(value)
   if d.tzinfo is None:raise ValueError()
@@ -36,6 +39,7 @@ def aware(value):
  except (ValueError,TypeError):raise ModelError('LIVE_PROFILE_INVALID') from None
 
 def read_config(file,state):
+ """Validate the private live profile, separated paths and pricing authorization window."""
  p=Path(file);state=Path(state)
  if not p.is_absolute() or p.is_relative_to(state):raise ModelError('LIVE_PROFILE_INVALID')
  try:raw=private_bytes(p);cfg=decode(raw)
@@ -64,16 +68,20 @@ def read_config(file,state):
  return cfg,hashlib.sha256(raw).hexdigest()
 
 class LiveAnalyzer:
+ """Run policy-bound text analysis with durable budget claims and validated provider output."""
  evidence_kind='live_model_transcript'
  def __init__(self,file,state,*,transport=None):
+  """Load the private profile and retain its identity, ledger location and optional transport."""
   self.file=Path(file);self.state=Path(state);self.cfg,self.raw_sha=read_config(file,state);self.sha=fingerprint(self.cfg);self.budget_state=Path(self.cfg['budget_state_dir']);self.transport=transport;self.enable_checkpoint_sha=None
  def activation_after(self):
+  """Return the effective enable boundary and reject checkpoint changes until restart."""
   from app.live_enable_checkpoint import read
   floor,sha=read(self.cfg)
   if self.enable_checkpoint_sha is not None and sha!=self.enable_checkpoint_sha:raise ModelError('LIVE_ENABLE_CHECKPOINT_CHANGED_RESTART_REQUIRED')
   self.enable_checkpoint_sha=sha
   return max(aware(self.cfg['authorized_after']),floor)
  def policy_check(self):
+  """Reload the profile and require unchanged bytes, active pricing and enable checkpoint."""
   cfg,sha=read_config(self.file,self.state)
   if sha!=self.raw_sha:raise ModelError('LIVE_PROFILE_CHANGED_RESTART_REQUIRED')
   at=datetime.now(timezone.utc)
@@ -82,6 +90,7 @@ class LiveAnalyzer:
   self.activation_after()
   return cfg
  def status(self):
+  """Project live readiness from current settings/key validation and ledger status."""
   try:
    self.policy_check()
    settings=model_settings.load()
@@ -97,6 +106,7 @@ class LiveAnalyzer:
    return {**s,'live_model_requests_enabled':code is None,'code':code,'currency':'CNY','scope':'this_application_current_stage','pricing_valid_until':self.cfg['pricing_valid_until'],'pricing_mode':'long_term' if 'pricing_long_term' in self.cfg else 'finite'}
   except ModelError as error:return {'live_model_requests_enabled':False,'code':str(error),'currency':'CNY','cap_micro_cny':budget.CAP,'scope':'this_application_current_stage'}
  def preflight(self,row,user,db):
+  """Require current actor grants, a new owned recording and a matching real directory."""
   from app import demo_mvp as m
   from app.service import unpack
   from app.enterprise_directory import current,version_guard
@@ -197,6 +207,7 @@ class LiveAnalyzer:
    _,wire,_=request_payload(request['text'],model=snap['model'],provider=snap['provider'],max_tokens=budget.OUTPUT_CAP,context=directory_context(db,user,value['entered_at']))
    payload=json.loads(wire);payload['user_id']='a1-'+self.cfg['owner_scope_sha256'];wire=json.dumps(payload,ensure_ascii=False,separators=(',',':')).encode()
   budget_request=budget.text_command_identity(request['text_command_id'],request['input_sha256'])
+  # Commit the reservation before network I/O; business rollback cannot erase a provider attempt.
   claim=budget.reserve(budget.path(self.budget_state),self.cfg,budget_request,wire,pricing=None if snap['provider']=='deepseek' else {'provider':snap['provider'],'model':snap['model'],'in_cents':snap['price_in'],'out_cents':snap['price_out']});settled=False;usage=None
   try:
    async with httpx.AsyncClient(timeout=45,follow_redirects=False,trust_env=False,transport=self.transport or httpx.AsyncHTTPTransport(retries=0)) as client:
@@ -216,12 +227,14 @@ class LiveAnalyzer:
    plan=validate(choice['message']['content'],request['text'])
    return {'plan':plan.model_dump(),'evidence_kind':'live_model_transcript','model_execution':'live_deepseek_transcript','response_model':data['model'],'provider':snap['provider'],'requested_model':snap['model'],'settings_version':snap['settings_version'],'live_model_request':True,'budget_claim_id':claim,'usage':{k:usage[k] for k in ('prompt_tokens','completion_tokens','total_tokens')}}
   except BaseException as error:
+   # Missing usage, including cancellation, keeps the conservative full reservation.
    if not settled:
     budget.settle(budget.path(self.budget_state),self.cfg,claim,usage=None,code='MODEL_PROVIDER_RESULT_UNKNOWN')
    if isinstance(error,asyncio.CancelledError):raise
    if isinstance(error,ModelError):raise
    raise ModelError('MODEL_PROVIDER_RESULT_UNKNOWN') from None
  async def __call__(self,request):
+  """Validate the saved ASR checkpoint, claim ledger budget and analyze its transcript once."""
   from app.models import Record,Session
   from app import demo_mvp as m
   from app.personal_auth import policy,user as owner,delegate_user
@@ -259,7 +272,9 @@ class LiveAnalyzer:
    _,wire,_=request_payload(request['text'],model=snap['model'],provider=snap['provider'],max_tokens=budget.OUTPUT_CAP,context=directory_context(db,user,row.created_at))
    payload=json.loads(wire);payload['user_id']='a1-'+self.cfg['owner_scope_sha256'];wire=json.dumps(payload,ensure_ascii=False,separators=(',',':')).encode()
   budget_request=dict(request)
+  # The authorized retry has its own ledger identity; transport retries stay disabled.
   if flow['model_claim']['attempts']==2:budget_request['recording_id']+=':retry1'
+  # Commit the reservation before network I/O; business rollback cannot erase a provider attempt.
   claim=budget.reserve(budget.path(self.budget_state),self.cfg,budget_request,wire,pricing=None if snap['provider']=='deepseek' else {'provider':snap['provider'],'model':snap['model'],'in_cents':snap['price_in'],'out_cents':snap['price_out']});settled=False;usage=None
   try:
    async with httpx.AsyncClient(timeout=45,follow_redirects=False,trust_env=False,transport=self.transport or httpx.AsyncHTTPTransport(retries=0)) as client:
@@ -279,6 +294,7 @@ class LiveAnalyzer:
    plan=validate(choice['message']['content'],request['text'])
    return {'plan':plan.model_dump(),'evidence_kind':'live_model_transcript','model_execution':'live_deepseek_transcript','response_model':data['model'],'provider':snap['provider'],'requested_model':snap['model'],'settings_version':snap['settings_version'],'live_model_request':True,'budget_claim_id':claim,'usage':{k:usage[k] for k in ('prompt_tokens','completion_tokens','total_tokens')}}
   except BaseException as error:
+   # Missing usage, including cancellation, keeps the conservative full reservation.
    if not settled:
     budget.settle(budget.path(self.budget_state),self.cfg,claim,usage=None,code='MODEL_PROVIDER_RESULT_UNKNOWN')
    if isinstance(error,asyncio.CancelledError):raise

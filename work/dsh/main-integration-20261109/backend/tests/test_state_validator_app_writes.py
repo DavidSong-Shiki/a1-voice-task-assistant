@@ -1,26 +1,11 @@
-"""Guard: startup validation must accept everything the app itself writes.
-
-Release 20261113 shipped a closed-set validator in tools/state_cli.py that
-rejected archive_job_run markers (written by the archive scheduler) and then
-the visibility_* keys on personal_leader_grant rows (written by the delegate
-visibility sync). Both databases were written by app code and only failed when
-an operator ran startup/backup validation.
-
-This file drives the real app write paths against a fresh personal-pilot state
-database and then asserts that:
-
-* app.personal_backup.validate_personal_state accepts it (this calls
-  tools.state_cli.validate_db under the personal owner scope);
-* tools.state_cli.validate_db accepts it directly under the same scope;
-* every record kind left behind is listed in one of the validator's kind sets,
-  with a failure message naming the offending kind and rows, so a future kind
-  cannot silently become "app writes it, startup rejects it";
-* a personal backup -> validate -> restore -> personal_admin prepare round trip
-  still validates.
-
-All data is synthetic and lives in pytest temporary state directories. No real
-task, message, recording, account, directory or database is touched.
-"""
+"""Guard startup and backup validation against every record kind written by app paths.
+Release 20261113 rejected app-written archive_job_run markers and visibility_* grant
+metadata at startup or backup time; this regression must never recur.
+Synthetic employee/pilot/member state and visibility fakes exercise both validators:
+personal_backup.validate_personal_state and owner-scoped state_cli.validate_db;
+unknown kinds must be reported alongside their offending rows.
+Backup/validate/restore/personal_admin prepare must pass; no real task, message,
+recording, account, directory or database is touched."""
 import asyncio
 import json
 import sqlite3
@@ -49,10 +34,12 @@ DB = 'data/trial.sqlite3'
 
 
 def _database(state):
+    """Return the SQLite database path inside a personal state directory."""
     return Path(state) / DB
 
 
 def _known_kinds():
+    """Return all explicitly registered validator kinds, including session and instance rows."""
     from tools import state_cli
     return (set(state_cli.BUSINESS)
             | set(state_cli.PERSONAL_IDENTITIES)
@@ -88,6 +75,7 @@ def _validate_state(pilot, *, state=None, instance_id=None):
     state = Path(state or pilot.state)
     instance_id = instance_id or m.settings.instance_id
     counts, _actors = validate_personal_state(state, private_config=pilot.private_config)
+    # The raw validator needs the same owner binding as the personal wrapper.
     with personal_scope(pilot.private_config):
         direct, _direct_actors = validate_db(_database(state), instance_id=instance_id)
     assert direct == counts, (direct, counts)
@@ -95,6 +83,7 @@ def _validate_state(pilot, *, state=None, instance_id=None):
 
 
 def _review(client, task, decision):
+    """Submit a versioned acceptance decision and return the successful task view."""
     return ok(client.post(P + '/tasks/' + task['id'] + '/review', json={
         'version': task['version'],
         'decision': decision,
@@ -123,6 +112,7 @@ def _complete_task(employee):
 
 
 def _admin_settings_open(client):
+    """Enable approval through admin settings and return the previous settings view."""
     current = ok(client.get(A + '/settings'))
     ok(client.put(A + '/settings', json={
         'version': current['version'], 'require_approval': True}))
@@ -130,6 +120,7 @@ def _admin_settings_open(client):
 
 
 def _open_member_access(pilot, *extra):
+    """Run the member-access tool against synthetic pilot state and return its JSON result."""
     import os
     import subprocess
 
@@ -151,7 +142,7 @@ def _open_member_access(pilot, *extra):
 
 
 def test_task_lifecycle_admin_archive_scheduler_and_index_writes_validate(employee):
-    """Task create/progress/review/archive/restore/marks, scheduler marker, job, index."""
+    """Lifecycle, admin archive/restore, scheduler markers and rebuilt indexes must all validate."""
     from app import archive_job, archive_scheduler, demo_mvp as m, task_index
     from app.models import Record, Session
 
@@ -174,6 +165,7 @@ def test_task_lifecycle_admin_archive_scheduler_and_index_writes_validate(employ
     assert restored['archived'] is False
 
     with Session() as db:
+        # Two ticks exercise the durable once-per-day scheduler marker.
         first = archive_scheduler.tick(db)
         second = archive_scheduler.tick(db)
         markers = [m.unpack(row) for row in db.scalars(
@@ -226,7 +218,7 @@ def test_every_record_kind_written_by_app_has_a_validator_rule(employee):
 
 
 def test_owner_push_queue_receipts_and_worker_writes_validate(employee):
-    """Owner push outbox, dispatch/query receipts, and worker heartbeat records."""
+    """Outbox, fake dispatch/query receipts and worker heartbeat writes must pass validation."""
     from app import demo_mvp as m, owner_push as push, owner_push_worker as worker
     from app.models import Record, Session
 
@@ -263,7 +255,7 @@ def test_owner_push_queue_receipts_and_worker_writes_validate(employee):
 
 def test_delegate_visibility_and_open_member_access_tool_writes_validate(
         members, visibility_fake):
-    """Delegate grant/revoke, pending visibility sync, apply, and the admin tool."""
+    """Grant/revoke, pending/applied visibility and member-access tool writes must all validate."""
     from app import app_visibility
     from app.models import Session
 
@@ -309,7 +301,7 @@ def test_delegate_visibility_and_open_member_access_tool_writes_validate(
 
 
 def test_personal_backup_restore_validation_accepts_app_writes(employee, tmp_path):
-    """Backup -> validate -> restore -> personal_admin prepare -> validate again."""
+    """App writes must survive backup, validation, restore and fresh personal_admin preparation."""
     from app import archive_scheduler
     from app.models import Session
     from app.personal_backup import (backup_personal, restore_personal,
@@ -333,6 +325,7 @@ def test_personal_backup_restore_validation_accepts_app_writes(employee, tmp_pat
     _database_backup, meta = validate_backup_personal(
         destination, private_config=pilot.private_config)
     assert meta['source_kind'] == 'personal_pilot_business_backup'
+    # The generic backup reader must not accept a personal-scoped backup format.
     with pytest.raises(StateError, match='UNSUPPORTED_BACKUP_VERSION'):
         validate_backup(destination)
 

@@ -1,4 +1,6 @@
-"""Revision reads expose only role-scoped committed changes."""
+"""Verify role-scoped revision tokens for committed backend changes.
+Employee and personal-pilot fixtures plus fake recording providers exercise
+cross-session visibility; uncommitted or unrelated changes must not affect tokens."""
 import re
 from uuid import uuid4
 
@@ -9,6 +11,7 @@ from test_personal_pilot import pilot
 
 
 def revision(client, role):
+    """Return a role revision after checking its digest shape and no-store response contract."""
     result = client.get(f'/api/v1/{role}/revision')
     value = ok(result)
     assert result.headers['cache-control'] == 'no-store'
@@ -17,6 +20,7 @@ def revision(client, role):
 
 
 def test_two_sessions_observe_only_relevant_commits(employee):
+    """Sessions observe relevant committed changes while unrelated writes and rolled-back edits stay invisible."""
     lab = employee['pilot']
     leader = employee['c']
     worker = lab.login()[0]
@@ -35,6 +39,7 @@ def test_two_sessions_observe_only_relevant_commits(employee):
     with Session() as db:
         row = db.get(Record, task['id'])
         m._cas(db, row, row.version, {**unpack(row), 'title': '未提交'})
+        # A revision must reflect committed state, even while another session has staged a write.
         assert revision(worker, 'employee') == employee_after
         db.rollback()
     assert revision(worker, 'employee') == employee_after
@@ -50,6 +55,7 @@ def test_two_sessions_observe_only_relevant_commits(employee):
 
 
 def test_automatic_recording_updates_both_role_revisions(pilot, tmp_path):
+    """An automatically dispatched owner task changes both role revisions and repeated reads stay stable."""
     lab = setup_live(pilot, tmp_path, owner_recipient=True)
     watcher = pilot.login()[0]
     before = revision(watcher, 'leader')
@@ -63,6 +69,7 @@ def test_automatic_recording_updates_both_role_revisions(pilot, tmp_path):
 
 
 def test_recording_deletion_and_message_read_clear_change_revision(employee):
+    """Recording deletion and message creation, read, and clear each change the relevant revision."""
     from test_leader_console import recording
     from test_leader_task_messages import path, request
     from test_recording_management_author import delete

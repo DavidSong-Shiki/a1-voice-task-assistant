@@ -1,4 +1,6 @@
-"""Sessionless business backup/restore. Explicit paths; no application imports."""
+"""Validate, back up and restore sessionless business state using explicit paths.
+Used by operator CLIs and application startup validation without application imports.
+Enforce record provenance, scope and media integrity; backups exclude reusable identities."""
 import argparse
 from collections import Counter
 from contextvars import ContextVar
@@ -36,9 +38,11 @@ _PERSONAL_SCOPE=ContextVar('explicit_personal_backup_scope',default=None)
 ORG='demo-mvp-org'
 STATE_KEYS={'format_version','schema_version','app_snapshot_version','instance_id','source_kind'}
 BACKUP_KEYS={'format_version','schema_version','app_snapshot_version','source_kind','instance_id','started_at','completed_at','database','sha256','size','counts','removed_counts','required_subject_ids','sessions_included','accounts_included'}
+# Represent a rejected state, backup or restore invariant.
 class StateError(ValueError):pass
 
 def validate_attention(records,personal):
+ """Validate attention owners, resource states and event epochs against business records."""
  if personal is None:raise StateError('UNKNOWN_RECORD_KIND')
  grants={identifier:data for identifier,(kind,data) in records.items() if kind==PERSONAL_LEADER_GRANT}
  actors={'pilot-owner',*(grant['actor_id'] for grant in grants.values())}
@@ -49,8 +53,10 @@ def validate_attention(records,personal):
    if isinstance(actor,str) and re.fullmatch(r'pilot-delegate-[a-f0-9]{64}',actor):actors.add(actor)
  allowed={'overdue','due_soon','blocked','person_selection','recording_review'}
  owners={};states={};events=[]
+ # Check whether a resource ID has the required lowercase UUID shape.
  def valid_id(value):return isinstance(value,str) and re.fullmatch(r'[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}',value)
  def timestamp(value,nullable=False):
+  """Validate a timezone-aware timestamp with the requested null policy."""
   if value is None and nullable:return
   if not isinstance(value,str):raise StateError('ATTENTION_TIMESTAMP_INVALID')
   try:
@@ -87,6 +93,7 @@ def validate_attention(records,personal):
    events.append((ident,data))
  if not owners or any(data['owner_id'] not in owners for _,data in [*states.values(),*events]):
   raise StateError('ATTENTION_OWNER_STATE_REQUIRED')
+ # Allow only one event per resource epoch and forbid events newer than their owner revision.
  episodes=set()
  for ident,data in events:
   state=states.get(data['resource_id']);episode=(data['resource_id'],data['epoch'])
@@ -98,20 +105,26 @@ def validate_attention(records,personal):
    if data.get('event_id') is not None or data['active']:raise StateError('ATTENTION_RELATION_INVALID')
   elif not event or event[0]!='leader_attention_event' or event[1].get('owner_id')!=data['owner_id'] or event[1].get('resource_id')!=data['resource_id'] or event[1].get('epoch')!=data['epoch']:raise StateError('ATTENTION_RELATION_INVALID')
 
+# Return the current UTC timestamp in ISO format.
 def stamp():return datetime.now(timezone.utc).isoformat()
+# Serialize state metadata deterministically as compact JSON.
 def canonical(value):return json.dumps(value,ensure_ascii=False,sort_keys=True,separators=(',',':'))
 def sha(path):
+ """Return a file SHA-256 using bounded reads."""
  h=hashlib.sha256()
  with path.open('rb') as f:
   for chunk in iter(lambda:f.read(1024*1024),b''):h.update(chunk)
  return h.hexdigest()
 def safe_path(value):
+ """Return an absolute expanded path after rejecting symlinks in its ancestry."""
  p=Path(value).expanduser().absolute()
  if any(x.is_symlink() for x in [p,*p.parents]):raise StateError('SYMLINK_REJECTED')
  return p
 
 def read_json(path):
+ """Read manifest JSON while rejecting duplicate keys and normalizing parsing failures."""
  def pairs(items):
+  """Build a JSON object while rejecting repeated keys."""
   out={}
   for k,v in items:
    if k in out:raise StateError('DUPLICATE_KEY')
@@ -121,6 +134,7 @@ def read_json(path):
  except (OSError,ValueError,TypeError):raise StateError('INVALID_MANIFEST') from None
 
 def validate_state(path):
+ """Validate state version, instance metadata and required directories."""
  root=safe_path(path)
  value=read_json(safe_path(root/'state.json'))
  if (not isinstance(value,dict) or set(value)!=STATE_KEYS or any(type(value.get(k)) is not int or value[k]!=1 for k in ['format_version','schema_version','app_snapshot_version'])
@@ -131,10 +145,12 @@ def validate_state(path):
  return root,value
 
 def private_json(path,value):
+ """Exclusively create and flush a private JSON metadata file."""
  fd=os.open(path,os.O_WRONLY|os.O_CREAT|os.O_EXCL|(getattr(os,'O_NOFOLLOW',0)|getattr(os,'O_BINARY',0)),0o600)
  with os.fdopen(fd,'w', encoding='utf-8') as f:f.write(canonical(value)+'\n');f.flush();os.fsync(f.fileno())
 
 def prepare(path,*,instance_id=None):
+ """Create a new private state layout and return its fresh instance manifest."""
  target=safe_path(path)
  if target.exists():raise StateError('DESTINATION_EXISTS')
  target.mkdir(mode=0o700,parents=True)
@@ -144,6 +160,7 @@ def prepare(path,*,instance_id=None):
  return state
 
 def ro_db(path):
+ """Open an existing safe database in read-only and query-only mode."""
  p=safe_path(path)
  if not p.is_file():raise StateError('DATABASE_MISSING')
  db=sqlite3.connect(p.as_uri()+'?mode=ro',uri=True,timeout=2)
@@ -154,6 +171,7 @@ GRANT_REQUIRED_KEYS=frozenset({'source_kind','synthetic','enabled','actor_id','n
 GRANT_OPTIONAL_KEYS=frozenset({'visibility_pending','visibility_pending_at','visibility_pending_code','visibility_synced_at','visibility_superseded_at','visibility_result'})
 
 def grant_timestamp(value):
+ """Return whether grant metadata contains a bounded timezone-aware timestamp."""
  if not isinstance(value,str) or not 1<=len(value)<=64:return False
  try:at=datetime.fromisoformat(value.replace('Z','+00:00'))
  except ValueError:return False
@@ -161,6 +179,7 @@ def grant_timestamp(value):
 
 def grant_metadata(data):
  # Optional admin-center/app-visibility markers; the six semantic keys stay required.
+ """Validate required grant keys and optional visibility synchronization metadata."""
  if not GRANT_REQUIRED_KEYS<=set(data) or set(data)-GRANT_REQUIRED_KEYS-GRANT_OPTIONAL_KEYS:return False
  if 'visibility_pending' in data and data['visibility_pending'] is not True:return False
  if 'visibility_pending_at' in data and not grant_timestamp(data['visibility_pending_at']):return False
@@ -174,13 +193,17 @@ def grant_metadata(data):
  return True
 
 def validate_departure(kind,data,dedup):
+ """Validate employment episodes and departure-case resolution structure."""
  def timestamp(value,nullable=False):
+  """Return whether a timestamp is timezone-aware or is an explicitly allowed null."""
   if value is None:return nullable
   if not isinstance(value,str):return False
   try:return datetime.fromisoformat(value.replace('Z','+00:00')).tzinfo is not None
   except ValueError:return False
  def actor(value,nullable=False):
+  """Return whether an actor has the exact required shape or is an allowed null."""
   return value is None and nullable or (isinstance(value,dict) and set(value)=={'id','name'} and all(isinstance(value[k],str) and value[k] for k in ('id','name')))
+ # Return whether an identifier is a nonempty string.
  def identifier(value):return isinstance(value,str) and bool(value)
  if not isinstance(data,dict):raise StateError('ADMIN_DEPARTURE_INVALID')
  episode=data.get('episode_id')
@@ -212,6 +235,7 @@ def validate_departure(kind,data,dedup):
   elif resolution is not None:raise StateError('ADMIN_DEPARTURE_CASE_INVALID')
 
 def validate_db(path,*,instance_id=None,legacy=False,sessionless=False):
+ """Validate schema, provenance, scope and record relations; return counts and referenced actors."""
  try:
   with closing(ro_db(path)) as db:
    if db.execute('PRAGMA integrity_check').fetchone()[0]!='ok':raise StateError('DATABASE_INTEGRITY_FAILED')
@@ -226,6 +250,7 @@ def validate_db(path,*,instance_id=None,legacy=False,sessionless=False):
    rows=list(db.execute('SELECT id,organization_id,kind,data,dedup,version FROM records'))
    counts=Counter();actors=set();personal=_PERSONAL_SCOPE.get();owner_scopes=0;business_records={};grant_keys=set();grant_actors=set()
    found=None
+   # Validate each kind according to its provenance contract; personal records require explicit scope context.
    for ident,org,kind,raw,dedup,revision in rows:
     if org!=ORG:raise StateError('ORGANIZATION_MISMATCH')
     if kind in PERSONAL_IDENTITIES and personal is None:raise StateError('UNKNOWN_RECORD_KIND')
@@ -269,6 +294,7 @@ def validate_db(path,*,instance_id=None,legacy=False,sessionless=False):
      owner_scopes+=1
      if data.get('scope_sha256')!=personal['owner_scope_sha256']:raise StateError('PERSONAL_OWNER_SCOPE_MISMATCH')
     if kind==PERSONAL_LEADER_GRANT:
+     # Restoring an active leader grant would reuse authorization from another runtime.
      if sessionless and data.get('enabled') is True:raise StateError('ACTIVE_LEADER_GRANT_IN_BACKUP')
      if (dedup in grant_keys or dedup not in (personal['owner_scope_sha256'],personal['owner_scope_sha256']+':peer2') or type(revision) is not int or revision<1
          or not grant_metadata(data)
@@ -281,6 +307,7 @@ def validate_db(path,*,instance_id=None,legacy=False,sessionless=False):
      grant_keys.add(dedup);grant_actors.add(data['actor_id'])
     counts[kind]+=1
     def walk(v):
+     """Collect actor IDs recursively from known identity fields for restore requirements."""
      if isinstance(v,dict):
       for key,item in v.items():
        if key in {'created_by','assignee','author','actor'} and isinstance(item,dict) and isinstance(item.get('id'),str):actors.add(item['id'])
@@ -312,8 +339,10 @@ def validate_db(path,*,instance_id=None,legacy=False,sessionless=False):
  except (sqlite3.Error,ValueError,TypeError):raise StateError('INVALID_DATABASE') from None
 
 def copy_online(source,dest,timeout=10):
+ """Copy a read-only SQLite source to a new private file with a bounded backup duration."""
  started=time.monotonic()
  def progress(status,remaining,total):
+  """Abort the online backup when its elapsed deadline is exceeded."""
   if time.monotonic()-started>timeout:raise StateError('BACKUP_DEADLINE_EXCEEDED')
  dest.touch(mode=0o600,exist_ok=False)
  try:
@@ -324,6 +353,7 @@ def copy_online(source,dest,timeout=10):
 
 
 def _strip_copy(database,*,legacy=False):
+ """Remove reusable identities and disable leader grants in the private backup copy only."""
  db=sqlite3.connect(database)
  try:
   # backup() preserves the source WAL journal mode. Normalize only this private
@@ -345,10 +375,12 @@ def _strip_copy(database,*,legacy=False):
 
 
 def _fsync_file(path):
+ """Flush file data using a Windows-compatible writable handle when needed."""
  with open(path,'r+b' if WINDOWS else 'rb') as stream:os.fsync(stream.fileno())
 
 
 def _fsync_dir(path):
+ """Flush directory metadata on platforms that support directory handles."""
  if WINDOWS:return
  descriptor=os.open(path,os.O_RDONLY)
  try:os.fsync(descriptor)
@@ -356,6 +388,7 @@ def _fsync_dir(path):
 
 
 def _publish(staging,target):
+ """Flush a staged tree and publish it without replacing a preexisting destination."""
  if target.exists():raise StateError('DESTINATION_EXISTS')
  for p in staging.rglob('*'):
   if p.is_file():
@@ -377,6 +410,7 @@ def _publish(staging,target):
 
 
 def backup(state_dir,output):
+ """Acquire state ownership, validate the source and produce a sessionless business backup."""
  root=safe_path(state_dir)
  try:
   with database_owner(root):
@@ -386,6 +420,7 @@ def backup(state_dir,output):
  except ValueError as error:raise StateError(str(error)) from None
 
 def _backup_source(source,output,state,legacy,expected_actors=None):
+ """Validate and strip a private snapshot, copy its media and publish backup metadata."""
  target=safe_path(output)
  if target.exists():raise StateError('DESTINATION_EXISTS')
  target.parent.mkdir(parents=True,exist_ok=True)
@@ -402,6 +437,7 @@ def _backup_source(source,output,state,legacy,expected_actors=None):
         'started_at':started,'completed_at':stamp(),'database':'business.sqlite3','sha256':sha(dbpath),'size':dbpath.stat().st_size,
         'counts':counts,'removed_counts':removed,'required_subject_ids':actors,'sessions_included':False,'accounts_included':False}
   personal=_PERSONAL_SCOPE.get()
+  # Personal backups carry the organization and owner scope needed to reject cross-owner restores.
   if personal is not None:meta.update(source_kind='personal_pilot_business_backup',organization_id=personal['organization_id'],owner_scope_sha256=personal['owner_scope_sha256'])
   copy_media(dbpath,source.parent.parent/'media',staging,export_manifest=True)
   private_json(staging/'backup.json',meta);_publish(staging,target)
@@ -415,9 +451,11 @@ def _backup_source(source,output,state,legacy,expected_actors=None):
   raise
 
 def media_inventory(database):
+ """Return bounded validated filenames, sizes and hashes for referenced recording and attachment media."""
  result={}
  with closing(ro_db(database)) as db:
   rows=db.execute("SELECT id,kind,data FROM records WHERE kind='leader_recording' OR (kind='task_attachment' AND json_extract(data,'$.state')='linked')").fetchall()
+ # Bound media exports to 1,000 objects, 20 MiB each and 1 GiB in aggregate.
  if len(rows)>1000:raise StateError('MEDIA_COUNT_LIMIT')
  for ident,kind,raw in rows:
   value=json.loads(raw)
@@ -431,6 +469,7 @@ def media_inventory(database):
  return result
 
 def check_media(database,folder):
+ """Verify every referenced media file against its recorded size and digest."""
  expected=media_inventory(database)
  for name,metadata in expected.items():
   path=safe_path(Path(folder)/name)
@@ -438,6 +477,7 @@ def check_media(database,folder):
  return expected
 
 def copy_media(database,folder,destination,export_manifest=False):
+ """Copy validated referenced media into a private destination and optionally export its manifest."""
  expected=check_media(database,folder)
  if expected:
   target=Path(destination)/'media';target.mkdir(mode=0o700)
@@ -447,6 +487,7 @@ def copy_media(database,folder,destination,export_manifest=False):
   if export_manifest:private_json(Path(destination)/'media.json',{'version':1,'files':expected})
 
 def validate_backup(path):
+ """Validate backup metadata, database digest, business records and media before restore."""
  root=safe_path(path);meta=read_json(safe_path(root/'backup.json'))
  personal=_PERSONAL_SCOPE.get();expected_keys=BACKUP_KEYS|({'organization_id','owner_scope_sha256'} if personal is not None else set())
  if (not isinstance(meta,dict) or set(meta)!=expected_keys or any(type(meta.get(k)) is not int or meta[k]!=1 for k in ['format_version','schema_version','app_snapshot_version'])
@@ -461,6 +502,7 @@ def validate_backup(path):
  return database,meta
 
 def restore(backup_dir,state_dir):
+ """Build a new state instance from a validated backup and require explicit actor restoration."""
  database,meta=validate_backup(backup_dir);target=safe_path(state_dir)
  if target.exists():raise StateError('DESTINATION_EXISTS')
  target.parent.mkdir(parents=True,exist_ok=True)
@@ -470,6 +512,7 @@ def restore(backup_dir,state_dir):
  copy_media(database,Path(backup_dir)/'media',staging)
  with closing(sqlite3.connect(staging/'data/trial.sqlite3')) as db:
   db.execute('INSERT INTO records(id,organization_id,kind,dedup,data,version,created_at) VALUES(?,?,?,?,?,?,?)',(str(uuid4()),ORG,'trial_instance','instance',canonical({'instance_id':state['instance_id']}),1,stamp()));db.commit()
+ # A restored instance must explicitly recover actor bindings instead of inheriting live sessions.
  private_json(staging/'config/restore-actors-required.json',{'format_version':1,'required_subject_ids':meta['required_subject_ids']})
  private_json(staging/'config/restore-provenance.json',{'format_version':1,'source_backup_sha256':meta['sha256'],'source_instance_id':meta['instance_id'],'restored_at':stamp()})
  validate_db(staging/'data/trial.sqlite3',instance_id=state['instance_id'])
@@ -478,6 +521,7 @@ def restore(backup_dir,state_dir):
 
 
 def import_demo(source_state,output,actor_map):
+ """Convert a validated legacy snapshot only when all actor IDs have explicit identity mappings."""
  source=safe_path(source_state);manifest=read_json(safe_path(source/'manifest.json'))
  if (manifest.get('version')!=1 or manifest.get('organization_id')!=ORG or manifest.get('database')!='demo-mvp.db' or manifest.get('local_only') is not True):raise StateError('UNSUPPORTED_LEGACY_STATE')
  dbpath=safe_path(source/'demo-mvp.db');validate_db(dbpath,legacy=True,instance_id=manifest['instance_id'])
@@ -491,6 +535,7 @@ def import_demo(source_state,output,actor_map):
 
 
 def main():
+ """Dispatch explicit state operations and emit a sanitized completion or rejection result."""
  p=argparse.ArgumentParser(description='Explicit sessionless local trial state tools')
  sub=p.add_subparsers(dest='command',required=True)
  a=sub.add_parser('prepare');a.add_argument('--state-dir',required=True)

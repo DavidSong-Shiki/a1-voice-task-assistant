@@ -1,18 +1,24 @@
-"""Only the two fixed native H5 identity endpoints; no directory or business writes."""
+"""Native H5 identity adapter used by personal authentication to exchange login codes.
+Calls only the fixed app-token and user-identity endpoints with bounded responses.
+No directory access or business writes; cached tokens remain bound to configuration."""
 import asyncio,time
 import httpx
 from app.personal_policy import secret
 
-class IdentityError(Exception):pass
+class IdentityError(Exception):"""Report failed native authentication or a mismatched enterprise identity.""";pass
 
 class NativeIdentity:
+    """Resolve native authorization codes with a configuration-bound, lock-protected token cache."""
     def __init__(self):
+        """Initialize the empty app-token cache and its asynchronous refresh lock."""
         self._token=None;self._expires=0.;self._scope=None;self._lock=asyncio.Lock()
 
     async def resolve(self,code,cfg,policy):
+        """Exchange a native code for a validated enterprise user, refreshing the app token as needed."""
         scope=policy['configuration_sha256']
         async with httpx.AsyncClient(timeout=10,follow_redirects=False,trust_env=False) as client:
             try:
+                # Serialize token refreshes; a configuration change invalidates the cached token.
                 async with self._lock:
                     if self._scope!=scope or not self._token or time.monotonic()>=self._expires:
                         r=await client.post('https://api.dingtalk.com/v1.0/oauth2/accessToken',json={'appKey':cfg['client_id'],'appSecret':secret(cfg)})
@@ -21,6 +27,7 @@ class NativeIdentity:
                         if type(data) is not dict:raise IdentityError('DINGTALK_AUTH_FAILED')
                         token=data.get('accessToken');ttl=data.get('expireIn')
                         if type(token) is not str or not token or len(token)>8192 or type(ttl) is not int or not 60<=ttl<=86400:raise IdentityError('DINGTALK_AUTH_FAILED')
+                        # Expire one minute early using a monotonic clock, independent of wall-clock jumps.
                         self._token=token;self._scope=scope;self._expires=time.monotonic()+max(1,ttl-60)
                 r=await client.post('https://oapi.dingtalk.com/topapi/v2/user/getuserinfo',params={'access_token':self._token},json={'code':code})
                 if r.status_code!=200 or len(r.content)>65536:raise IdentityError('DINGTALK_AUTH_FAILED')

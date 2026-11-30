@@ -1,4 +1,6 @@
-"""Private, task-scoped staged files and atomic event attachment binding."""
+"""Private, task-scoped staged files and atomic event attachment binding.
+Role APIs register these routes; task events link validated staging records.
+Uploads remain private; linking requires unexpired staging in the event transaction."""
 from app import platform_fs as pfs
 import asyncio
 from functools import lru_cache
@@ -43,6 +45,7 @@ FILE = re.compile(rf'{UUID}-[a-f0-9]{{64}}\.attachment')
 
 
 def cap_value(name, default, maximum):
+    """Read an attachment limit from the environment and enforce its allowed range."""
     value = int(os.getenv('TASK_ATTACHMENT_' + name, str(default)))
     if not 1 <= value <= maximum:
         raise ValueError('ATTACHMENT_CONFIG_INVALID')
@@ -51,6 +54,7 @@ def cap_value(name, default, maximum):
 
 @lru_cache(maxsize=1)
 def heic_decoder_available():
+    """Register the HEIF opener once and report whether an HEVC decoder is available."""
     try:
         from pillow_heif import libheif_info, register_heif_opener
         if not any('HEVC' in description.upper() for description in libheif_info()['decoders'].values()):
@@ -62,6 +66,7 @@ def heic_decoder_available():
 
 
 def capabilities():
+    """Return upload limits and extensions supported by the installed decoders."""
     heic=heic_decoder_available()
     photos=PHOTOS.keys() if heic else PHOTOS.keys()-HEIF_EXTENSIONS
     return {
@@ -80,6 +85,7 @@ def capabilities():
 
 
 def filename(header):
+    """Validate a decoded display filename and return its supported extension."""
     try:
         value = unicodedata.normalize('NFC',unquote(header,errors='strict')).strip()
     except UnicodeError:
@@ -97,6 +103,7 @@ def filename(header):
 
 
 def media():
+    """Return the private media directory, rejecting symlinks and unsafe permissions."""
     folder = m.settings.state_dir/'media'
     folder.mkdir(mode=0o700,exist_ok=True)
     if folder.is_symlink() or not folder.is_dir() or not pfs.private_mode(folder.stat().st_mode):
@@ -105,11 +112,13 @@ def media():
 
 
 def digest(path):
+    """Return the SHA-256 digest of a file without loading it all into memory."""
     with path.open('rb') as stream:
         return hashlib.file_digest(stream,'sha256').hexdigest()
 
 
 def check_document(path,extension):
+    """Reject document contents that do not match the supported format checks."""
     with path.open('rb') as stream:
         first=stream.read(16)
         if extension=='pdf':
@@ -121,6 +130,7 @@ def check_document(path,extension):
                 xref=stream.read(4096)
                 valid=bool(re.match(rb'xref\s',xref) or re.match(rb'\d+\s+\d+\s+obj\b',xref)
                            and re.search(rb'/Type\s*/XRef\b',xref))
+        # Inspect package structure and bounded XML rather than trusting the suffix.
         elif extension in PACKAGE_ENTRY:
             try:
                 with ZipFile(path) as package:
@@ -168,6 +178,7 @@ def check_document(path,extension):
 def check_heif_boxes(source):
     # A still-image decoder can expose the cover of a container with a movie
     # track. Refuse such files instead of silently dropping the track.
+    """Reject malformed HEIF containers and containers carrying movie tracks."""
     with source.open('rb') as stream:
         total=os.fstat(stream.fileno()).st_size
         for _ in range(4096):
@@ -191,6 +202,7 @@ def check_heif_boxes(source):
 
 
 def convert_photo(source,target,extension,limits):
+    """Validate a single still image and write a bounded JPEG without source metadata."""
     from PIL import Image,ImageOps,UnidentifiedImageError
     heif=extension in HEIF_EXTENSIONS
     try:
@@ -231,6 +243,7 @@ def convert_photo(source,target,extension,limits):
 
 
 def records(db,task_id=None,state=None):
+    """Select organization attachment records with optional task and state filters."""
     query=select(Record).where(Record.organization_id==m.ORG,Record.kind==KIND)
     if task_id is not None:
         query=query.where(func.json_extract(Record.data,'$.task_id')==task_id)
@@ -240,6 +253,7 @@ def records(db,task_id=None,state=None):
 
 
 def public(row,role):
+    """Return attachment metadata and a role-specific URL without storage paths."""
     value=unpack(row)
     fields=('filename','media_type','byte_size','original_byte_size','sha256','kind',
             'uploaded_at','uploaded_by','attached_at','event_id','event_type')
@@ -248,6 +262,7 @@ def public(row,role):
 
 
 def task_detail(db,task_id,user):
+    """Return scoped linked attachments grouped by their persisted task events."""
     from app.task_events import context
     scope=context()[2]
     rows=[row for row in records(db,task_id,'linked') if unpack(row)['owner_scope_sha256']==scope]
@@ -267,10 +282,12 @@ def task_detail(db,task_id,user):
 
 
 def uploader(user):
+    """Capture the uploader identity and role used by later ownership checks."""
     return {**m.actor(user),'role':user['role']}
 
 
 def scoped_task(db,identifier,user):
+    """Load a task or request only when the current actor and directory permit access."""
     candidate=db.get(Record,identifier)
     if user['role']=='member':
         if candidate is None or candidate.organization_id!=m.ORG or candidate.kind not in ('task','task_request'):
@@ -312,6 +329,7 @@ def scoped_task(db,identifier,user):
 
 
 def attachment(db,task_id,identifier):
+    """Load an attachment only within the current organization, task and owner scope."""
     from app.task_events import context
     row=db.get(Record,identifier)
     if (not row or row.organization_id!=m.ORG or row.kind!=KIND
@@ -321,11 +339,13 @@ def attachment(db,task_id,identifier):
 
 
 def same_uploader(value,user):
+    """Check both actor ID and role against the original uploader."""
     actor=value['uploaded_by']
     return actor['id']==user['id'] and actor['role']==user['role']
 
 
 def limit_group(values,limits):
+    """Enforce the file count and combined original-byte limit for a group."""
     if len(values)>limits['max_files']:
         m.fail('ATTACHMENT_COUNT_LIMIT')
     if sum(v['original_byte_size'] for v in values)>limits['max_total_input_bytes']:
@@ -333,6 +353,7 @@ def limit_group(values,limits):
 
 
 def link(db,task_id,event,user,identifiers):
+    """Bind unexpired staged uploads to an event within the caller transaction."""
     if not identifiers:
         return
     if m.settings.mode!='personal_pilot':
@@ -343,6 +364,7 @@ def link(db,task_id,event,user,identifiers):
     rows=[attachment(db,task_id,key) for key in identifiers]
     values=[unpack(row) for row in rows]
     limit_group(values,capabilities())
+    # Linking is one-way and must share the event transaction to avoid partial binding.
     for row,value in zip(rows,values):
         if not same_uploader(value,user):
             m.fail('ATTACHMENT_NOT_FOUND',404)
@@ -362,6 +384,7 @@ def link(db,task_id,event,user,identifiers):
 
 
 def discard(db,row,value):
+    """Mark a staged upload discarded and return its storage name for later deletion."""
     if value['state']=='discarded':
         return
     if value['state']!='staged':
@@ -377,7 +400,9 @@ def discard(db,row,value):
 
 
 def cleanup():
+    """Expire staged uploads, remove old orphans and unlink expired files after commit."""
     with Session() as db:
+        # Serialize expiration with concurrent staging and event-link writes.
         db.execute(text('BEGIN IMMEDIATE'))
         current=time.time()
         expired=[]
@@ -397,6 +422,7 @@ def cleanup():
 
 
 async def sweep():
+    """Periodically run staging cleanup, retrying storage or database failures next cycle."""
     from sqlalchemy.exc import OperationalError
     while True:
         try:
@@ -407,6 +433,7 @@ async def sweep():
 
 
 async def stream_upload(req,path,maximum,timeout=60):
+    """Stream a bounded request to disk and return its byte count and SHA-256 digest."""
     length=req.headers.get('content-length')
     if length is not None:
         if not length.isascii() or not length.isdecimal() or len(length)>10:
@@ -432,6 +459,7 @@ async def stream_upload(req,path,maximum,timeout=60):
 
 
 def register(app,role,auth):
+    """Register authenticated attachment routes and the shared image-processing limit."""
     prefix=f'/api/v1/{role}'
     path=prefix+'/tasks/{task_id}/attachments/{identifier}'
     if not hasattr(app.state,'attachment_processing'):
@@ -440,10 +468,12 @@ def register(app,role,auth):
 
     @app.get(prefix+'/attachments/capabilities')
     def config(user=Depends(auth)):
+        """Return attachment capabilities to an authenticated actor."""
         return capabilities()
 
     @app.put(path)
     async def upload(task_id:str,identifier:str,req:Request,user=Depends(auth),db=Depends(m.dbdep)):
+        """Stage a validated upload, accepting matching retries under the same identifier."""
         m.reject_archived(unpack(scoped_task(db,task_id,user)),user)
         db.rollback()
         label,extension=filename(req.headers.get('X-A1-Filename',''))
@@ -467,9 +497,11 @@ def register(app,role,auth):
             sha=await run_in_threadpool(digest,stored)
             db.rollback()
             db.execute(text('BEGIN IMMEDIATE'))
+            # Recheck authority after the upload and conversion have yielded control.
             db.info['employee_commit_guard']()
             m.reject_archived(unpack(scoped_task(db,task_id,user)),user)
             existing=db.get(Record,identifier)
+            # A repeated identifier may reuse identical content, never replace another upload.
             if existing:
                 current=unpack(attachment(db,task_id,identifier))
                 if not same_uploader(current,user):
@@ -513,6 +545,7 @@ def register(app,role,auth):
 
     @app.delete(path)
     def remove(task_id:str,identifier:str,user=Depends(auth),db=Depends(m.dbdep)):
+        """Discard an upload owned by this actor and unlink it after commit."""
         db.execute(text('BEGIN IMMEDIATE'))
         m.reject_archived(unpack(scoped_task(db,task_id,user)),user)
         row=attachment(db,task_id,identifier)
@@ -530,6 +563,7 @@ def register(app,role,auth):
 
     @app.get(path)
     def download(task_id:str,identifier:str,user=Depends(auth),db=Depends(m.dbdep)):
+        """Stream an authorized attachment after validating the open file and its digest."""
         scoped_task(db,task_id,user)
         row=attachment(db,task_id,identifier)
         value=unpack(row)
@@ -546,6 +580,7 @@ def register(app,role,auth):
         except OSError:
             m.fail('ATTACHMENT_STORAGE_UNAVAILABLE',503)
         file=os.fdopen(fd,'rb')
+        # Validate the opened descriptor so path replacement cannot bypass file checks.
         metadata=os.fstat(fd)
         if (not stat.S_ISREG(metadata.st_mode) or metadata.st_size!=value['byte_size']
                 or hashlib.file_digest(file,'sha256').hexdigest()!=value['sha256']):
@@ -555,6 +590,7 @@ def register(app,role,auth):
         file.seek(0)
 
         def body():
+            """Yield file chunks and close the validated descriptor when iteration ends."""
             with file:
                 yield from iter(lambda:file.read(65536),b'')
 

@@ -1,4 +1,7 @@
-"""Owner-only, memory-only DingTalk native audio feasibility probe."""
+"""Expose the owner-only admin feasibility probe for DingTalk native audio.
+Use shared configuration/download helpers and retain downloaded bytes only in memory.
+The capped diagnostic response proves neither a complete recording nor a saved upload.
+"""
 import hashlib
 import json
 
@@ -18,16 +21,20 @@ LIMIT = 2 * 1024 * 1024
 
 
 class DownloadBody(BaseModel):
+    """Require one bounded native media identifier for the admin diagnostic download."""
     media_id: str = Field(min_length=1, max_length=512, strict=True)
 
 
 def register(app, admin_user):
+    """Register authenticated admin JSAPI and memory-only download probe routes."""
     @app.get('/api/v1/admin/native-audio/jsapi-config')
     def config(url: str = Query(''), user=Depends(admin_user)):
+        """Return signing configuration with the probe's additional voice-translation APIs."""
         return config_response(url, JS_APIS)
 
     @app.post('/api/v1/admin/native-audio/probe-download')
     def download(body: DownloadBody, user=Depends(admin_user)):
+        """Inspect at most the diagnostic byte limit and return metadata without persisting audio."""
         _agent_id()
         try:
             chunks = download_chunks(body.media_id)
@@ -35,6 +42,7 @@ def register(app, admin_user):
                 response = next(chunks)
                 raw = bytearray()
                 for chunk in chunks:
+                    # The capped prefix size/hash does not attest to the full recording.
                     raw.extend(chunk[:LIMIT - len(raw)])
                     if len(raw) >= LIMIT:
                         break

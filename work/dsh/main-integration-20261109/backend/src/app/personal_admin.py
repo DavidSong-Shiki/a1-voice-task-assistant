@@ -1,4 +1,6 @@
-"""Explicit personal-state preparation/activation. No DingTalk calls or secret output."""
+"""Explicit command-line preparation, activation and revocation of personal state.
+Uses offline database checks and private configuration to bind one owner and instance.
+Never calls DingTalk or prints secrets; identity scope changes require separate state."""
 import argparse,json,os,secrets,sqlite3,sys
 from pathlib import Path
 ROOT=Path(__file__).resolve().parents[2]
@@ -9,14 +11,17 @@ from app.personal_policy import configuration,scope_hash,decode,private_bytes,fe
 from app.bridge_protocol import publish,read_private,safe_path
 
 def initialize_personal(state,*,private_config):
+    """Validate private configuration and prepare state before offline owner initialization."""
     state=safe_path(state);configuration(private_config)
     if not state.exists():prepare(state)
     return _initialize_personal(state,private_config=private_config)
 
 @offline_database
 def _initialize_personal(state,*,private_config):
+    """Bind clean offline state to its owner, seed nonlogin simulation actors and activate it."""
     state=safe_path(state);private_config=safe_path(private_config)
     cfg,digest=configuration(private_config)
+    # Business-state copies must never carry app credentials or their private configuration.
     if private_config.is_relative_to(state) or safe_path(cfg['app_secret_file']).is_relative_to(state):raise PolicyError('PRIVATE_CONFIG_MUST_BE_OUTSIDE_STATE')
     if not state.exists():prepare(state)
     _,manifest=validate_state(state)
@@ -40,6 +45,7 @@ def _initialize_personal(state,*,private_config):
         binding=db.scalar(select(Record).where(Record.kind=='personal_owner_scope'))
         if binding:
             if json.loads(binding.data).get('scope_sha256')!=scope:raise PolicyError('IDENTITY_SCOPE_CHANGE_REQUIRES_NEW_STATE')
+        # Existing business rows cannot acquire a new owner merely by adding a marker.
         elif db.scalar(select(Record.id).where(Record.kind.in_(['input','task','leader_recording','mvp_source']))):raise PolicyError('PERSONAL_FOREIGN_BUSINESS_STATE')
         else:auth.new(db,'personal_owner_scope',{'scope_sha256':scope,'identity_kind':'personal_pilot_owner','source_kind':'demo_mvp','synthetic':True})
         marker=db.scalar(select(Record).where(Record.kind=='trial_instance',Record.dedup=='instance'))
@@ -60,12 +66,14 @@ def _initialize_personal(state,*,private_config):
 @offline_database
 @serialized_authorization
 def activate_personal(state,*,private_config):
+    """Validate state identity, permanently revoke the prior generation and publish a new policy."""
     state,manifest=validate_state(state);cfg,digest=configuration(private_config)
     if safe_path(private_config).is_relative_to(state) or safe_path(cfg['app_secret_file']).is_relative_to(state):raise PolicyError('PRIVATE_CONFIG_MUST_BE_OUTSIDE_STATE')
     marker=read_private(state/'config/personal-state.json')
     scope=scope_hash(cfg)
     if marker.get('instance_id')!=manifest['instance_id'] or marker.get('owner_scope_sha256')!=scope:raise PolicyError('IDENTITY_SCOPE_CHANGE_REQUIRES_NEW_STATE')
     path=state/'config/personal-policy.json'
+    # Reactivation cannot make any session from the old generation valid again.
     if path.exists():fence(state,read_private(path)['generation'])
     generation=secrets.token_hex(16)
     publish(path,{'version':1,'generation':generation,'configuration_sha256':digest,'owner_scope_sha256':scope,'instance_id':manifest['instance_id']},replace=True)
@@ -73,10 +81,12 @@ def activate_personal(state,*,private_config):
 
 @serialized_authorization
 def stop_personal(state):
+    """Permanently revoke the current generation while preserving business data."""
     policy=read_private(safe_path(state)/'config/personal-policy.json');fence(state,policy['generation'])
     return {'state':'stopped','data_preserved':True,'previous_generation_permanently_revoked':True}
 
 def main():
+    """Run preparation, activation or stop with secret-free JSON output."""
     p=argparse.ArgumentParser();p.add_argument('operation',choices=['prepare','activate','stop']);p.add_argument('--state-dir',required=True);p.add_argument('--private-config');a=p.parse_args()
     try:
         if a.operation=='stop':value=stop_personal(a.state_dir)

@@ -1,3 +1,8 @@
+/**
+ * Stores actor-bound drafts and pending requests for text composition.
+ * Natural and precise modes retain separate drafts under the same account binding.
+ * Persist the original key and body before sending; unknown outcomes require receipt checks.
+ */
 // Account-bound drafts + in-flight write recovery for text dispatch.
 //
 // Invariants (from the design contract):
@@ -33,15 +38,19 @@ export interface PendingWrite {
   savedAt: string;
 }
 
+/** Build the account-bound slot for independent mode drafts. */
 const draftKey = (binding: string) => 'a1-text-dispatch-draft:' + binding;
+/** Build the account-bound slot for the original pending request. */
 const pendingKey = (binding: string) => 'a1-text-dispatch-pending:' + binding;
 
+/** Require persisted text drafts for both composition modes. */
 function isDrafts(value: unknown): value is TextDrafts {
   return !!value && typeof value === 'object' &&
     typeof (value as TextDrafts).natural === 'string' &&
     typeof (value as TextDrafts).precise === 'string';
 }
 
+/** Check the minimum shape of a saved natural or precise request. */
 function isPending(value: unknown): value is PendingWrite {
   if (!value || typeof value !== 'object') return false;
   const v = value as PendingWrite;
@@ -51,12 +60,15 @@ function isPending(value: unknown): value is PendingWrite {
     typeof v.savedAt === 'string';
 }
 
+/** Keep drafts and pending request recovery scoped to one actor binding. */
 export class DraftStore {
   private readonly binding: string;
+  /** Bind this store to the supplied actor identity. */
   constructor(binding: string) {
     this.binding = binding;
   }
 
+  /** Return stored mode drafts or empty drafts when absent, invalid, or unreadable. */
   loadDrafts(): TextDrafts {
     try {
       const raw = localStorage.getItem(draftKey(this.binding));
@@ -68,6 +80,7 @@ export class DraftStore {
     }
   }
 
+  /** Save mode drafts while containing browser quota and security failures. */
   saveDrafts(drafts: TextDrafts): void {
     try {
       localStorage.setItem(draftKey(this.binding), JSON.stringify(drafts));
@@ -76,6 +89,7 @@ export class DraftStore {
     }
   }
 
+  /** Clear one mode draft and return the result while retaining the other mode. */
   clearMode(mode: Mode): TextDrafts {
     const drafts = this.loadDrafts();
     const next = { ...drafts, [mode]: '' };
@@ -88,10 +102,12 @@ export class DraftStore {
     return this.binding.length > 0;
   }
 
+  /** Reject unreadable or malformed pending state so callers can fail closed. */
   pendingReadable(): boolean {
     try { const raw = localStorage.getItem(pendingKey(this.binding)); return raw === null || isPending(JSON.parse(raw)); } catch { return false; }
   }
 
+  /** Read a pending request or return null when absent or unreadable. */
   loadPending(): PendingWrite | null {
     try {
       const raw = localStorage.getItem(pendingKey(this.binding));
@@ -119,6 +135,7 @@ export class DraftStore {
   }
 }
 
+/** Return independent empty natural and precise drafts. */
 export function emptyDrafts(): TextDrafts {
   return { natural: '', precise: '' };
 }

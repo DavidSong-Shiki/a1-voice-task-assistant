@@ -1,4 +1,7 @@
-"""Departure notices persist once per case/channel, without external sends."""
+"""Check departure notices persisted once per case and delivery channel.
+Synthetic member/pilot state and departure helpers cover inbox routing and outbox
+eligibility without external sends. Resolved/revoked cases must fence delivery,
+while unknown send outcomes and attempt counts must remain intact."""
 from sqlalchemy import select
 from test_personal_pilot import pilot  # noqa: F401
 from test_member_full_open import members, login  # noqa: F401
@@ -8,6 +11,7 @@ from test_leader_console import ok
 
 
 def rows(task):
+    """Return persisted notice IDs and payloads associated with one synthetic task."""
     from app import demo_mvp as m
     from app.models import Record
     from app.service import unpack
@@ -16,6 +20,7 @@ def rows(task):
 
 
 def test_once_per_case_inbox_and_blocked_outbox(lab):
+    """Persist one inbox/outbox notice per departure case despite repeated notification."""
     from app import member_departure as departure, demo_mvp as m
     from app.models import Record
     task = seed(lab); first = depart(lab)
@@ -40,6 +45,7 @@ def test_once_per_case_inbox_and_blocked_outbox(lab):
 
 
 def test_no_decider_then_custodian_notice(lab):
+    """Wait for a custodian before notifying and block the outbox when the case is revoked."""
     task = seed(lab, creator=lab['ids']['MEMBER-A'], receiver=lab['ids']['MEMBER-B']); depart(lab)
     assert not rows(task)
     ok(command(lab['client'], '/custodian', member_id=lab['ids']['MEMBER-A'], version=1,
@@ -53,6 +59,7 @@ def test_no_decider_then_custodian_notice(lab):
 
 
 def test_allowed_event_enters_outbox_and_send_fence(lab):
+    """Queue an approved event but reject delivery once its departure case is resolved."""
     import pytest
     from app import demo_mvp as m, owner_push as push
     from app.models import Record
@@ -75,6 +82,7 @@ def test_allowed_event_enters_outbox_and_send_fence(lab):
 
 
 def test_owner_directory_custodian_routes_to_owner_actor(lab):
+    """Map owner directory identity to the owner actor for inbox and outbox routing."""
     task = seed(lab, creator=lab['ids']['MEMBER-A'], receiver=lab['ids']['MEMBER-B']); depart(lab)
     ok(command(lab['client'], '/custodian', member_id=lab['ids']['MEMBER-A'], version=1,
                key='custodian-owner-id', custodian_id=lab['owner']))
@@ -84,6 +92,7 @@ def test_owner_directory_custodian_routes_to_owner_actor(lab):
 
 
 def test_revoke_preserves_unknown_outcome(lab):
+    """Preserve an unknown send outcome and attempt count when departure is revoked."""
     from app import demo_mvp as m
     from app.models import Record
     from app.service import unpack
@@ -91,6 +100,7 @@ def test_revoke_preserves_unknown_outcome(lab):
     identifier = next(identifier for identifier, value in rows(task) if value.get('owner_push_outbox'))
     with m.Session() as db:
         row = db.get(Record, identifier); value = unpack(row)
+        # Revocation cannot turn an uncertain external send into a safe-to-retry unsent notice.
         value.update(state='unknown', attempts=1); m._cas(db, row, row.version, value); db.commit()
     ok(command(lab['client'], '/departure/revoke', member_id=lab['ids']['MEMBER-A'], version=1, key='revoke-unknown-notify'))
     assert dict(rows(task))[identifier]['state'] == 'unknown'

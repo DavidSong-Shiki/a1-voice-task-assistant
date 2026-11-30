@@ -1,4 +1,6 @@
-"""Explicit offline account provisioning. Never prints account credentials."""
+"""Explicit offline account provisioning for local trial state directories.
+The command-line entrypoint uses the offline database gate before account writes.
+Credentials are saved in private files and are never printed."""
 import argparse
 import hashlib
 import json
@@ -16,6 +18,7 @@ sys.path.insert(0,str(SRC.parent))
 from tools.database_gate import offline_database
 
 def pairs(items):
+    """Build a JSON object while rejecting duplicate keys."""
     result={}
     for key,value in items:
         if key in result:raise ValueError('INVALID_JSON')
@@ -23,8 +26,10 @@ def pairs(items):
     return result
 
 def private_json(path):
+    """Read bounded private JSON after rejecting symlinks and unsafe permissions."""
     path=Path(path)
     if any(p.is_symlink() for p in [path,*path.parents]):raise ValueError('UNSAFE_PRIVATE_FILE')
+    # Check the opened descriptor as well as the path before trusting private JSON.
     descriptor=os.open(path,os.O_RDONLY|_NOFOLLOW)
     try:
         stat=os.fstat(descriptor)
@@ -34,6 +39,7 @@ def private_json(path):
         if descriptor is not None:os.close(descriptor)
 
 def configure(state_dir):
+    """Validate the state manifest and bind imports and environment to that instance."""
     state=Path(state_dir).absolute()
     if any(p.is_symlink() for p in [state,*state.parents]):raise ValueError('UNSAFE_STATE')
     manifest=private_json(state/'state.json')
@@ -44,6 +50,7 @@ def configure(state_dir):
     if any((not _WINDOWS and p.stat().st_mode & 0o077) for p in (state,state/'data',state/'config')):raise ValueError('PRIVATE_DIRECTORY_REQUIRED')
     database=state/'data/trial.sqlite3'
     if database.is_symlink():raise ValueError('UNSAFE_STATE')
+    # Imported settings are process-bound; rebinding them could target a different instance.
     if 'app.config' in sys.modules:
         bound=sys.modules['app.config'].settings
         if bound.state_dir!=state.resolve() or bound.instance_id!=manifest['instance_id']:raise ValueError('FRESH_PROCESS_REQUIRED')
@@ -54,6 +61,8 @@ def configure(state_dir):
     return state,manifest
 
 def save_private(path,value):
+    """Exclusively create and fsync private JSON, returning its device/inode identity."""
+    # Exclusive creation prevents overwriting credentials from an earlier provisioning run.
     if path.exists() or path.is_symlink():raise ValueError('CREDENTIAL_FILE_ALREADY_EXISTS')
     if any(p.is_symlink() for p in path.parents):raise ValueError('UNSAFE_PRIVATE_FILE')
     descriptor=os.open(path,os.O_CREAT|os.O_EXCL|os.O_WRONLY|_NOFOLLOW,0o600)
@@ -62,6 +71,7 @@ def save_private(path,value):
         return (os.fstat(file.fileno()).st_dev,os.fstat(file.fileno()).st_ino)
 
 def actor_mapping(path,required):
+    """Validate an explicit actor map covering existing subjects, or use fresh-state defaults."""
     from app.auth import DEFAULT_ACTORS
     if path is None:
         if required:raise ValueError('EXPLICIT_ACTOR_MAP_REQUIRED')
@@ -78,6 +88,7 @@ def actor_mapping(path,required):
     return actors,hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 def required_actors(db):
+    """Collect creator and assignee subject IDs that existing business records reference."""
     from sqlalchemy import select
     from app.models import Record
     result=set()
@@ -89,6 +100,7 @@ def required_actors(db):
 
 
 def validate_existing_database(path,instance_id):
+    """Reject unsupported schemas, execution state, or mismatched instance markers."""
     if not path.exists():return
     with sqlite3.connect(path.as_uri()+'?mode=ro',uri=True) as db:
         version=db.execute('PRAGMA user_version').fetchone()[0]
@@ -107,6 +119,7 @@ def validate_existing_database(path,instance_id):
 
 
 def remove_created_private(path,identity):
+    """Remove a created credential file only if its filesystem identity still matches."""
     try:
         stat=path.lstat()
         if (stat.st_dev,stat.st_ino)==identity and not path.is_symlink():path.unlink()
@@ -114,6 +127,7 @@ def remove_created_private(path,identity):
 
 @offline_database
 def initialize(state_dir,actor_map=None):
+    """Provision accounts offline and save credentials privately before committing the database."""
     state,manifest=configure(state_dir)
     from sqlalchemy import select,text
     from app.models import Base,engine,Session,Record
@@ -147,6 +161,7 @@ def initialize(state_dir,actor_map=None):
             new(db,'trial_account',{**entry,'username':login_name,'organization_id':ORG,'enabled':True,'auth_version':1,'password_hash':password_hash(password),'identity_kind':'local_trial','mapping_reference':mapping_ref},hashlib.sha256(login_name.encode()).hexdigest())
             credentials.append({'username':login_name,'password':password,'subject_id':entry['subject_id'],'role':entry['role'],'name':entry['name'],'department':entry['department']})
         identity=save_private(output,{'format_version':1,'instance_id':manifest['instance_id'],'identity_kind':'local_trial_only','accounts':credentials})
+        # If the DB commit fails, remove only the exact credential file created above.
         try:db.commit()
         except BaseException:
             remove_created_private(output,identity);raise
@@ -155,6 +170,7 @@ def initialize(state_dir,actor_map=None):
 
 @offline_database
 def account_change(state_dir,login_name,operation):
+    """Enable, disable, or reset a local account and increment its authentication version."""
     state,manifest=configure(state_dir)
     validate_existing_database(state/'data/trial.sqlite3',manifest['instance_id'])
     from sqlalchemy import select,text
@@ -167,6 +183,7 @@ def account_change(state_dir,login_name,operation):
         db.execute(text('BEGIN IMMEDIATE'))
         row=db.scalar(select(Record).where(Record.organization_id==ORG,Record.kind=='trial_account',Record.dedup==hashlib.sha256(normalized.encode()).hexdigest()))
         if row is None:raise ValueError('ACCOUNT_NOT_FOUND')
+        # Every account change invalidates sessions bound to the old authentication version.
         value=json.loads(row.data);value['auth_version']+=1
         output=None
         if operation=='disable':value['enabled']=False
@@ -182,6 +199,7 @@ def account_change(state_dir,login_name,operation):
 
 @offline_database
 def demo_login_configuration(state_dir,enabled,subjects=None):
+    """Atomically replace the quick-login configuration for explicitly allowed local accounts."""
     state,manifest=configure(state_dir)
     validate_existing_database(state/'data/trial.sqlite3',manifest['instance_id'])
     from app.models import Session,Record
@@ -203,12 +221,14 @@ def demo_login_configuration(state_dir,enabled,subjects=None):
     temporary=state/'config'/('.demo-quick-'+secrets.token_hex(12)+'.json')
     try:
         save_private(temporary,{'format_version':1,'enabled':enabled,'instance_id':manifest['instance_id'],'generation':secrets.token_urlsafe(24),'options':options})
+        # Publish a complete generation so readers never see a partially written whitelist.
         os.replace(temporary,path)
     finally:
         if temporary.exists():temporary.unlink()
     return {'state':'enabled' if enabled else 'disabled','demo_people':len(options),'config_file':str(path),'passwords_printed':False}
 
 def main():
+    """Parse offline account commands and print only credential-free operation results."""
     parser=argparse.ArgumentParser(description='Offline local trial account administration; secrets are never printed.')
     sub=parser.add_subparsers(dest='operation',required=True)
     init=sub.add_parser('init');init.add_argument('--state-dir',required=True);init.add_argument('--actor-map')

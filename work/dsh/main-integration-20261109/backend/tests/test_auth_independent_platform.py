@@ -1,4 +1,7 @@
-"""Non-author fresh-process checks of password auth and persisted revocation."""
+"""Independently check password authentication and persisted revocation.
+Fresh local subprocesses prepare temporary trial state and run ASGI scenarios
+with generated accounts; embedded scenario strings are executable fixtures.
+Login limits and offline account changes must survive application restarts."""
 import pytest
 import json
 import os
@@ -10,16 +13,19 @@ import textwrap
 TRIAL=Path(__file__).resolve().parents[1]
 
 def invoke(arguments):
+ """Run an isolated local child and return stdout after a successful exit."""
  r=subprocess.run([sys.executable,*arguments],cwd=TRIAL,env={'PATH':os.defpath, **({'SYSTEMROOT':os.environ['SYSTEMROOT']} if os.name == 'nt' else {})},capture_output=True,text=True,timeout=30)
  assert r.returncode==0,'isolated child failed (private credentials omitted)\n'+r.stderr
  return r.stdout
 
 def prepare_state(tmp_path):
+ """Prepare fresh trial state and generated accounts through real local CLI commands."""
  root=tmp_path/'state'
  invoke(['tools/state_cli.py','prepare','--state-dir',str(root)])
  invoke(['src/app/account_cli.py','init','--state-dir',str(root)])
  return root
 
+# Keep child-process fixtures literal: each scenario reconstructs the app from persisted state.
 SETUP='''
 import runner,json,asyncio,httpx,subprocess,sys,os
 from pathlib import Path
@@ -37,11 +43,13 @@ async def client(subject=None):
  return c
 '''
 def code(root,body):
+ """Execute an embedded asynchronous ASGI scenario against temporary state."""
  return invoke(['-c',SETUP.replace('__STATE__',repr(str(root)))+'\nasync def test():\n'+textwrap.indent(textwrap.dedent(body),' ')+'\nasyncio.run(test())\n'])
 
 
 @pytest.mark.skipif(os.name == 'nt', reason='依赖未纳入 git 的旧 bridge/runner 脚本（import fcntl），用户 2026-11-24 决定 Windows 跳过')
 def test_no_default_role_auth_and_session_bound_csrf_logout(tmp_path):
+ """Reject default credentials and enforce session-bound CSRF and logout revocation."""
  root=prepare_state(tmp_path)
  code(root,'''
  c=await client();assert (await c.get(P+'/session')).status_code==401
@@ -62,6 +70,7 @@ def test_no_default_role_auth_and_session_bound_csrf_logout(tmp_path):
 
 @pytest.mark.skipif(os.name == 'nt', reason='依赖未纳入 git 的旧 bridge/runner 脚本（import fcntl），用户 2026-11-24 决定 Windows 跳过')
 def test_offline_disable_and_reset_invalidate_existing_cookie_immediately(tmp_path):
+ """Invalidate existing cookies immediately after offline disable or password reset."""
  root=prepare_state(tmp_path)
  code(root,'''
  c=await client('employee-a');a=accounts['employee-a']
@@ -78,6 +87,7 @@ def test_offline_disable_and_reset_invalidate_existing_cookie_immediately(tmp_pa
 
 @pytest.mark.skipif(os.name == 'nt', reason='依赖未纳入 git 的旧 bridge/runner 脚本（import fcntl），用户 2026-11-24 决定 Windows 跳过')
 def test_login_limit_survives_real_process_restart_and_forwarded_ip_change(tmp_path):
+ """Persist login throttling across process restarts and forwarded-address changes."""
  root=prepare_state(tmp_path)
  code(root,'''
  c=await client();a=accounts['employee-b']

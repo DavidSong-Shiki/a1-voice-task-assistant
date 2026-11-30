@@ -1,3 +1,8 @@
+/**
+ * Provides injected transport operations for text composition and recording corrections.
+ * Connects FormalApi or demo transports to command, assignment, and employee endpoints.
+ * Keep roster and authorization revisions together when selecting a recipient.
+ */
 // Text dispatch client — typed against the provisional backend contract
 // (work/dsh/text-dispatch-20261109/backend/src/app/text_dispatch.py).
 // Transport is injected so the SAME component runs against the real FormalApi
@@ -28,7 +33,9 @@ export interface DirectoryRevisions {
   authorizationRevision: number;
 }
 
+/** Carry transport status and error codes across real and demo dispatch transports. */
 export class TextDispatchError extends Error {
+  /** Construct a typed dispatch error with its transport status and backend code. */
   constructor(public status: number | undefined, public code: string | undefined, message: string) {
     super(message);
     this.name = 'TextDispatchError';
@@ -37,6 +44,7 @@ export class TextDispatchError extends Error {
 
 // Structural helpers: production transport throws ApiError (from formal-api), the mock
 // transport throws TextDispatchError. Both carry a numeric `status` and a string `code`.
+/** Read a numeric status from a structural transport error. */
 export function errorStatus(error: unknown): number | undefined {
   if (error && typeof error === 'object' && 'status' in error) {
     const value = (error as { status?: unknown }).status;
@@ -45,6 +53,7 @@ export function errorStatus(error: unknown): number | undefined {
   return undefined;
 }
 
+/** Read a string code from a structural transport error. */
 export function errorCode(error: unknown): string | undefined {
   if (error && typeof error === 'object' && 'code' in error) {
     const value = (error as { code?: unknown }).code;
@@ -53,6 +62,7 @@ export function errorCode(error: unknown): string | undefined {
   return undefined;
 }
 
+/** Classify explicit client-error responses except request timeouts as rejected writes. */
 export function isDefinitelyRejected(error: unknown): boolean {
   const status = errorStatus(error);
   return status !== undefined && status >= 400 && status < 500 && status !== 408;
@@ -76,6 +86,7 @@ interface RawEmployeesResponse {
 
 const PAGE_SIZE = 50;
 
+/** Encode employee query and page parameters with optional directory revisions. */
 function employeesQuery(revisions: DirectoryRevisions | null, query: string, page: number): string {
   const params = new URLSearchParams({ page: String(page), page_size: String(PAGE_SIZE) });
   const q = query.trim();
@@ -87,6 +98,7 @@ function employeesQuery(revisions: DirectoryRevisions | null, query: string, pag
   return params.toString();
 }
 
+/** Validate directory pagination and reject incomplete or changed revision pairs. */
 function parseEmployees(value: RawEmployeesResponse, expected: DirectoryRevisions | null): DirectoryPage {
   if (!Array.isArray(value.items) || !Number.isSafeInteger(value.total) || value.total < 0) {
     throw new TextDispatchError(undefined, 'DIRECTORY_INVALID', '成员列表响应不完整。');
@@ -98,6 +110,7 @@ function parseEmployees(value: RawEmployeesResponse, expected: DirectoryRevision
   if (!Number.isSafeInteger(value.page) || value.page < 1) {
     throw new TextDispatchError(undefined, 'DIRECTORY_INVALID', '成员列表分页信息不完整。');
   }
+  // Do not combine a recipient roster with authorization from a different revision.
   if (expected && (value.roster_revision !== expected.rosterRevision ||
       value.authorization_revision !== expected.authorizationRevision)) {
     throw new TextDispatchError(undefined, 'DIRECTORY_VERSION_CHANGED', '通讯录版本已变化，请重新读取。');
@@ -121,7 +134,7 @@ function parseEmployees(value: RawEmployeesResponse, expected: DirectoryRevision
 export function loadDirectoryFirstPage(request: TransportRequest, signal?: AbortSignal): Promise<DirectoryPage> {
   return request<RawEmployeesResponse>(
     LEADER + '/employees?' + employeesQuery(null, '', 1), undefined, { signal },
-  ).then(value => parseEmployees(value, null));
+  ).then(/** Validate the returned directory page after the asynchronous result arrives. */ value => parseEmployees(value, null));
 }
 
 /**
@@ -138,15 +151,18 @@ export function loadAssignablePeople(
 ): Promise<DirectoryPage> {
   return request<RawEmployeesResponse>(
     LEADER + '/employees?' + employeesQuery(revisions, query, page), undefined, { signal },
-  ).then(value => parseEmployees(value, revisions));
+  ).then(/** Validate the returned directory page after the asynchronous result arrives. */ value => parseEmployees(value, revisions));
 }
 
+/** Expose typed command, assignment, and directory operations over an injected transport. */
 export class TextDispatchClient {
+  /** Bind the injected transport and leader prefix without issuing requests. */
   constructor(
     private readonly request: TransportRequest,
     private readonly leaderPath: string = LEADER,
   ) {}
 
+  /** Submit text with the caller-owned idempotency key and original entry time. */
   createTextCommand(input: { idempotency_key: string; text: string; entered_at: string }): Promise<TextCommand> {
     return this.request<TextCommand>(this.leaderPath + '/text-commands', {
       idempotency_key: input.idempotency_key,
@@ -155,14 +171,17 @@ export class TextDispatchClient {
     });
   }
 
+  /** Read one command by encoded ID with optional cancellation. */
   getTextCommand(id: string, signal?: AbortSignal): Promise<TextCommand> {
     return this.request<TextCommand>(this.leaderPath + '/text-commands/' + encodeURIComponent(id), undefined, { signal });
   }
 
+  /** Read visible command receipts for interrupted-write reconciliation. */
   listTextCommands(signal?: AbortSignal): Promise<TextCommandList> {
     return this.request<TextCommandList>(this.leaderPath + '/text-commands', undefined, { signal });
   }
 
+  /** Cancel a command using its version and a cancellation key. */
   cancelTextCommand(id: string, input: { idempotency_key: string; version: number }): Promise<TextCommand & { operation?: string }> {
     return this.request<TextCommand & { operation?: string }>(
       this.leaderPath + '/text-commands/' + encodeURIComponent(id) + '/cancel', {
@@ -172,6 +191,7 @@ export class TextDispatchClient {
     );
   }
 
+  /** Create an execution assignment with a deadline choice and directory revisions. */
   createAssignment(input: {
     idempotency_key: string; title: string; assignee_id: string; due_at: string | null;
     no_due: boolean; roster_revision: string; authorization_revision: number;
@@ -188,18 +208,22 @@ export class TextDispatchClient {
     });
   }
 
+  /** Read one assignment by encoded ID with optional cancellation. */
   getAssignment(id: string, signal?: AbortSignal): Promise<Assignment> {
     return this.request<Assignment>(this.leaderPath + '/assignments/' + encodeURIComponent(id), undefined, { signal });
   }
 
+  /** Read visible assignment receipts for original-key reconciliation. */
   listAssignments(signal?: AbortSignal): Promise<AssignmentList> {
     return this.request<AssignmentList>(this.leaderPath + '/assignments', undefined, { signal });
   }
 
+  /** Read the initial employee page and its revisions through the bound transport. */
   loadDirectoryFirstPage(signal?: AbortSignal): Promise<DirectoryPage> {
     return loadDirectoryFirstPage(this.request, signal);
   }
 
+  /** Search or paginate employees using the supplied revision pair. */
   loadAssignablePeople(revisions: DirectoryRevisions, query: string, page: number, signal?: AbortSignal): Promise<DirectoryPage> {
     return loadAssignablePeople(this.request, revisions, query, page, signal);
   }
@@ -210,6 +234,7 @@ export function enteredAtNow(): string {
   return new Date().toISOString();
 }
 
+/** Format the current instant as a Shanghai wall-clock label. */
 export function beijingNowLabel(): string {
   return new Intl.DateTimeFormat('zh-CN', {
     timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit',

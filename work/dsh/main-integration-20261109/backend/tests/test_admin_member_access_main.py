@@ -1,10 +1,14 @@
-"""Independent synthetic regression: directory discovery must not grant access."""
+"""Test that directory discovery alone never grants member access.
+Synthetic pilot/admin fixtures publish directory snapshots and approval settings.
+Admin reads must not write policies or silently widen login and assignment rights.
+"""
 import json
 from test_admin_center import admin, A, ok
 from test_personal_pilot import pilot
 from test_admin_policy_gate import prepare_directory
 
 def test_approval_gate_keeps_directory_closed_until_explicit_enable(admin):
+    """Verify directory discovery and admin reads do not open login or implicitly approve members."""
     pilot,c=admin
     ok(c.put(A+'/settings',json={'version':0,'require_approval':True}))
     from app import demo_mvp as m
@@ -17,6 +21,7 @@ def test_approval_gate_keeps_directory_closed_until_explicit_enable(admin):
     with Session() as db:
         for slot,native in enumerate(('peer1','peer2'),1):m._new(db,KIND,{'enabled':True,'actor_id':actor_id(pilot.cfg['organization_id'],native),'name':native},key(pilot.cfg,slot))
         db.commit()
+        # Compare full rows so policy projections cannot hide writes behind unchanged counts.
         before=[(r.id,r.version,r.data) for r in db.scalars(select(Record).order_by(Record.id))]
         assert assignable(db,ids['user1']) is False
         assert assignable(db,ids['peer1']) is True
@@ -28,10 +33,12 @@ def test_approval_gate_keeps_directory_closed_until_explicit_enable(admin):
     with Session() as db:assert before==[(r.id,r.version,r.data) for r in db.scalars(select(Record).order_by(Record.id))]
     item=next(x for x in result['items'] if x['id']==ids['user1'])
     updated=ok(c.patch(A+'/members/'+item['id'],json={'version':0,'enabled':True}))['item']
+    # Assignment approval and permission to log in are separate gates.
     assert updated['assignable'] is True and updated['login_enabled'] is False
     assert ok(c.get(A+'/members'))['counts']['login_enabled']==1
 
 def test_enabling_approval_does_not_grandfather_unapproved_directory(admin):
+    """Verify enabling approval closes assignment access for directory members without explicit policies."""
     pilot,c=admin
     ids=prepare_directory(pilot,[('unknown','合成未授权')])
     ok(c.put(A+'/settings',json={'version':0,'require_approval':False}))

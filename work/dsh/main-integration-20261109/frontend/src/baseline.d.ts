@@ -1,3 +1,8 @@
+/**
+ * Ambient module declarations for legacy JavaScript workbench adapters.
+ * Allows TypeScript components to import the listed baseline modules.
+ * These declarations provide no runtime implementation or contract validation.
+ */
 declare module '*baseline/personal-auth.js';
 declare module '*baseline/review-attempts.js';
 declare module '*baseline/task-messages.js';

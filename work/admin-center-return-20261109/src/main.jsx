@@ -1,3 +1,8 @@
+/**
+ * Mount the React administration center and compose its pages, dialogs, and session gate.
+ * Reads and writes admin APIs through api.js; server authorization remains authoritative.
+ * Preserve version checks, mutation locks, and unsaved drafts when refreshing data.
+ */
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
@@ -29,23 +34,26 @@ const TASK_STATES = [
   ['returned', '待补全'], ['awaiting_acceptance', '待验收'], ['completed', '已完成'], ['overdue', '已逾期'],
 ];
 
+/** Render a status badge using the shared label-to-color mapping. */
 function Badge({ children }) {
   return <span className={'badge ' + tone(children)}><i />{children}</span>;
 }
 
+/** Render an empty-result message and optional recovery action. */
 function Empty({ title = '没有符合条件的结果', text = '试试其他关键词，或清除筛选条件。', action }) {
   return <div className="empty"><Inbox size={30} /><h3>{title}</h3><p>{text}</p>{action}</div>;
 }
 
+/** Render a native modal or drawer and restore focus and scrolling on unmount. */
 function Dialog({ title, subtitle, children, footer, onClose, drawer = false }) {
   const ref = useRef();
   const titleId = useId();
-  useEffect(() => {
+  useEffect(/** Open the native modal, lock body scrolling, and return focus restoration cleanup. */ () => {
     const focus = document.activeElement;
     ref.current.showModal();
     const overflow = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
-    return () => {
+    return /** Restore the previous body scroll setting and focused element. */ () => {
       document.body.style.overflow = overflow;
       focus?.focus?.();
     };
@@ -55,8 +63,8 @@ function Dialog({ title, subtitle, children, footer, onClose, drawer = false }) 
       ref={ref}
       className={drawer ? 'drawer' : ''}
       aria-labelledby={titleId}
-      onCancel={(event) => { event.preventDefault(); onClose(); }}
-      onClick={(event) => { if (event.target === event.currentTarget) onClose(); }}
+      onCancel={/** Prevent native cancellation and delegate dismissal to the dialog owner. */ (event) => { event.preventDefault(); onClose(); }}
+      onClick={/** Dismiss only when the click lands on the dialog backdrop. */ (event) => { if (event.target === event.currentTarget) onClose(); }}
     >
       <div className="dialog-head">
         <div><h2 id={titleId}>{title}</h2>{subtitle && <p>{subtitle}</p>}</div>
@@ -68,11 +76,13 @@ function Dialog({ title, subtitle, children, footer, onClose, drawer = false }) 
   );
 }
 
+/** Render name initials with a stable color derived from the member identifier. */
 function Avatar({ person }) {
   const name = person?.name || '未命名';
   return <span className={'avatar tone-' + (Number((person?.id || '').slice(-2)) % 4 || 0)}>{name.slice(-2)}</span>;
 }
 
+/** Render a metric as a button when an action is supplied, otherwise as a static card. */
 function Stat({ label, value, unit, note, icon: Icon, onClick }) {
   const Tag = onClick ? 'button' : 'div';
   return (
@@ -84,6 +94,7 @@ function Stat({ label, value, unit, note, icon: Icon, onClick }) {
   );
 }
 
+/** Render a section heading with an optional navigation action. */
 function Section({ title, subtitle, action, onClick }) {
   return (
     <div className="section-head">
@@ -93,25 +104,27 @@ function Section({ title, subtitle, action, onClick }) {
   );
 }
 
+/** Render a controlled search input with an explicit clear action. */
 function SearchBox({ value, onChange, placeholder }) {
   return (
     <div className="search">
       <Search size={18} />
-      <input aria-label={placeholder} placeholder={placeholder} value={value} onChange={(event) => onChange(event.target.value)} />
-      {value && <button aria-label="清除搜索" onClick={() => onChange('')}><X size={15} /></button>}
+      <input aria-label={placeholder} placeholder={placeholder} value={value} onChange={/** Pass the search input value to its owner. */ (event) => onChange(event.target.value)} />
+      {value && <button aria-label="清除搜索" onClick={/** Clear the controlled search value. */ () => onChange('')}><X size={15} /></button>}
     </div>
   );
 }
 
+/** Render daily created and completed task counts on a shared scale. */
 function OverviewChart({ trend }) {
-  const max = Math.max(4, ...trend.map((item) => item.created));
+  const max = Math.max(4, ...trend.map(/** Extract the item.created field for the derived list. */ (item) => item.created));
   return (
-    <div className="chart" role="img" aria-label={trend.map((item) => `${item.date} 创建 ${item.created} 项、完成 ${item.completed} 项`).join('；')}>
-      <div className="chart-y">{[max, Math.round(max * 2 / 3), Math.round(max / 3), 0].map((value) => <span key={value}>{value}</span>)}</div>
+    <div className="chart" role="img" aria-label={trend.map(/** Describe daily created and completed counts for the chart accessibility label. */ (item) => `${item.date} 创建 ${item.created} 项、完成 ${item.completed} 项`).join('；')}>
+      <div className="chart-y">{[max, Math.round(max * 2 / 3), Math.round(max / 3), 0].map(/** Render one numeric tick on the task chart axis. */ (value) => <span key={value}>{value}</span>)}</div>
       <div className="chart-plot">
         <div className="chart-lines"><i /><i /><i /><i /></div>
         <div className="chart-bars">
-          {trend.map((item, index) => (
+          {trend.map(/** Render one daily chart entry from the current data. */ (item, index) => (
             <div className="chart-column" key={item.date}>
               <div className="bar-pair" title={`创建 ${item.created} 项，完成 ${item.completed} 项`}>
                 <i style={{ height: (item.created / max) * 100 + '%' }} />
@@ -126,11 +139,12 @@ function OverviewChart({ trend }) {
   );
 }
 
+/** Render timestamped audit entries or the no-records state. */
 function LogList({ logs }) {
   if (!logs.length) return <Empty title="还没有管理记录" text="开通、停用、交接和清理都会记录在这里。" />;
   return (
     <div className="log-list">
-      {logs.map((log) => (
+      {logs.map(/** Render one audit event with its actor and timestamp. */ (log) => (
         <article key={log.id}>
           <span className="log-mark"><History size={15} /></span>
           <div>
@@ -144,6 +158,7 @@ function LogList({ logs }) {
   );
 }
 
+/** Render the password login form or the current access and availability failure. */
 function Gate({ phase, message, onLogin, onRetry, busy }) {
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
@@ -160,10 +175,10 @@ function Gate({ phase, message, onLogin, onRetry, busy }) {
         <div className="gate-brand"><b>A1<span>·</span></b><h1>{title}</h1></div>
         <p className="body-copy">{text}</p>
         {phase === 'login' ? (
-          <form className="admin-login" onSubmit={async (event) => { event.preventDefault(); await onLogin(username, password); setPassword(''); }}>
+          <form className="admin-login" onSubmit={/** Submit credentials without navigation and clear the password afterward. */ async (event) => { event.preventDefault(); await onLogin(username, password); setPassword(''); }}>
             {message && <div className="notice error" role="alert">{message}</div>}
-            <label className="field">用户名<input name="username" spellCheck={false} autoComplete="username" required value={username} onChange={event => setUsername(event.target.value)} /></label>
-            <label className="field">密码<span className="secret-input"><input type={visible ? 'text' : 'password'} name="password" autoComplete="current-password" required value={password} onChange={event => setPassword(event.target.value)} /><button type="button" className="icon-btn" aria-label={visible ? '隐藏密码' : '显示密码'} onClick={() => setVisible(!visible)}>{visible ? <EyeOff size={18} /> : <Eye size={18} />}</button></span></label>
+            <label className="field">用户名<input name="username" spellCheck={false} autoComplete="username" required value={username} onChange={/** Update username. */ event => setUsername(event.target.value)} /></label>
+            <label className="field">密码<span className="secret-input"><input type={visible ? 'text' : 'password'} name="password" autoComplete="current-password" required value={password} onChange={/** Update password. */ event => setPassword(event.target.value)} /><button type="button" className="icon-btn" aria-label={visible ? '隐藏密码' : '显示密码'} onClick={/** Toggle password visibility without submitting the form. */ () => setVisible(!visible)}>{visible ? <EyeOff size={18} /> : <Eye size={18} />}</button></span></label>
             <button className="primary" disabled={busy} type="submit">{busy && <Loader2 size={18} className="spin" />}登录</button>
           </form>
         ) : (
@@ -175,44 +190,48 @@ function Gate({ phase, message, onLogin, onRetry, busy }) {
   );
 }
 
+/** Format integer micro-yuan costs, retaining a visible label for positive sub-cent amounts. */
 function usageMoney(micro) {
+  // The ledger stores millionths of a yuan; 10,000 units are one cent.
   if (micro === 0) return '¥0';
   if (micro > 0 && micro < 10000) return '<¥0.01';
   return '¥' + (micro / 1000000).toFixed(2).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
 }
 
+/** Format token counts using Chinese ten-thousand units for large totals. */
 function usageTokens(tokens) {
   return tokens < 10000 ? tokens.toLocaleString('zh-CN') : (tokens / 10000).toFixed(1) + ' 万';
 }
 
+/** Load and render settled model costs, calls, and token totals for the selected range. */
 function AiUsage({ onAuthError }) {
   const [days, setDays] = useState(30);
   const [retry, setRetry] = useState(0);
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
-  useEffect(() => {
+  useEffect(/** Load usage for this range and prevent older effects from updating the view. */ () => {
     let current = true;
     setLoading(true); setError('');
-    api.aiUsage(days).then(value => {
+    api.aiUsage(days).then(/** Apply the successful response only while this effect remains current. */ value => {
       if (current) setData(value);
-    }).catch(problem => {
+    }).catch(/** Report the request failure only while this effect remains current. */ problem => {
       if (!current) return;
       onAuthError(problem); setError(problem.message || '用量读取失败，请稍后重试');
-    }).finally(() => { if (current) setLoading(false); });
-    return () => { current = false; };
+    }).finally(/** Release the request loading state only for the current view. */ () => { if (current) setLoading(false); });
+    return /** Invalidate pending responses when this effect is cleaned up. */ () => { current = false; };
   }, [days, retry, onAuthError]);
-  const retryButton = <button className="button" onClick={() => setRetry(value => value + 1)}>重试</button>;
+  const retryButton = <button className="button" onClick={/** Request a fresh load after a failed attempt. */ () => setRetry(/** Increment the retry trigger to request a new load. */ value => value + 1)}>重试</button>;
   let content;
   if (loading) content = <section className="panel"><p role="status">正在读取用量…</p></section>;
   else if (error) content = <section className="panel usage-error"><p role="alert">{error}</p>{retryButton}</section>;
   else if (!data?.available) content = <section className="panel usage-unavailable"><Empty title={{ NO_LIVE_MODEL: '当前没有启用大模型，暂无用量', LEDGER_MISSING: '还没有任何调用记录', LEDGER_UNREADABLE: '用量记录暂时读取失败，请稍后重试' }[data?.reason] || '用量暂时不可用'} text="" action={data?.reason === 'LEDGER_UNREADABLE' ? retryButton : undefined} /></section>;
   else {
     const { totals, daily, by_member: members, by_source: sources } = data;
-    const max = Math.max(0, ...daily.map(item => item.cost_micro_cny));
-    const hasCalls = daily.some(item => item.calls > 0);
-    const sourceCost = sources.reduce((sum, item) => sum + item.cost_micro_cny, 0);
-    const sourceCalls = sources.reduce((sum, item) => sum + item.calls, 0);
+    const max = Math.max(0, ...daily.map(/** Extract the item.cost_micro_cny field for the derived list. */ item => item.cost_micro_cny));
+    const hasCalls = daily.some(/** Check whether the reporting range contains any model calls. */ item => item.calls > 0);
+    const sourceCost = sources.reduce(/** Accumulate settled cost in integer micro-yuan. */ (sum, item) => sum + item.cost_micro_cny, 0);
+    const sourceCalls = sources.reduce(/** Accumulate source call counts. */ (sum, item) => sum + item.calls, 0);
     const interval = days === 7 ? 1 : days === 30 ? 5 : 15;
     content = <div className="usage-loaded" data-days={data.days}>
       <div className="stat-grid">
@@ -223,9 +242,9 @@ function AiUsage({ onAuthError }) {
       </div>
       <section className="panel usage-daily"><Section title="每日花费" />
         {!hasCalls ? <Empty title="这段时间没有调用" text="" /> : <div className="chart usage-chart" role="group" aria-label="每日花费与调用次数">
-          <div className="chart-y">{[max, max * 2 / 3, max / 3, 0].map((value, index) => <span key={index}>{usageMoney(value)}</span>)}</div>
+          <div className="chart-y">{[max, max * 2 / 3, max / 3, 0].map(/** Render one currency tick on the usage chart axis. */ (value, index) => <span key={index}>{usageMoney(value)}</span>)}</div>
           <div className="chart-plot"><div className="chart-lines"><i /><i /><i /><i /></div><div className="chart-bars">
-            {daily.map((item, index) => {
+            {daily.map(/** Render one daily chart entry from the current data. */ (item, index) => {
               const label = `${item.date.slice(5).replace('-', '/')} 花费 ${usageMoney(item.cost_micro_cny)}，调用 ${item.calls.toLocaleString('zh-CN')} 次`;
               return <div className="chart-column" key={item.date}><div className="bar-single" role="img" title={label} aria-label={label}><i style={{ height: (max ? item.cost_micro_cny / max * 100 : 0) + '%' }} /></div><span>{index === daily.length - 1 ? '今天' : index % interval === 0 ? item.date.slice(5).replace('-', '/') : ''}</span></div>;
             })}
@@ -234,19 +253,20 @@ function AiUsage({ onAuthError }) {
       </section>
       <div className="usage-breakdown">
         <section className="panel usage-sources"><Section title="按来源" /><div className="usage-source-list">
-          {[['recording', '录音指令'], ['text', '文字指令']].map(([source, label]) => {
-            const item = sources.find(row => row.source === source) || { calls: 0, cost_micro_cny: 0 };
+          {[['recording', '录音指令'], ['text', '文字指令']].map(/** Render source totals with cost share, falling back to call share for zero cost. */ ([source, label]) => {
+            const item = sources.find(/** Find usage totals for this recording or text source. */ row => row.source === source) || { calls: 0, cost_micro_cny: 0 };
             const ratio = sourceCost ? item.cost_micro_cny / sourceCost : sourceCalls ? item.calls / sourceCalls : 0;
             return <div className="usage-source" key={source}><span>{label}</span><b>{item.calls.toLocaleString('zh-CN')} 次 · {usageMoney(item.cost_micro_cny)}</b><div className="usage-meter" role="img" aria-label={`${label}占比 ${(ratio * 100).toFixed(1)}%`}><i style={{ width: ratio * 100 + '%' }} /></div></div>;
           })}
         </div></section>
-        <section className="panel usage-members"><Section title="按成员" />{members.length ? <table className="usage-table"><thead><tr><th scope="col">成员</th><th scope="col">调用次数</th><th scope="col">tokens</th><th scope="col">花费</th></tr></thead><tbody>{members.map(item => <tr key={item.id || 'deleted'} className={item.id === null || item.name === '已删除的记录' ? 'muted' : undefined}><th scope="row">{item.name}</th><td>{item.calls.toLocaleString('zh-CN')}</td><td>{usageTokens(item.tokens)}</td><td>{usageMoney(item.cost_micro_cny)}</td></tr>)}</tbody></table> : <Empty title="还没有成员调用记录" text="" />}</section>
+        <section className="panel usage-members"><Section title="按成员" />{members.length ? <table className="usage-table"><thead><tr><th scope="col">成员</th><th scope="col">调用次数</th><th scope="col">tokens</th><th scope="col">花费</th></tr></thead><tbody>{members.map(/** Render one member usage row, muting deleted identities. */ item => <tr key={item.id || 'deleted'} className={item.id === null || item.name === '已删除的记录' ? 'muted' : undefined}><th scope="row">{item.name}</th><td>{item.calls.toLocaleString('zh-CN')}</td><td>{usageTokens(item.tokens)}</td><td>{usageMoney(item.cost_micro_cny)}</td></tr>)}</tbody></table> : <Empty title="还没有成员调用记录" text="" />}</section>
       </div>
     </div>;
   }
-  return <div className="ai-usage"><div className="usage-range" role="group" aria-label="用量时间范围">{[7, 30, 90].map(value => <button key={value} className="button" aria-pressed={days === value} onClick={() => setDays(value)}>近 {value} 天</button>)}</div>{content}</div>;
+  return <div className="ai-usage"><div className="usage-range" role="group" aria-label="用量时间范围">{[7, 30, 90].map(/** Render a selectable usage reporting range. */ value => <button key={value} className="button" aria-pressed={days === value} onClick={/** Select the usage reporting range. */ () => setDays(value)}>近 {value} 天</button>)}</div>{content}</div>;
 }
 
+/** Manage provider activation and versioned key naming or deletion without retaining submitted secrets. */
 function ModelSettings({ onToast, onAuthError }) {
   const [data, setData] = useState(null);
   const [form, setForm] = useState(null);
@@ -262,7 +282,8 @@ function ModelSettings({ onToast, onAuthError }) {
   const [mutationError, setMutationError] = useState('');
   const renameInput = useRef(null);
   const nameInput = useRef(null);
-  useEffect(() => { if (editing) renameInput.current?.focus(); }, [editing]);
+  useEffect(/** Synchronize rename input focus with the active editor. */ () => { if (editing) renameInput.current?.focus(); }, [editing]);
+  /** Translate model and key failures into their management-specific messages. */
   const errorMessage = problem => ({
     VERSION_CONFLICT: '设置已被他人修改，已重新读取。',
     MODEL_KEY_IN_USE: '这把 Key 正在使用，先切换到其他 Key 再删除',
@@ -274,14 +295,17 @@ function ModelSettings({ onToast, onAuthError }) {
     MODEL_PROVIDER_INVALID: '该模型暂未开放',
     MODEL_SETTINGS_NOT_CONFIGURED: '服务器尚未开启模型设置',
   }[problem.code] || problem.message);
+  /** Reload model metadata and replace the selection with the active configuration. */
   const load = useCallback(async () => {
     setLoading(true);
     try { const value = await api.model(); setData(value); setForm({ provider: value.active.provider, model: value.active.model, key_id: value.active.key_id }); }
     catch (problem) { onAuthError(problem); setError(errorMessage(problem)); }
     finally { setLoading(false); }
   }, [onAuthError]);
-  useEffect(() => { load(); }, [load]);
-  const validName = (name, provider, id) => name.trim() && [...name.trim()].length <= 30 && !data.keys.some(item => item.provider === provider && item.id !== id && item.name.trim().toLowerCase() === name.trim().toLowerCase());
+  useEffect(/** Load model configuration when its loader changes. */ () => { load(); }, [load]);
+  /** Require a nonempty name of at most 30 code points, unique within its provider. */
+  const validName = (name, provider, id) => name.trim() && [...name.trim()].length <= 30 && !data.keys.some(/** Detect a case-insensitive duplicate key name within the same provider. */ item => item.provider === provider && item.id !== id && item.name.trim().toLowerCase() === name.trim().toLowerCase());
+  /** Rename or delete a saved key using the current version, reloading after conflicts. */
   const manageKey = async (action, item) => {
     if (busy) return;
     if (action === 'rename' && !validName(rename, item.provider, item.id)) { setRenameError(errorMessage({ code: 'MODEL_KEY_NAME_INVALID' })); renameInput.current?.focus(); return; }
@@ -289,7 +313,7 @@ function ModelSettings({ onToast, onAuthError }) {
     try {
       const value = action === 'rename' ? await api.renameModelKey(item.id, { version: data.version, name: rename.trim() }) : await api.deleteModelKey(item.id, data.version);
       setData(value); setEditing(null); setDeleting(null);
-      if (form.key_id && !value.keys.some(key => key.id === form.key_id)) { setForm({ ...form, key_id: value.keys.find(key => key.provider === form.provider)?.id || '' }); setKey(''); setKeyName(''); }
+      if (form.key_id && !value.keys.some(/** Check whether the draft still refers to a saved key. */ key => key.id === form.key_id)) { setForm({ ...form, key_id: value.keys.find(/** Find a remaining key for the selected provider. */ key => key.provider === form.provider)?.id || '' }); setKey(''); setKeyName(''); }
       onToast(action === 'rename' ? 'Key 名称已更新' : 'Key 已删除');
     } catch (problem) {
       onAuthError(problem);
@@ -298,6 +322,7 @@ function ModelSettings({ onToast, onAuthError }) {
       else setMutationError(errorMessage(problem));
     } finally { setBusy(false); }
   };
+  /** Validate a new key name and activate the selection using the current settings version. */
   const save = async () => {
     if (busy) return;
     if (!form.key_id && !validName(keyName, form.provider)) { setError(errorMessage({ code: 'MODEL_KEY_NAME_INVALID' })); nameInput.current?.focus(); return; }
@@ -305,6 +330,9 @@ function ModelSettings({ onToast, onAuthError }) {
     try {
       const value = await api.activateModel({ version: data.version, provider: form.provider, model: form.model, ...(form.key_id ? { key_id: form.key_id } : { api_key: key, key_name: keyName.trim() }) });
       setData(value); setForm({ provider: value.active.provider, model: value.active.model, key_id: value.active.key_id }); setKey(''); setKeyName('');
+      /** Find the active provider for the activation message label. */
+      /** Find the active provider whose model list supplies the activation message. */
+      /** Find the active model metadata in the returned configuration. */
       onToast(`已切换到 ${value.providers.find(item => item.id === value.active.provider)?.label} · 模型 ${value.providers.find(item => item.id === value.active.provider)?.models.find(item => item.id === value.active.model)?.label || value.active.model}，连接正常`);
     } catch (problem) {
       onAuthError(problem);
@@ -313,40 +341,41 @@ function ModelSettings({ onToast, onAuthError }) {
     } finally { setBusy(false); }
   };
   if (loading) return <section className="panel"><p role="status">正在读取…</p></section>;
-  if (!data) return <section className="panel"><p role="alert">{error}</p><button className="button" onClick={() => { setError(''); load(); }}>重试</button></section>;
-  const provider = data.providers.find(item => item.id === form.provider);
-  const providerKeys = data.keys.filter(item => item.provider === form.provider);
+  if (!data) return <section className="panel"><p role="alert">{error}</p><button className="button" onClick={/** Clear the previous error and retry loading model configuration. */ () => { setError(''); load(); }}>重试</button></section>;
+  const provider = data.providers.find(/** Find the provider currently selected in the model draft. */ item => item.id === form.provider);
+  const providerKeys = data.keys.filter(/** Keep saved keys belonging to the selected provider. */ item => item.provider === form.provider);
   const status = { ok: ['green', '可用'], unverified: ['amber', '未验证'], error: ['red', '不可用'] }[data.status] || ['amber', '未验证'];
+  /** Keep saved keys belonging to this provider. */
   return <div className="settings-grid model-settings">
     <div>
       <section className="panel"><Section title="当前使用" />
-        <div className="review-box"><p>服务商<b>{data.providers.find(item => item.id === data.active.provider)?.label}</b></p><p>模型<b>{data.providers.find(item => item.id === data.active.provider)?.models.find(item => item.id === data.active.model)?.label || data.active.model}</b></p><p>状态<span className={'badge ' + status[0]}><i />{status[1]}</span></p><p>最近检测<b>{data.checked_at ? clockLabel(data.checked_at) : '尚未检测'}</b></p></div>
+        <div className="review-box"><p>服务商<b>{data.providers.find(/** Find the active provider metadata in the returned configuration. */ item => item.id === data.active.provider)?.label}</b></p><p>模型<b>{data.providers.find(/** Find the active provider metadata in the returned configuration. */ item => item.id === data.active.provider)?.models.find(/** Find the active model metadata in the returned configuration. */ item => item.id === data.active.model)?.label || data.active.model}</b></p><p>状态<span className={'badge ' + status[0]}><i />{status[1]}</span></p><p>最近检测<b>{data.checked_at ? clockLabel(data.checked_at) : '尚未检测'}</b></p></div>
       </section>
-      <section className="panel"><Section title="① 选服务商" /><fieldset className="provider-grid" disabled={busy}><legend>选择服务商</legend>{data.providers.map(item => <label key={item.id} title={item.note || undefined} className={'provider-card' + (form.provider === item.id ? ' selected' : '') + (!item.models.length ? ' unavailable' : '')}><input type="radio" name="provider" value={item.id} disabled={!item.models.length} checked={form.provider === item.id} onChange={() => { setForm({ provider: item.id, model: item.models[0].id, key_id: data.keys.find(key => key.provider === item.id && key.in_use)?.id || data.keys.find(key => key.provider === item.id)?.id || '' }); setKey(''); setKeyName(''); setError(''); }} /><span><strong>{item.label}</strong><small className={data.keys.some(key => key.provider === item.id) ? 'provider-configured' : ''}>{!item.models.length ? (item.note || '暂未开放') : data.keys.some(key => key.provider === item.id) ? `已保存 ${data.keys.filter(key => key.provider === item.id).length} 把 Key` : '未配置'}</small>{data.active.provider === item.id && <em className="badge">使用中</em>}</span></label>)}</fieldset></section>
+      <section className="panel"><Section title="① 选服务商" /><fieldset className="provider-grid" disabled={busy}><legend>选择服务商</legend>{data.providers.map(/** Render one provider option from the current data. */ item => <label key={item.id} title={item.note || undefined} className={'provider-card' + (form.provider === item.id ? ' selected' : '') + (!item.models.length ? ' unavailable' : '')}><input type="radio" name="provider" value={item.id} disabled={!item.models.length} checked={form.provider === item.id} onChange={/** Select the provider or saved key and clear unsubmitted secret fields and errors. */ () => { setForm({ provider: item.id, model: item.models[0].id, key_id: data.keys.find(/** Prefer the active saved key when selecting this provider. */ key => key.provider === item.id && key.in_use)?.id || data.keys.find(/** Find a saved key belonging to this provider. */ key => key.provider === item.id)?.id || '' }); setKey(''); setKeyName(''); setError(''); }} /><span><strong>{item.label}</strong><small className={data.keys.some(/** Check whether this provider has any saved keys. */ key => key.provider === item.id) ? 'provider-configured' : ''}>{!item.models.length ? (item.note || '暂未开放') : data.keys.some(/** Check whether this provider has any saved keys. */ key => key.provider === item.id) ? `已保存 ${data.keys.filter(key => key.provider === item.id).length} 把 Key` : '未配置'}</small>{data.active.provider === item.id && <em className="badge">使用中</em>}</span></label>)}</fieldset></section>
       <section className="panel provider-form">
         <Section title="② 选模型" />
-        <label className="field">模型<select name="model" value={form.model} disabled={busy || !provider.models.length} onChange={event => { setForm({ ...form, model: event.target.value }); setError(''); }}>{provider.models.map(item => <option key={item.id} value={item.id}>{item.label}</option>)}</select></label>
+        <label className="field">模型<select name="model" value={form.model} disabled={busy || !provider.models.length} onChange={/** Update the model or key selection and clear its validation error. */ event => { setForm({ ...form, model: event.target.value }); setError(''); }}>{provider.models.map(/** Render one labeled selector option. */ item => <option key={item.id} value={item.id}>{item.label}</option>)}</select></label>
         <Section title="③ API Key" />
         {providerKeys.length > 0 && <fieldset className="key-options" disabled={busy}><legend>选择 API Key</legend>
-          {providerKeys.map(item => <label className="key-choice" key={item.id}><input type="radio" name="key_id" value={item.id} checked={form.key_id === item.id} onChange={() => { setForm({ ...form, key_id: item.id }); setKey(''); setKeyName(''); setError(''); }} /><span><strong>{item.name}</strong><code>{item.masked || `••••${item.last4}`}</code><small>更新时间：{item.updated_at ? clockLabel(item.updated_at) : '尚无记录'}</small></span></label>)}
-          <label className="key-choice"><input type="radio" name="key_id" value="" checked={!form.key_id} onChange={() => { setForm({ ...form, key_id: '' }); setError(''); }} /><span>新增 Key</span></label>
+          {providerKeys.map(/** Render a saved-key radio option with masked metadata. */ item => <label className="key-choice" key={item.id}><input type="radio" name="key_id" value={item.id} checked={form.key_id === item.id} onChange={/** Select the provider or saved key and clear unsubmitted secret fields and errors. */ () => { setForm({ ...form, key_id: item.id }); setKey(''); setKeyName(''); setError(''); }} /><span><strong>{item.name}</strong><code>{item.masked || `••••${item.last4}`}</code><small>更新时间：{item.updated_at ? clockLabel(item.updated_at) : '尚无记录'}</small></span></label>)}
+          <label className="key-choice"><input type="radio" name="key_id" value="" checked={!form.key_id} onChange={/** Update the model or key selection and clear its validation error. */ () => { setForm({ ...form, key_id: '' }); setError(''); }} /><span>新增 Key</span></label>
         </fieldset>}
-        {!form.key_id && <><label className="field">名称<input ref={nameInput} name="key_name" autoComplete="off" required placeholder="例如：正式账号…" value={keyName} disabled={busy} onChange={event => { setKeyName(event.target.value); setError(''); }} /></label>
-        <label className="field">API Key<input name="api_key" autoComplete="off" spellCheck={false} type="password" required value={key} disabled={busy} onChange={event => { setKey(event.target.value); setError(''); }} /></label></>}
+        {!form.key_id && <><label className="field">名称<input ref={nameInput} name="key_name" autoComplete="off" required placeholder="例如：正式账号…" value={keyName} disabled={busy} onChange={/** Update the new key name and clear its validation error. */ event => { setKeyName(event.target.value); setError(''); }} /></label>
+        <label className="field">API Key<input name="api_key" autoComplete="off" spellCheck={false} type="password" required value={key} disabled={busy} onChange={/** Update the unsubmitted secret and clear its validation error. */ event => { setKey(event.target.value); setError(''); }} /></label></>}
         {error && <div className="notice error" role="alert">{error}</div>}
         <div className="savebar"><span>保存时自动检测连接，成功后启用。</span><button className="primary" disabled={busy || !provider.models.length || (!form.key_id && !key.trim())} onClick={save}>{busy && <Loader2 className="spin" size={18} aria-hidden="true" />}{busy ? '正在检测连接…' : '保存并启用'}</button></div>
       </section>
       <section className="panel stored-keys"><Section title="已存储的密钥" />
         {mutationError && <div className="notice error" role="alert">{mutationError}</div>}
-        {data.keys.length ? <div className="stored-key-list">{data.keys.map(item => <div className="stored-key-row" key={item.id} data-key-id={item.id}>
-          <div className="stored-key-info"><strong>{data.providers.find(provider => provider.id === item.provider)?.label} · {item.name}</strong>{item.in_use && <span className="badge">使用中</span>}{item.id === 'legacy' && <span className="badge">服务器文件</span>}<code>{item.masked || `••••${item.last4 || ''}`}</code><small>更新时间：{item.updated_at ? clockLabel(item.updated_at) : '尚无记录'}</small></div>
-          {item.id !== 'legacy' && (editing === item.id ? <form className="key-rename" onSubmit={event => { event.preventDefault(); manageKey('rename', item); }}>
-            <label className="field">新名称<input ref={renameInput} name="rename_key" autoComplete="off" value={rename} disabled={busy} aria-invalid={!!renameError} aria-describedby={renameError ? 'rename-error' : undefined} onChange={event => { setRename(event.target.value); setRenameError(''); }} onKeyDown={event => { if (event.key === 'Escape' && !busy) { event.preventDefault(); setEditing(null); } }} /></label>
+        {data.keys.length ? <div className="stored-key-list">{data.keys.map(/** Render one saved key from the current data. */ item => <div className="stored-key-row" key={item.id} data-key-id={item.id}>
+          <div className="stored-key-info"><strong>{data.providers.find(/** Find the provider label for this saved key. */ provider => provider.id === item.provider)?.label} · {item.name}</strong>{item.in_use && <span className="badge">使用中</span>}{item.id === 'legacy' && <span className="badge">服务器文件</span>}<code>{item.masked || `••••${item.last4 || ''}`}</code><small>更新时间：{item.updated_at ? clockLabel(item.updated_at) : '尚无记录'}</small></div>
+          {item.id !== 'legacy' && (editing === item.id ? <form className="key-rename" onSubmit={/** Submit the key rename without navigating away. */ event => { event.preventDefault(); manageKey('rename', item); }}>
+            <label className="field">新名称<input ref={renameInput} name="rename_key" autoComplete="off" value={rename} disabled={busy} aria-invalid={!!renameError} aria-describedby={renameError ? 'rename-error' : undefined} onChange={/** Update the key rename draft and clear its validation error. */ event => { setRename(event.target.value); setRenameError(''); }} onKeyDown={/** Cancel key renaming on Escape only when no mutation is running. */ event => { if (event.key === 'Escape' && !busy) { event.preventDefault(); setEditing(null); } }} /></label>
             {renameError && <p id="rename-error" className="notice error" role="alert">{renameError}</p>}
-            <div className="stored-key-actions"><button className="button" disabled={busy} type="submit">保存</button><button className="button" disabled={busy} type="button" onClick={() => setEditing(null)}>取消</button></div>
-          </form> : <div className="stored-key-actions"><button className="button" disabled={busy} onClick={() => { setEditing(item.id); setRename(item.name); setRenameError(''); setMutationError(''); }}>重命名</button><button className="button key-delete" disabled={busy || item.in_use} title={item.in_use ? '正在使用，先切换到其他 Key 再删除' : undefined} onClick={() => { setDeleting(item); setMutationError(''); }}>删除</button></div>)}
+            <div className="stored-key-actions"><button className="button" disabled={busy} type="submit">保存</button><button className="button" disabled={busy} type="button" onClick={/** Cancel the active key rename. */ () => setEditing(null)}>取消</button></div>
+          </form> : <div className="stored-key-actions"><button className="button" disabled={busy} onClick={/** Open the rename editor with the saved name and clear previous errors. */ () => { setEditing(item.id); setRename(item.name); setRenameError(''); setMutationError(''); }}>重命名</button><button className="button key-delete" disabled={busy || item.in_use} title={item.in_use ? '正在使用，先切换到其他 Key 再删除' : undefined} onClick={/** Select the key for deletion confirmation and clear previous errors. */ () => { setDeleting(item); setMutationError(''); }}>删除</button></div>)}
         </div>)}</div> : <Empty title="还没有保存任何 API Key" text="保存并启用服务商后，密钥会显示在这里。" />}
-        {deleting && <Dialog title="删除 Key" onClose={() => { if (!busy) setDeleting(null); }} footer={<><button className="button" disabled={busy} onClick={() => setDeleting(null)}>取消</button><button className="button key-delete" disabled={busy} onClick={() => manageKey('delete', deleting)}>{busy ? '正在删除…' : '确认删除'}</button></>}><p className="key-delete-name">{deleting.name}</p><p>删除后无法恢复，用到这把 Key 的设置需要重新填写。</p>{mutationError && <p role="alert" className="notice error">{mutationError}</p>}</Dialog>}
+        {deleting && <Dialog title="删除 Key" onClose={/** Close deletion confirmation only when no mutation is running. */ () => { if (!busy) setDeleting(null); }} footer={<><button className="button" disabled={busy} onClick={/** Cancel key deletion confirmation. */ () => setDeleting(null)}>取消</button><button className="button key-delete" disabled={busy} onClick={/** Submit deletion of the confirmed saved key. */ () => manageKey('delete', deleting)}>{busy ? '正在删除…' : '确认删除'}</button></>}><p className="key-delete-name">{deleting.name}</p><p>删除后无法恢复，用到这把 Key 的设置需要重新填写。</p>{mutationError && <p role="alert" className="notice error">{mutationError}</p>}</Dialog>}
       </section>
 
     </div>
@@ -354,15 +383,21 @@ function ModelSettings({ onToast, onAuthError }) {
   </div>;
 }
 
+/** Load one 50-member page using the supplied filters. */
 const memberLoader = (params) => api.members({ ...params, page_size: 50 });
+/** Load one 50-task page using the supplied filters. */
 const taskLoader = (params) => api.tasks({ ...params, page_size: 50 });
+/** Load diagnostics and adapt the nested case page to the shared list shape. */
 const qualityLoader = async (params) => {
   const value = await api.quality({ ...params, page_size: 50 });
   return { ...value, items: value.cases.items, total: value.cases.total };
 };
+/** Load one 50-file storage page using the supplied filters. */
 const storageLoader = (params) => api.storage({ ...params, page_size: 50 });
+/** Load one 50-entry audit page using the supplied filters. */
 const auditLoader = (params) => api.audit({ ...params, page_size: 50 });
 
+/** Maintain filtered pagination and discard responses superseded by newer requests. */
 function useList(loader, initial, onAuthError, enabled = true) {
   const [filters, setFilters] = useState(initial);
   const [items, setItems] = useState([]);
@@ -377,6 +412,7 @@ function useList(loader, initial, onAuthError, enabled = true) {
   filtersRef.current = filters;
   pageRef.current = page;
 
+  /** Replace or append a page only while its request sequence is still current. */
   const fetchPage = async (reset) => {
     const token = ++seq.current;
     setLoading(true);
@@ -384,8 +420,9 @@ function useList(loader, initial, onAuthError, enabled = true) {
     try {
       const nextPage = reset ? 1 : pageRef.current + 1;
       const value = await loader({ ...filtersRef.current, page: nextPage });
+      // Only the newest request may replace or append data after rapid filter or page changes.
       if (token !== seq.current) return;
-      setItems((previous) => (reset ? value.items : [...previous, ...value.items]));
+      setItems(/** Replace the list on reset or append the newly loaded page. */ (previous) => (reset ? value.items : [...previous, ...value.items]));
       setTotal(value.total || 0);
       setPage(nextPage);
       setMeta(value);
@@ -398,17 +435,18 @@ function useList(loader, initial, onAuthError, enabled = true) {
     }
   };
 
-  useEffect(() => {
+  useEffect(/** Synchronize filtered list loading with the debounce timer. */ () => {
     if (!enabled) return;
-    const timer = setTimeout(() => fetchPage(true), 250);
-    return () => clearTimeout(timer);
+    const timer = setTimeout(/** Run the deferred list reload after the debounce interval. */ () => fetchPage(true), 250);
+    return /** Cancel the pending timer when this effect is cleaned up. */ () => clearTimeout(timer);
     // Filters are the only trigger; fetchPage reads the latest values via refs.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [filters, enabled]);
 
-  return { filters, setFilters, items, total, page, meta, loading, error, more: () => fetchPage(false), reload: () => fetchPage(true) };
+  return { filters, setFilters, items, total, page, meta, loading, error, more: /** Append the next page using the current filters. */ () => fetchPage(false), reload: /** Reload the first page with the current filters. */ () => fetchPage(true) };
 }
 
+/** Create a revocation request key with a fallback for browsers without randomUUID. */
 function newRevokeKey() {
   const random = typeof crypto !== 'undefined' && crypto.randomUUID
     ? crypto.randomUUID()
@@ -416,6 +454,7 @@ function newRevokeKey() {
   return 'admin-center-revoke-' + random;
 }
 
+/** Create a grant request key with a fallback for browsers without randomUUID. */
 function newGrantKey() {
   const random = typeof crypto !== 'undefined' && crypto.randomUUID
     ? crypto.randomUUID()
@@ -423,6 +462,7 @@ function newGrantKey() {
   return 'admin-center-grant-' + random;
 }
 
+/** Edit member policy and confirm delegate changes using versioned, repeatable requests. */
 function PersonEditor({ person: initialPerson, members, onClose, onSave, onRevoke, onGrant, busy, grantBusy }) {
   const [person, setPerson] = useState(initialPerson);
   const employmentBlocked = ['departed', 'return_pending'].includes(person.status) || ['departed', 'return_pending'].includes(person.employment?.status);
@@ -439,6 +479,7 @@ function PersonEditor({ person: initialPerson, members, onClose, onSave, onRevok
   const [revokeError, setRevokeError] = useState('');
   const [granting, setGranting] = useState(false);
   const [grantError, setGrantError] = useState('');
+  // Keep each key stable for this editor instance so an explicit retry identifies the same request.
   const [idempotencyKey] = useState(newRevokeKey);
   const [grantKey] = useState(newGrantKey);
   const backRef = useRef(null);
@@ -446,8 +487,9 @@ function PersonEditor({ person: initialPerson, members, onClose, onSave, onRevok
   const restoreFocus = useRef(false);
   const reducing = !draft.enabled || draft.role === 'viewer';
   const needsHandover = reducing && person.open_tasks > 0;
-  const candidates = members.filter((item) => item.id !== person.id && item.assignable);
+  const candidates = members.filter(/** Check that the member is an eligible handover target. */ (item) => item.id !== person.id && item.assignable);
   const isDelegate = person.role === 'delegate';
+  // Owner and administrator policies are protected here; the backend remains the permission boundary.
   const readOnly = person.is_owner || person.role === 'admin';
   const grantBlocker = person.delegate_grant_blocker === 'slots_full'
     ? '负责人席位已满（2/2）且已绑定原成员；当前版本不支持改授其他成员。'
@@ -462,7 +504,7 @@ function PersonEditor({ person: initialPerson, members, onClose, onSave, onRevok
     || (draft.note || '') !== (person.note || '');
   const grantDisabled = employmentBlocked || !person.delegate_grantable || dirty || busy || granting;
 
-  useEffect(() => {
+  useEffect(/** Move focus into confirmation and restore the trigger when returning to details. */ () => {
     if (step) {
       restoreFocus.current = true;
       backRef.current?.focus();
@@ -472,17 +514,20 @@ function PersonEditor({ person: initialPerson, members, onClose, onSave, onRevok
     }
   }, [step]);
 
+  /** Return to member details and clear grant or revocation errors. */
   const stepBack = () => {
     setStep('');
     setRevokeError('');
     setGrantError('');
   };
 
+  /** Return from confirmation or close the member editor. */
   const close = () => {
     if (step) stepBack();
     else onClose();
   };
 
+  /** Revoke delegate access using the editor request key and selected task handover policy. */
   const revoke = async () => {
     setRevoking(true);
     setRevokeError('');
@@ -499,6 +544,7 @@ function PersonEditor({ person: initialPerson, members, onClose, onSave, onRevok
     }
   };
 
+  /** Retry pending visibility removal using the existing revocation request key. */
   const retryVisibility = async () => {
     setRevoking(true);
     setRevokeError('');
@@ -514,6 +560,7 @@ function PersonEditor({ person: initialPerson, members, onClose, onSave, onRevok
     }
   };
 
+  /** Grant delegate access using the slot version and the editor request key. */
   const grant = async () => {
     setGranting(true);
     setGrantError('');
@@ -551,7 +598,7 @@ function PersonEditor({ person: initialPerson, members, onClose, onSave, onRevok
       ) : readOnly ? <button className="button" onClick={onClose}>关闭</button> : isDelegate ? (
         <>
           <button className="button" onClick={onClose}>关闭</button>
-          <button ref={triggerRef} className="danger-button" onClick={() => { setStep('revoke'); setHandover('keep'); setTarget(''); setRevokeError(''); }}>
+          <button ref={triggerRef} className="danger-button" onClick={/** Open revocation confirmation with the default handover choice and cleared errors. */ () => { setStep('revoke'); setHandover('keep'); setTarget(''); setRevokeError(''); }}>
             <UserX size={16} />撤销负责人权限
           </button>
         </>
@@ -561,7 +608,7 @@ function PersonEditor({ person: initialPerson, members, onClose, onSave, onRevok
           <button
             className="primary"
             disabled={employmentBlocked || !dirty || busy || (needsHandover && handover === 'reassign' && !target)}
-            onClick={() => onSave({
+            onClick={/** Submit the member policy draft with its version and required handover choice. */ () => onSave({
               version: person.policy_version,
               enabled: draft.enabled,
               role: draft.role,
@@ -592,7 +639,7 @@ function PersonEditor({ person: initialPerson, members, onClose, onSave, onRevok
           {person.open_tasks > 0 && (
             <>
               <label className="field">任务处理方式
-                <select aria-label="撤销后的任务处理方式" value={handover} onChange={(event) => setHandover(event.target.value)}>
+                <select aria-label="撤销后的任务处理方式" value={handover} onChange={/** Select how existing tasks should be handled when access is reduced. */ (event) => setHandover(event.target.value)}>
                   <option value="keep">保留现有任务（仍归属该成员）</option>
                   <option value="reassign">交接给其他成员</option>
                 </select>
@@ -600,9 +647,9 @@ function PersonEditor({ person: initialPerson, members, onClose, onSave, onRevok
               </label>
               {handover === 'reassign' && (
                 <label className="field">接手成员
-                  <select aria-label="接手成员" value={target} onChange={(event) => setTarget(event.target.value)}>
+                  <select aria-label="接手成员" value={target} onChange={/** Select the member who will receive handover or custodial responsibility. */ (event) => setTarget(event.target.value)}>
                     <option value="">选择可下派成员</option>
-                    {candidates.map((item) => <option key={item.id} value={item.id}>{item.name} · {item.department || '未分配部门'}</option>)}
+                    {candidates.map(/** Render one labeled selector option. */ (item) => <option key={item.id} value={item.id}>{item.name} · {item.department || '未分配部门'}</option>)}
                   </select>
                 </label>
               )}
@@ -631,7 +678,7 @@ function PersonEditor({ person: initialPerson, members, onClose, onSave, onRevok
         </>
       ) : (
         <>
-          <Employment person={person} onMember={value => { setPerson(value); setDraft({ enabled: value.status === 'active', role: value.role === 'viewer' ? 'viewer' : 'employee', dispatch_scope: value.dispatch_scope, note: value.note || '' }); }} onClose={onClose} Dialog={Dialog} Badge={Badge} SearchBox={SearchBox} />
+          <Employment person={person} onMember={/** Replace the editor snapshot and policy draft after an employment change. */ value => { setPerson(value); setDraft({ enabled: value.status === 'active', role: value.role === 'viewer' ? 'viewer' : 'employee', dispatch_scope: value.dispatch_scope, note: value.note || '' }); }} onClose={onClose} Dialog={Dialog} Badge={Badge} SearchBox={SearchBox} />
           <div className="review-box">
             <p><span>角色</span><b>{labels.role(person.role)}</b></p>
             <p><span>数据范围</span><b>仅本人</b></p>
@@ -666,7 +713,7 @@ function PersonEditor({ person: initialPerson, members, onClose, onSave, onRevok
           ) : (
             <>
               <label className="field">任务权限状态
-                <select aria-label="任务权限状态" disabled={employmentBlocked} value={draft.enabled ? 'active' : 'disabled'} onChange={(event) => setDraft({ ...draft, enabled: event.target.value === 'active' })}>
+                <select aria-label="任务权限状态" disabled={employmentBlocked} value={draft.enabled ? 'active' : 'disabled'} onChange={/** Update the editable member policy field from the selected input. */ (event) => setDraft({ ...draft, enabled: event.target.value === 'active' })}>
                   <option value="active">已启用任务权限</option>
                   <option value="disabled">已停用</option>
                 </select>
@@ -674,7 +721,7 @@ function PersonEditor({ person: initialPerson, members, onClose, onSave, onRevok
                 <small>此设置同时控制工作台登录与任务权限：停用后该成员不能登录，也不能被指派新任务。历史记录保留，所有者不能停用。</small>
               </label>
               <label className="field">角色
-                <select aria-label="角色" value={draft.role} onChange={(event) => setDraft({ ...draft, role: event.target.value })}>
+                <select aria-label="角色" value={draft.role} onChange={/** Update the editable member policy field from the selected input. */ (event) => setDraft({ ...draft, role: event.target.value })}>
                   <option value="employee">员工</option>
                   <option value="viewer">只读</option>
                 </select>
@@ -687,14 +734,14 @@ function PersonEditor({ person: initialPerson, members, onClose, onSave, onRevok
                 <small>员工端只返回本人任务；更宽范围需要新的授权与发布。</small>
               </label>
               <label className="field">下派范围
-                <select aria-label="下派范围" value={draft.dispatch_scope} onChange={(event) => setDraft({ ...draft, dispatch_scope: event.target.value })}>
+                <select aria-label="下派范围" value={draft.dispatch_scope} onChange={/** Update the editable member policy field from the selected input. */ (event) => setDraft({ ...draft, dispatch_scope: event.target.value })}>
                   <option value="assigned">仅被下派</option>
                   <option value="none">不可下派</option>
                 </select>
                 <small>不可下派会阻止新任务和交接目标选择；已有任务保留。</small>
               </label>
               <label className="field">备注
-                <input aria-label="备注" maxLength={500} value={draft.note} onChange={(event) => setDraft({ ...draft, note: event.target.value })} placeholder="可选，仅管理员可见" />
+                <input aria-label="备注" maxLength={500} value={draft.note} onChange={/** Update the editable member policy field from the selected input. */ (event) => setDraft({ ...draft, note: event.target.value })} placeholder="可选，仅管理员可见" />
               </label>
               {needsHandover && (
                 <div className="notice amber">
@@ -703,16 +750,16 @@ function PersonEditor({ person: initialPerson, members, onClose, onSave, onRevok
                     <strong>还有 {person.open_tasks} 项未完成任务</strong>
                     <p>停用或改为只读前，请选择保留现有任务，或交接给其他可下派成员。</p>
                     <label className="field">处理方式
-                      <select aria-label="任务处理方式" value={handover} onChange={(event) => setHandover(event.target.value)}>
+                      <select aria-label="任务处理方式" value={handover} onChange={/** Select how existing tasks should be handled when access is reduced. */ (event) => setHandover(event.target.value)}>
                         <option value="keep">保留现有任务（成员停用）</option>
                         <option value="reassign">交接给其他成员</option>
                       </select>
                     </label>
                     {handover === 'reassign' && (
                       <label className="field">接手成员
-                        <select aria-label="接手成员" value={target} onChange={(event) => setTarget(event.target.value)}>
+                        <select aria-label="接手成员" value={target} onChange={/** Select the member who will receive handover or custodial responsibility. */ (event) => setTarget(event.target.value)}>
                           <option value="">选择可下派成员</option>
-                          {candidates.map((item) => <option key={item.id} value={item.id}>{item.name} · {item.department || '未分配部门'}</option>)}
+                          {candidates.map(/** Render one labeled selector option. */ (item) => <option key={item.id} value={item.id}>{item.name} · {item.department || '未分配部门'}</option>)}
                         </select>
                         <small>交接会按现有任务引擎更新任务并产生员工通知。</small>
                       </label>
@@ -726,7 +773,7 @@ function PersonEditor({ person: initialPerson, members, onClose, onSave, onRevok
                 <p className="muted">{person.delegate_slot
                   ? `该成员已有负责人席位（当前 ${person.delegate_slots_used} / 2 占用）；重新授予会恢复原席位，不会新增占用。`
                   : `当前负责人席位 ${person.delegate_slots_used} / 2 已使用。`}</p>
-                <button ref={triggerRef} className="button" disabled={grantDisabled} onClick={() => { setStep('grant'); setGrantError(''); }}>
+                <button ref={triggerRef} className="button" disabled={grantDisabled} onClick={/** Open delegate grant confirmation and clear its previous error. */ () => { setStep('grant'); setGrantError(''); }}>
                   <UserCheck size={16} />授予负责人权限
                 </button>
                 {!person.delegate_grantable && grantBlocker && <p className="muted">{grantBlocker}</p>}
@@ -740,6 +787,7 @@ function PersonEditor({ person: initialPerson, members, onClose, onSave, onRevok
   );
 }
 
+/** Show task history and versioned archive or restore actions for closed tasks. */
 function TaskDetail({ task: initialTask, onClose, onChanged }) {
   const [task, setTask] = useState(initialTask);
   const [confirm, setConfirm] = useState(false);
@@ -748,16 +796,19 @@ function TaskDetail({ task: initialTask, onClose, onChanged }) {
   const [needsRead, setNeedsRead] = useState(false);
   const lock = useRef(false);
   const closed = ['completed', 'cancelled'].includes(task.status);
+  /** Archive or restore the task once, requiring a fresh read after any failure. */
   const mutate = async () => {
+    // Block duplicate writes and require a fresh snapshot after an uncertain archive result.
     if (lock.current || needsRead) return;
     lock.current = true; setBusy(true); setError('');
     try {
       const value = await api.archiveTask(task.id, { version: task.version, idempotency_key: 'admin-archive-' + crypto.randomUUID() }, task.archived);
-      setTask(previous => ({ ...previous, ...value.item, archived: value.archived }));
+      setTask(/** Merge the returned task and archive status into the existing snapshot. */ previous => ({ ...previous, ...value.item, archived: value.archived }));
       setConfirm(false); onChanged();
     } catch (problem) { setError(employmentError(problem)); setNeedsRead(true); }
     finally { lock.current = false; setBusy(false); }
   };
+  /** Read a fresh task snapshot before allowing another archive or restore action. */
   const read = async () => {
     if (lock.current) return;
     lock.current = true; setBusy(true);
@@ -766,9 +817,9 @@ function TaskDetail({ task: initialTask, onClose, onChanged }) {
     finally { lock.current = false; setBusy(false); }
   };
   return (
-    <Dialog drawer title="任务详情" subtitle={task.id} onClose={onClose} footer={<><button className="button" onClick={onClose}>关闭详情</button>{closed && <button className="button" disabled={busy || needsRead} onClick={() => setConfirm(true)}>{task.archived ? '恢复' : '归档'}</button>}{needsRead && <button className="button" disabled={busy} onClick={read}>重新读取状态</button>}</>}>
+    <Dialog drawer title="任务详情" subtitle={task.id} onClose={onClose} footer={<><button className="button" onClick={onClose}>关闭详情</button>{closed && <button className="button" disabled={busy || needsRead} onClick={/** Open or cancel the operation confirmation. */ () => setConfirm(true)}>{task.archived ? '恢复' : '归档'}</button>}{needsRead && <button className="button" disabled={busy} onClick={read}>重新读取状态</button>}</>}>
       {error && <p className="notice error" role="alert">{error}</p>}
-      {confirm && <Dialog title={task.archived ? '恢复任务' : '归档任务'} onClose={() => { if (!lock.current) setConfirm(false); }} footer={<><button className="button" disabled={busy} onClick={() => setConfirm(false)}>取消</button>{needsRead ? <button className="button" disabled={busy} onClick={read}>重新读取状态</button> : <button className="primary" disabled={busy} onClick={mutate}>{busy ? '正在提交…' : task.archived ? '确认恢复' : '确认归档'}</button>}</>}><p className="body-copy">{task.archived ? '恢复后，任务将回到双方的当前任务列表，原有状态保留。' : '将同时为创建人与接收人归档，任务数据保留，可在历史归档中查看。'}</p>{error && <p className="notice error" role="alert">{error}</p>}</Dialog>}
+      {confirm && <Dialog title={task.archived ? '恢复任务' : '归档任务'} onClose={/** Dismiss confirmation only while no task mutation holds the lock. */ () => { if (!lock.current) setConfirm(false); }} footer={<><button className="button" disabled={busy} onClick={/** Open or cancel the operation confirmation. */ () => setConfirm(false)}>取消</button>{needsRead ? <button className="button" disabled={busy} onClick={read}>重新读取状态</button> : <button className="primary" disabled={busy} onClick={mutate}>{busy ? '正在提交…' : task.archived ? '确认恢复' : '确认归档'}</button>}</>}><p className="body-copy">{task.archived ? '恢复后，任务将回到双方的当前任务列表，原有状态保留。' : '将同时为创建人与接收人归档，任务数据保留，可在历史归档中查看。'}</p>{error && <p className="notice error" role="alert">{error}</p>}</Dialog>}
       <div className="task-detail-head">
         <Badge>{task.overdue ? '已逾期' : labels.state(task.status)}</Badge>
         <h3 className="detail-title">{task.title}</h3>
@@ -786,7 +837,7 @@ function TaskDetail({ task: initialTask, onClose, onChanged }) {
       <h3>处理情况</h3>
       {task.progress?.length ? (
         <ol className="case-timeline">
-          {task.progress.slice(-8).reverse().map((item, index) => (
+          {task.progress.slice(-8).reverse().map(/** Render a recent task progress entry with author and optional artifact. */ (item, index) => (
             <li key={item.id || index}>
               <strong>{(item.author && item.author.name) || '成员'}</strong> · {clockLabel(item.updated_at)}
               <p>{item.content}</p>
@@ -798,7 +849,7 @@ function TaskDetail({ task: initialTask, onClose, onChanged }) {
       <h3>操作记录</h3>
       {task.timeline?.length ? (
         <ol className="case-timeline">
-          {task.timeline.slice(0, 12).map((item, index) => (
+          {task.timeline.slice(0, 12).map(/** Render one history event from the current data. */ (item, index) => (
             <li key={index}><strong>{item.event}</strong> · {clockLabel(item.at)}<small>{(item.actor && item.actor.name) || '系统'}</small></li>
           ))}
         </ol>
@@ -808,6 +859,7 @@ function TaskDetail({ task: initialTask, onClose, onChanged }) {
   );
 }
 
+/** Own the admin session, navigation, page data, settings drafts, and mutation workflows. */
 export default function App() {
   const [phase, setPhase] = useState('loading');
   const [message, setMessage] = useState('');
@@ -816,8 +868,8 @@ export default function App() {
   const [overview, setOverview] = useState(null);
   const [feedbackCount, setFeedbackCount] = useState(null);
   const [settings, setSettings] = useState(null);
-  const [page, setPage] = useState(() => (PAGES.some(([id]) => id === location.hash.slice(1)) ? location.hash.slice(1) : 'overview'));
-  const [theme, setTheme] = useState(() => localStorage.getItem('a1-admin-theme') || 'light');
+  const [page, setPage] = useState(/** Resolve the initial admin page from a supported hash. */ () => (PAGES.some(/** Check that the URL hash names a supported admin page. */ ([id]) => id === location.hash.slice(1)) ? location.hash.slice(1) : 'overview'));
+  const [theme, setTheme] = useState(/** Read the saved admin theme for initial rendering. */ () => localStorage.getItem('a1-admin-theme') || 'light');
   const [days, setDays] = useState(7);
   const [query, setQuery] = useState('');
   const [department, setDepartment] = useState('全部部门');
@@ -847,24 +899,27 @@ export default function App() {
   const [overviewRetry, setOverviewRetry] = useState(0);
   const [settingsError, setSettingsError] = useState('');
   const [settingsRetry, setSettingsRetry] = useState(0);
-  const settingsDirty = !!settingsDraft && !!settings && ['require_approval','new_member_role','new_member_dispatch_scope','note'].some(key => (settingsDraft[key] ?? '') !== (settings[key] ?? ''));
+  const settingsDirty = !!settingsDraft && !!settings && ['require_approval','new_member_role','new_member_dispatch_scope','note'].some(/** Detect a changed policy field while treating absent text as empty. */ key => (settingsDraft[key] ?? '') !== (settings[key] ?? ''));
   const archiveDirty = !!archiveDraft && !!archive && ((archiveDraft.enabled !== (archive.auto_archive_days !== null)) || (archiveDraft.enabled && Number(archiveDraft.days) !== archive.auto_archive_days));
   const archiveValid = !archiveDraft?.enabled || (Number.isInteger(Number(archiveDraft.days)) && Number(archiveDraft.days) >= 30 && Number(archiveDraft.days) <= 365);
-  useEffect(() => {
+  useEffect(/** Register a leave-page guard only while either settings draft is dirty. */ () => {
     if (!settingsDirty && !archiveDirty) return;
+    /** Ask the browser to confirm leaving while settings drafts have unsaved changes. */
     const protect = event => { event.preventDefault(); event.returnValue = ''; };
     window.addEventListener('beforeunload', protect);
-    return () => window.removeEventListener('beforeunload', protect);
+    return /** Remove the event subscriptions when this effect is cleaned up. */ () => window.removeEventListener('beforeunload', protect);
   }, [settingsDirty, archiveDirty]);
   const toastTimer = useRef();
 
+  /** Display a toast and replace the previous dismissal timer. */
   const tell = useCallback((text) => {
     clearTimeout(toastTimer.current);
     setToast(text);
-    toastTimer.current = setTimeout(() => setToast(''), 4000);
+    toastTimer.current = setTimeout(/** Dismiss the current toast after its display interval. */ () => setToast(''), 4000);
   }, []);
-  useEffect(() => () => clearTimeout(toastTimer.current), []);
+  useEffect(/** Load model configuration when its loader changes. */ () => /** Cancel the pending timer when this effect is cleaned up. */ () => clearTimeout(toastTimer.current), []);
 
+  /** Route structured authentication failures to the login or access-denied gate. */
   const authError = useCallback((problem) => {
     if (!(problem instanceof ApiError)) return;
     if (problem.status === 401) setPhase('login');
@@ -874,12 +929,13 @@ export default function App() {
     }
   }, []);
 
-  useEffect(() => {
+  useEffect(/** Refresh feedback counts every minute while authenticated and abort on cleanup. */ () => {
     if (phase !== 'ready') return;
     const controller = new AbortController();
-    const refresh = () => api.feedbackSummary(controller.signal).then(value => {
+    /** Read the open-feedback count while this request remains active. */
+    const refresh = () => api.feedbackSummary(controller.signal).then(/** Apply the successful response only while the request is not aborted. */ value => {
       if (!controller.signal.aborted) setFeedbackCount(value.open_count);
-    }).catch(problem => {
+    }).catch(/** Report the request failure unless the request was aborted. */ problem => {
       if (!controller.signal.aborted) {
         setFeedbackCount(null);
         authError(problem);
@@ -887,7 +943,7 @@ export default function App() {
     });
     refresh();
     const timer = setInterval(refresh, 60000);
-    return () => { controller.abort(); clearInterval(timer); };
+    return /** Abort outstanding requests and release this effect's resources. */ () => { controller.abort(); clearInterval(timer); };
   }, [phase, page, authError]);
 
   const members = useList(memberLoader, { query: '', department: '', status: 'all' }, authError, phase === 'ready');
@@ -896,6 +952,7 @@ export default function App() {
   const storage = useList(storageLoader, { days, category: 'all', eligible: false }, authError, phase === 'ready');
   const audit = useList(auditLoader, { category: 'admin', query: '' }, authError, phase === 'ready');
 
+  /** Read the server session and choose the ready, login, denied, or error state. */
   const loadSession = useCallback(async () => {
     setPhase('loading');
     setMessage('');
@@ -910,13 +967,14 @@ export default function App() {
     }
   }, []);
 
-  useEffect(() => { loadSession(); }, [loadSession]);
+  useEffect(/** Synchronize the initial server session. */ () => { loadSession(); }, [loadSession]);
 
-  useEffect(() => {
+  useEffect(/** Synchronize the document theme and its persisted preference. */ () => {
     document.documentElement.dataset.theme = theme;
     localStorage.setItem('a1-admin-theme', theme);
   }, [theme]);
 
+  /** Change the active page, clear selection, and reset scroll position. */
   const showPage = useCallback((next) => {
     setPage(next);
     setSelected([]);
@@ -924,96 +982,98 @@ export default function App() {
     if (next === 'overview') setDepartment('全部部门');
   }, []);
 
-  useEffect(() => {
+  useEffect(/** Synchronize browser history and manual hash changes with in-window navigation. */ () => {
     // 钉钉 PC 容器会把真实的 <a href> 跳转（包括仅改 hash）当成新标签页打开，
     // 因此页内切换统一走 history.pushState；这里只负责浏览器后退/前进与手动改 hash。
+    /** Resolve browser history or hash changes to a supported admin page. */
     const onLocation = () => {
-      showPage(PAGES.some(([id]) => id === location.hash.slice(1)) ? location.hash.slice(1) : 'overview');
+      showPage(PAGES.some(/** Check that the URL hash names a supported admin page. */ ([id]) => id === location.hash.slice(1)) ? location.hash.slice(1) : 'overview');
     };
     window.addEventListener('popstate', onLocation);
     window.addEventListener('hashchange', onLocation);
-    return () => {
+    return /** Remove the event subscriptions when this effect is cleaned up. */ () => {
       window.removeEventListener('popstate', onLocation);
       window.removeEventListener('hashchange', onLocation);
     };
   }, [showPage]);
 
-  useEffect(() => {
+  useEffect(/** Load overview metrics and ignore responses after the range or session changes. */ () => {
     if (phase !== 'ready') return;
     let cancelled = false;
     setOverview(null);
     setOverviewLoad({ loading: true, error: '' });
-    api.overview(days).then(value => {
+    api.overview(days).then(/** Apply the successful response only while this effect remains current. */ value => {
       if (!cancelled) { setOverview(value); setOverviewLoad({ loading: false, error: '' }); }
-    }).catch(problem => {
+    }).catch(/** Report the request failure only while this effect remains current. */ problem => {
       if (!cancelled) { authError(problem); setOverviewLoad({ loading: false, error: '暂时无法读取管理数据，请重试。' }); }
     });
-    return () => { cancelled = true; };
+    return /** Invalidate pending responses when this effect is cleaned up. */ () => { cancelled = true; };
   }, [phase, days, overviewRetry, authError]);
 
-  useEffect(() => {
+  useEffect(/** Load policy settings while retaining an existing unsaved draft. */ () => {
     if (phase !== 'ready') return;
     let cancelled = false;
     setSettingsError('');
-    api.settings().then(configuration => {
+    api.settings().then(/** Apply the successful response only while this effect remains current. */ configuration => {
       if (cancelled) return;
       setSettings(configuration);
-      setSettingsDraft(previous => previous ?? { ...configuration, note: configuration.note || '' });
-    }).catch(problem => {
+      setSettingsDraft(/** Initialize policy fields only when no unsaved draft exists. */ previous => previous ?? { ...configuration, note: configuration.note || '' });
+    }).catch(/** Report the request failure only while this effect remains current. */ problem => {
       if (!cancelled) { authError(problem); setSettingsError('暂时无法读取管理设置，请重试。'); }
     });
-    return () => { cancelled = true; };
+    return /** Invalidate pending responses when this effect is cleaned up. */ () => { cancelled = true; };
   }, [phase, settingsRetry, authError]);
 
-  useEffect(() => {
+  useEffect(/** Load archive settings on the settings page without replacing an existing draft. */ () => {
     if (phase !== 'ready' || page !== 'settings') return;
     let cancelled = false;
     setArchiveError('');
-    api.archiveSettings().then(value => {
+    api.archiveSettings().then(/** Apply the successful response only while this effect remains current. */ value => {
       if (cancelled) return;
       setArchive(value);
-      setArchiveDraft(previous => previous ?? { version: value.version, enabled: value.auto_archive_days !== null, days: value.auto_archive_days ?? value.default_days ?? 90 });
-    }).catch(problem => {
+      setArchiveDraft(/** Initialize archive fields only when no unsaved draft exists. */ previous => previous ?? { version: value.version, enabled: value.auto_archive_days !== null, days: value.auto_archive_days ?? value.default_days ?? 90 });
+    }).catch(/** Report the request failure only while this effect remains current. */ problem => {
       if (!cancelled) { authError(problem); setArchiveError('暂时无法读取归档设置，请重试。'); }
     });
-    return () => { cancelled = true; };
+    return /** Invalidate pending responses when this effect is cleaned up. */ () => { cancelled = true; };
   }, [phase, page, archiveRetry, authError]);
 
-  useEffect(() => {
+  useEffect(/** Synchronize member filters while reusing unchanged filter objects. */ () => {
     if (phase !== 'ready') return;
     const departmentValue = department === '全部部门' ? '' : department;
-    members.setFilters((previous) => (previous.department === departmentValue && previous.query === query && previous.status === peopleStatus
+    members.setFilters(/** Merge the filter patch into the latest filter state. */ (previous) => (previous.department === departmentValue && previous.query === query && previous.status === peopleStatus
       ? previous : { ...previous, department: departmentValue, query, status: peopleStatus }));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [department, query, peopleStatus]);
 
-  useEffect(() => {
+  useEffect(/** Synchronize task range, scope, and search filters without redundant object changes. */ () => {
     if (phase !== 'ready') return;
     const departmentValue = department === '全部部门' ? '' : department;
-    tasks.setFilters((previous) => (previous.days === days && previous.department === departmentValue && previous.query === query && previous.status === taskState && previous.scope === taskScope
+    tasks.setFilters(/** Merge the filter patch into the latest filter state. */ (previous) => (previous.days === days && previous.department === departmentValue && previous.query === query && previous.status === taskState && previous.scope === taskScope
       ? previous : { ...previous, days, department: departmentValue, query, status: taskState, scope: taskScope }));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [days, department, query, taskState, taskScope]);
 
-  useEffect(() => {
+  useEffect(/** Synchronize the diagnostics time range with the shared range selector. */ () => {
     if (phase !== 'ready') return;
-    quality.setFilters((previous) => (previous.days === days ? previous : { ...previous, days }));
+    quality.setFilters(/** Merge the filter patch into the latest filter state. */ (previous) => (previous.days === days ? previous : { ...previous, days }));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [days]);
 
-  useEffect(() => {
+  useEffect(/** Synchronize the storage time range with the shared range selector. */ () => {
     if (phase !== 'ready') return;
-    storage.setFilters((previous) => (previous.days === days ? previous : { ...previous, days }));
+    storage.setFilters(/** Merge the filter patch into the latest filter state. */ (previous) => (previous.days === days ? previous : { ...previous, days }));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [days]);
 
-  useEffect(() => {
+  useEffect(/** Synchronize audit category and text filters without redundant object changes. */ () => {
     if (phase !== 'ready') return;
-    audit.setFilters((previous) => (previous.category === auditCategory && previous.query === auditQuery
+    audit.setFilters(/** Merge the filter patch into the latest filter state. */ (previous) => (previous.category === auditCategory && previous.query === auditQuery
       ? previous : { ...previous, category: auditCategory, query: auditQuery }));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [auditCategory, auditQuery]);
 
+  /** Submit credentials and reload the session, reporting throttling and setup errors. */
   const login = async (username, password) => {
     setBusy(true);
     setMessage('');
@@ -1027,18 +1087,21 @@ export default function App() {
     }
   };
 
+  /** End the server session before clearing the local authenticated state. */
   const logout = async () => {
     try { await api.logout(); setSession(null); setMessage(''); setPhase('login'); }
     catch (problem) { tell(problem.message || '退出失败，请重试。'); }
   };
 
+  /** Refresh page data while preserving unsaved settings drafts. */
   const refresh = async () => {
-    setOverviewRetry(value => value + 1);
+    setOverviewRetry(/** Increment the overview reload trigger. */ value => value + 1);
     // Refresh data without replacing unsaved settings.
     members.reload(); tasks.reload(); quality.reload(); storage.reload(); audit.reload();
-    if (!settingsDraft) setSettingsRetry(value => value + 1);
+    if (!settingsDraft) setSettingsRetry(/** Increment the policy settings reload trigger. */ value => value + 1);
   };
 
+  /** Save member policy and refresh page data after a successful update. */
   const saveMember = async (body) => {
     setSaveBusy(true);
     try {
@@ -1055,6 +1118,7 @@ export default function App() {
     }
   };
 
+  /** Submit revocation and report visibility sync separately from permission removal. */
   const revokeDelegate = async (body) => {
     setSaveBusy(true);
     try {
@@ -1075,6 +1139,7 @@ export default function App() {
     }
   };
 
+  /** Submit delegate authorization and report any pending workbench visibility sync. */
   const grantDelegate = async (body) => {
     setGrantBusy(true);
     try {
@@ -1093,6 +1158,7 @@ export default function App() {
     }
   };
 
+  /** Apply the confirmed member batch action with the chosen handover policy. */
   const saveBulk = async (mode, target) => {
     setSaveBusy(true);
     try {
@@ -1113,6 +1179,7 @@ export default function App() {
     }
   };
 
+  /** Load a task snapshot and open its detail dialog. */
   const openTask = async (identifier) => {
     try {
       setTaskDetail(await api.task(identifier));
@@ -1122,6 +1189,7 @@ export default function App() {
     }
   };
 
+  /** Load a diagnostic case snapshot and open its read-only detail dialog. */
   const openCase = async (identifier) => {
     try {
       setCaseDetail(await api.qualityCase(identifier));
@@ -1131,6 +1199,7 @@ export default function App() {
     }
   };
 
+  /** Submit selected files with the storage revision and return whether cleanup succeeded. */
   const cleanup = async (ids, includeOrphans) => {
     setSaveBusy(true);
     try {
@@ -1147,16 +1216,19 @@ export default function App() {
     }
   };
 
+  /** Save a versioned settings snapshot while preserving edits made during the request. */
   const saveSettings = async () => {
     if (!settingsDraft || settingsSaving.current || !settingsDirty) return;
     settingsSaving.current = true;
     setSaveBusy(true);
-    const submitted = Object.fromEntries(['version','require_approval','new_member_role','new_member_dispatch_scope','note'].map(key => [key,settingsDraft[key]]));
+    // Capture only editable policy fields so response handling can distinguish later local edits.
+    const submitted = Object.fromEntries(['version','require_approval','new_member_role','new_member_dispatch_scope','note'].map(/** Pair the allowed settings field with its submitted draft value. */ key => [key,settingsDraft[key]]));
     try {
       const value = await api.saveSettings(submitted);
       const saved = { ...settings, ...submitted, ...value, note: value.note ?? submitted.note };
       setSettings(saved);
-      setSettingsDraft(previous => previous === settingsDraft ? saved : { ...previous, version: saved.version });
+      // Preserve a newer draft while advancing its version to the successfully saved server snapshot.
+      setSettingsDraft(/** Use the saved snapshot unless newer edits require preserving the draft with an updated version. */ previous => previous === settingsDraft ? saved : { ...previous, version: saved.version });
       tell('管理设置已保存');
       audit.reload();
     } catch (problem) {
@@ -1168,6 +1240,7 @@ export default function App() {
     }
   };
 
+  /** Save valid archive settings and reload authoritative values after a version conflict. */
   const saveArchive = async () => {
     if (!archiveDraft || !archiveDirty || !archiveValid || archiveSaving.current) return;
     archiveSaving.current = true;
@@ -1201,6 +1274,7 @@ export default function App() {
     }
   };
 
+  /** Download a CSV and show completion or the server error. */
   const exportCsv = async (path, filename, label) => {
     try {
       await download(path, filename);
@@ -1211,20 +1285,24 @@ export default function App() {
     }
   };
 
+  /** Navigate within the current window using history state rather than a container link jump. */
   const go = (target) => {
     setSelected([]);
     if (target === page) { window.scrollTo({ top: 0 }); return; }
+    // DingTalk desktop treats anchor navigation as a new tab, so update history in place.
     history.pushState(history.state, '', '#' + target);
     showPage(target);
   };
 
-  const navLink = (target) => (event) => {
+  /** Create a handler that intercepts only unmodified primary-button navigation. */
+  const navLink = (target) => /** Handle an unmodified primary click through in-window page navigation. */ (event) => {
     if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
     event.preventDefault();
     go(target);
   };
 
-  const people = useMemo(() => members.items.map((item) => ({
+  /** Derive display fields and apply the current member filters. */
+  const people = useMemo(() => members.items.map(/** Add member status, role, assignment, and activity display fields. */ (item) => ({
     ...item,
     statusLabel: labels.status(item.status),
     roleLabel: labels.role(item.role),
@@ -1232,17 +1310,18 @@ export default function App() {
     assign: item.dispatch_scope === 'assigned' ? '仅被下派' : '不可下派',
     last: timeLabel(item.last_active),
     active: item.status === 'active',
-  })).filter((item) => {
+  })).filter(/** Keep members matching activity, department membership, and text filters. */ (item) => {
     if (activeOnly && !item.active) return false;
     if (department !== '全部部门' && item.department !== department && !(item.departments || []).includes(department)) return false;
     if (query && !`${item.name}${item.department || ''}${item.roleLabel}${item.id}`.includes(query.trim())) return false;
     return true;
   }), [members.items, activeOnly, department, query]);
 
-  const filteredTasks = useMemo(() => tasks.items.map((item) => ({
+  /** Derive task display states and apply the current task filters. */
+  const filteredTasks = useMemo(() => tasks.items.map(/** Add a task state label that accounts for overdue unfinished work. */ (item) => ({
     ...item,
     state: item.overdue && item.status !== 'completed' ? '已逾期' : labels.state(item.status),
-  })).filter((item) => {
+  })).filter(/** Keep tasks matching department, state, and text filters. */ (item) => {
     if (department !== '全部部门' && item.department !== department) return false;
     if (taskState !== 'all') {
       if (taskState === 'overdue' && !item.overdue) return false;
@@ -1252,10 +1331,11 @@ export default function App() {
     return true;
   }), [tasks.items, department, taskState, query]);
 
+  /** Merge department metadata into a unique selector list. */
   const departmentOptions = useMemo(() => {
     const values = new Set(['全部部门']);
-    (members.meta?.departments || []).forEach((value) => values.add(value));
-    (tasks.meta?.departments || []).forEach((value) => values.add(value));
+    (members.meta?.departments || []).forEach(/** Add the department name to the unique option set. */ (value) => values.add(value));
+    (tasks.meta?.departments || []).forEach(/** Add the department name to the unique option set. */ (value) => values.add(value));
     return [...values];
   }, [members.meta, tasks.meta]);
 
@@ -1271,7 +1351,7 @@ export default function App() {
   }
 
   const nav = (
-    <>{PAGES.map(([id, label, Icon]) => (
+    <>{PAGES.map(/** Render one admin navigation link and its attention count. */ ([id, label, Icon]) => (
       <a key={id} href={'#' + id} onClick={navLink(id)} aria-current={page === id ? 'page' : undefined} className={page === id ? 'active' : ''}>
         <Icon size={20} /><span>{label}</span>
         {id === 'feedback' && feedbackCount > 0 && <b aria-label={`${feedbackCount} 条待处理反馈`}>{feedbackCount}</b>}
@@ -1283,7 +1363,7 @@ export default function App() {
 
   return (
     <div className="app">
-      <a className="skip" href="#content" onClick={(event) => { event.preventDefault(); document.getElementById('content').focus(); }}>跳到内容</a>
+      <a className="skip" href="#content" onClick={/** Focus the main content region without changing the URL hash. */ (event) => { event.preventDefault(); document.getElementById('content').focus(); }}>跳到内容</a>
       <aside className="sidebar" aria-label="管理中心导航">
         <a href="#overview" onClick={navLink('overview')} className="brand"><b>A1<span>·</span></b><div>管理中心<small>让协作有序发生</small></div></a>
         <div className="organization">
@@ -1306,13 +1386,13 @@ export default function App() {
 
       <div className="workspace">
         <header className="topbar">
-          <div className="crumb"><span className="mobile-brand">A1</span><span>公司管理</span><ChevronRight size={14} /><strong>{PAGES.find(([id]) => id === page)?.[1] || '管理概览'}</strong></div>
+          <div className="crumb"><span className="mobile-brand">A1</span><span>公司管理</span><ChevronRight size={14} /><strong>{PAGES.find(/** Find the title for the active admin page. */ ([id]) => id === page)?.[1] || '管理概览'}</strong></div>
           <div className="top-actions">
             <button className="icon-btn logout-button mobile-logout" aria-label="退出登录" onClick={logout}><LogOut size={18} /></button>
             <a className="workbench-return" href="/app/#page=more" aria-label="返回工作台更多页"><ArrowLeft size={17} /><span>返回工作台</span></a>
             <span className="preview-chip">内部管理</span>
-            <button className="icon-btn" aria-label={theme === 'light' ? '切换深色' : '切换浅色'} onClick={() => setTheme(theme === 'light' ? 'dark' : 'light')}>{theme === 'light' ? <Moon size={19} /> : <Sun size={19} />}</button>
-            <button className="icon-btn" aria-label="查看管理身份" onClick={() => setModal({ kind: 'identity' })}><ShieldCheck size={20} /></button>
+            <button className="icon-btn" aria-label={theme === 'light' ? '切换深色' : '切换浅色'} onClick={/** Toggle the persisted light or dark theme. */ () => setTheme(theme === 'light' ? 'dark' : 'light')}>{theme === 'light' ? <Moon size={19} /> : <Sun size={19} />}</button>
+            <button className="icon-btn" aria-label="查看管理身份" onClick={/** Open or dismiss the requested administration dialog. */ () => setModal({ kind: 'identity' })}><ShieldCheck size={20} /></button>
             <span className="avatar tiny">{(session?.user?.name || '管').slice(-1)}</span>
           </div>
         </header>
@@ -1343,14 +1423,14 @@ export default function App() {
             </div>
             <div className="head-actions">
               {['overview', 'data', 'runs'].includes(page) && (
-                <select aria-label="统计时间范围" value={days} onChange={(event) => setDays(Number(event.target.value))}>
+                <select aria-label="统计时间范围" value={days} onChange={/** Select the reporting window in days. */ (event) => setDays(Number(event.target.value))}>
                   <option value={7}>近 7 天</option>
                   <option value={14}>近 14 天</option>
                 </select>
               )}
-              {page === 'people' && <button className="button" onClick={() => exportCsv('/api/v1/admin/members.csv', 'A1-成员清单.csv', '成员清单')}><Download size={17} />导出</button>}
-              {page === 'data' && <button className="button" onClick={() => exportCsv('/api/v1/admin/export/tasks.csv?scope=' + taskScope, 'A1-管理任务.csv', '任务')}><Download size={17} />导出任务 CSV</button>}
-              {page === 'settings' && <button className="button" onClick={() => exportCsv('/api/v1/admin/audit.csv?category=' + auditCategory, 'A1-操作记录.csv', '操作记录')}><Download size={17} />导出记录</button>}
+              {page === 'people' && <button className="button" onClick={/** Export the list using the current page filters. */ () => exportCsv('/api/v1/admin/members.csv', 'A1-成员清单.csv', '成员清单')}><Download size={17} />导出</button>}
+              {page === 'data' && <button className="button" onClick={/** Export the list using the current page filters. */ () => exportCsv('/api/v1/admin/export/tasks.csv?scope=' + taskScope, 'A1-管理任务.csv', '任务')}><Download size={17} />导出任务 CSV</button>}
+              {page === 'settings' && <button className="button" onClick={/** Export the list using the current page filters. */ () => exportCsv('/api/v1/admin/audit.csv?category=' + auditCategory, 'A1-操作记录.csv', '操作记录')}><Download size={17} />导出记录</button>}
             </div>
           </div>
 
@@ -1359,26 +1439,26 @@ export default function App() {
           {page === 'model' && <ModelSettings onToast={tell} onAuthError={authError} />}
           {page === 'overview' && (overviewLoad.loading || overviewLoad.error || !overview) && <section className="panel" aria-live="polite">
             <Section title={overviewLoad.error ? '管理数据暂未加载' : '正在读取管理数据'} />
-            {overviewLoad.error ? <><p role="alert">{overviewLoad.error}</p><button className="button" onClick={() => setOverviewRetry(value => value + 1)}><RefreshCw size={17} />重试加载概览</button></> : <p><Loader2 size={18} className="spin" />正在读取所选时段的数据…</p>}
+            {overviewLoad.error ? <><p role="alert">{overviewLoad.error}</p><button className="button" onClick={/** Retry loading overview metrics. */ () => setOverviewRetry(/** Increment the overview reload trigger. */ value => value + 1)}><RefreshCw size={17} />重试加载概览</button></> : <p><Loader2 size={18} className="spin" />正在读取所选时段的数据…</p>}
           </section>}
           {page === 'overview' && !overviewLoad.loading && !overviewLoad.error && overview && (
             <>
               <section className="attention-strip" aria-label="需要处理">
                 <div className="attention-title"><span className="attention-icon"><Inbox size={21} /></span><div><strong>需要你处理</strong><small>先解决眼前的事</small></div></div>
-                <button onClick={() => { setPeopleStatus('pending'); setActiveOnly(false); setDepartment('全部部门'); setQuery(''); go('people'); }}><span>待启用任务权限</span><b>{pending}</b><ChevronRight size={16} /></button>
-                <button onClick={() => { setTaskState('overdue'); setDepartment('全部部门'); setQuery(''); go('data'); }}><span>逾期任务</span><b>{attention.overdue_tasks}</b><ChevronRight size={16} /></button>
-                <button onClick={() => { go('runs'); }}><span>处理异常</span><b>{attention.dispatch_issues}</b><ChevronRight size={16} /></button>
+                <button onClick={/** Open the member page with the requested status and activity filters, clearing search and department. */ () => { setPeopleStatus('pending'); setActiveOnly(false); setDepartment('全部部门'); setQuery(''); go('people'); }}><span>待启用任务权限</span><b>{pending}</b><ChevronRight size={16} /></button>
+                <button onClick={/** Open the task page with the requested state, clearing search and department. */ () => { setTaskState('overdue'); setDepartment('全部部门'); setQuery(''); go('data'); }}><span>逾期任务</span><b>{attention.overdue_tasks}</b><ChevronRight size={16} /></button>
+                <button onClick={/** Open recording diagnostics in the current window. */ () => { go('runs'); }}><span>处理异常</span><b>{attention.dispatch_issues}</b><ChevronRight size={16} /></button>
               </section>
               <EmploymentSummary absent={counts.absent || 0} />
               <div className="stat-grid">
-                <Stat label="已启用任务权限" value={opened} unit="人" note={`公司目录共 ${counts.all} 人`} icon={Users} onClick={() => { setPeopleStatus('active'); setActiveOnly(false); setDepartment('全部部门'); setQuery(''); go('people'); }} />
-                <Stat label="活跃人员" value={overviewStats.active_members || 0} unit="人" note="近 7 天有真实记录" icon={UserCheck} onClick={() => { setPeopleStatus('active'); setActiveOnly(true); setDepartment('全部部门'); setQuery(''); go('people'); }} />
-                <Stat label="新增任务" value={overviewStats.tasks_created || 0} unit="项" note={`近 ${days} 天创建`} icon={ClipboardList} onClick={() => { setTaskState('all'); setDepartment('全部部门'); setQuery(''); go('data'); }} />
-                <Stat label="逾期任务" value={overviewStats.tasks_overdue || 0} unit="项" note="当前仍未完成" icon={Clock3} onClick={() => { setTaskState('overdue'); setDepartment('全部部门'); setQuery(''); go('data'); }} />
+                <Stat label="已启用任务权限" value={opened} unit="人" note={`公司目录共 ${counts.all} 人`} icon={Users} onClick={/** Open the member page with the requested status and activity filters, clearing search and department. */ () => { setPeopleStatus('active'); setActiveOnly(false); setDepartment('全部部门'); setQuery(''); go('people'); }} />
+                <Stat label="活跃人员" value={overviewStats.active_members || 0} unit="人" note="近 7 天有真实记录" icon={UserCheck} onClick={/** Open the member page with the requested status and activity filters, clearing search and department. */ () => { setPeopleStatus('active'); setActiveOnly(true); setDepartment('全部部门'); setQuery(''); go('people'); }} />
+                <Stat label="新增任务" value={overviewStats.tasks_created || 0} unit="项" note={`近 ${days} 天创建`} icon={ClipboardList} onClick={/** Open the task page with the requested state, clearing search and department. */ () => { setTaskState('all'); setDepartment('全部部门'); setQuery(''); go('data'); }} />
+                <Stat label="逾期任务" value={overviewStats.tasks_overdue || 0} unit="项" note="当前仍未完成" icon={Clock3} onClick={/** Open the task page with the requested state, clearing search and department. */ () => { setTaskState('overdue'); setDepartment('全部部门'); setQuery(''); go('data'); }} />
               </div>
               <div className="overview-grid">
                 <section className="panel trend">
-                  <Section title="工作进展" subtitle={`近 ${days} 天每日创建与完成`} action="查看明细" onClick={() => { setTaskState('all'); go('data'); }} />
+                  <Section title="工作进展" subtitle={`近 ${days} 天每日创建与完成`} action="查看明细" onClick={/** Open task details with all task states selected. */ () => { setTaskState('all'); go('data'); }} />
                   <div className="chart-summary">
                     <strong>{overviewStats.completion_rate == null ? '—' : overviewStats.completion_rate}{overviewStats.completion_rate == null ? null : <small>%</small>}</strong>
                     <div>任务完成率<small>近 {days} 天创建的任务中已完成的比例</small>
@@ -1391,8 +1471,8 @@ export default function App() {
                 <section className="panel department-panel">
                   <Section title="部门使用情况" subtitle="已启用任务权限 / 部门目录人数" />
                   <div className="department-list">
-                    {(overview?.departments || []).map((item, index) => (
-                      <button key={item.name} onClick={() => { setDepartment(item.name); setPeopleStatus('all'); setActiveOnly(false); go('people'); }}>
+                    {(overview?.departments || []).map(/** Render one department from the current data. */ (item, index) => (
+                      <button key={item.name} onClick={/** Open members for this department with status and activity restrictions cleared. */ () => { setDepartment(item.name); setPeopleStatus('all'); setActiveOnly(false); go('people'); }}>
                         <div><span className="dept-symbol"><Building2 size={17} /></span><strong>{item.name}</strong><b>{item.enabled}<small> / {item.total}</small></b></div>
                         <div className="meter"><i style={{ width: (item.total ? (item.enabled / item.total) * 100 : 0) + '%', background: index === 3 ? 'var(--amber)' : 'var(--blue)' }} /></div>
                       </button>
@@ -1404,19 +1484,19 @@ export default function App() {
               </div>
               <div className="overview-grid lower">
                 <section className="panel">
-                  <Section title="待启用任务权限" subtitle="来自公司组织目录 · 开通后可登录并被指派任务" action="管理全部" onClick={() => { setPeopleStatus('pending'); go('people'); }} />
-                  {members.items.filter((item) => item.status === 'pending').slice(0, 3).map((item) => (
+                  <Section title="待启用任务权限" subtitle="来自公司组织目录 · 开通后可登录并被指派任务" action="管理全部" onClick={/** Open members awaiting task permission enablement. */ () => { setPeopleStatus('pending'); go('people'); }} />
+                  {members.items.filter(/** Keep members awaiting task permission enablement. */ (item) => item.status === 'pending').slice(0, 3).map(/** Render a pending member with an action to open policy management. */ (item) => (
                     <div className="compact-person" key={item.id}>
                       <Avatar person={item} />
                       <div><strong>{item.name}</strong><small>{item.is_owner ? '管理空间' : (item.department || '未分配部门')}</small></div>
                       <Badge>待启用</Badge>
-                      <button className="button small" onClick={() => setModal({ kind: 'person', id: item.id })}>开通任务权限</button>
+                      <button className="button small" onClick={/** Open or dismiss the requested administration dialog. */ () => setModal({ kind: 'person', id: item.id })}>开通任务权限</button>
                     </div>
                   ))}
-                  {!members.items.some((item) => item.status === 'pending') && <Empty title="人员均已处理" text="新发现且需要启用任务权限的成员会出现在这里。" />}
+                  {!members.items.some(/** Check whether any loaded member still awaits permission enablement. */ (item) => item.status === 'pending') && <Empty title="人员均已处理" text="新发现且需要启用任务权限的成员会出现在这里。" />}
                 </section>
                 <section className="panel">
-                  <Section title="最近管理操作" action="全部记录" onClick={() => { setSettingsTab('记录'); go('settings'); }} />
+                  <Section title="最近管理操作" action="全部记录" onClick={/** Open the audit records tab on the settings page. */ () => { setSettingsTab('记录'); go('settings'); }} />
                   <LogList logs={recent} />
                 </section>
               </div>
@@ -1428,49 +1508,49 @@ export default function App() {
               <div className="people-summary"><ShieldCheck size={18} /><span>公司目录 <b>{counts.all}</b> 人</span><span className="muted">可登录 {counts.login_enabled ?? 0} 人 · 可接收任务 {counts.assignable ?? 0} 人 · 历史记录保留</span></div>
               <section className="panel people-panel">
                 <div className="tabs" aria-label="人员状态筛选">
-                  {STATUS_TABS.map(([value, label]) => (
+                  {STATUS_TABS.map(/** Render one member status tab with its server count. */ ([value, label]) => (
                     <button key={value} className={peopleStatus === value ? 'active' : ''} aria-pressed={peopleStatus === value}
-                      onClick={() => { setPeopleStatus(value); setActiveOnly(false); setSelected([]); }}>
+                      onClick={/** Select a member status tab and clear activity filtering and prior selections. */ () => { setPeopleStatus(value); setActiveOnly(false); setSelected([]); }}>
                       {label}<span>{value === 'all' ? counts.all : counts[value] || 0}</span>
                     </button>
                   ))}
                 </div>
                 <div className="toolbar">
-                  <SearchBox value={query} onChange={(value) => { setQuery(value); }} placeholder="搜索姓名、部门或角色" />
-                  <select aria-label="筛选部门" value={department} onChange={(event) => setDepartment(event.target.value)}>
-                    {departmentOptions.map((value) => <option key={value}>{value}</option>)}
+                  <SearchBox value={query} onChange={/** Update the shared member or task search text. */ (value) => { setQuery(value); }} placeholder="搜索姓名、部门或角色" />
+                  <select aria-label="筛选部门" value={department} onChange={/** Select the member or task department filter. */ (event) => setDepartment(event.target.value)}>
+                    {departmentOptions.map(/** Render one department from the current data. */ (value) => <option key={value}>{value}</option>)}
                   </select>
                 </div>
-                {activeOnly && <div className="batchbar"><span>仅显示近 7 天活跃人员</span><button className="text-button" onClick={() => { setActiveOnly(false); setSelected([]); }}>清除此筛选<X size={14} /></button></div>}
+                {activeOnly && <div className="batchbar"><span>仅显示近 7 天活跃人员</span><button className="text-button" onClick={/** Clear the activity-only filter and member selection. */ () => { setActiveOnly(false); setSelected([]); }}>清除此筛选<X size={14} /></button></div>}
                 {selected.length > 0 && (
                   <div className="batchbar">
                     <strong>已选 {selected.length} 人</strong>
-                    <button className="button small" onClick={() => setModal({ kind: 'bulk', action: 'enable', ids: selected })}>启用任务权限</button>
-                    <button className="button small" onClick={() => setModal({ kind: 'bulk', action: 'disable', ids: selected })}>停用任务权限</button>
-                    <button className="text-button" onClick={() => setSelected([])}>取消选择</button>
+                    <button className="button small" onClick={/** Open or dismiss the requested administration dialog. */ () => setModal({ kind: 'bulk', action: 'enable', ids: selected })}>启用任务权限</button>
+                    <button className="button small" onClick={/** Open or dismiss the requested administration dialog. */ () => setModal({ kind: 'bulk', action: 'disable', ids: selected })}>停用任务权限</button>
+                    <button className="text-button" onClick={/** Clear the selected member identifiers. */ () => setSelected([])}>取消选择</button>
                   </div>
                 )}
                 <div className="people-table">
                   <div className="table-head">
                     <label className="check"><input type="checkbox" aria-label="选择当前筛选的全部人员"
-                      ref={(node) => { if (node) node.indeterminate = people.some((item) => !item.is_owner && !item.is_delegate && !['departed', 'return_pending'].includes(item.status) && selected.includes(item.id)) && !people.every((item) => item.is_owner || item.is_delegate || ['departed', 'return_pending'].includes(item.status) || selected.includes(item.id)); }}
-                      checked={!!people.filter((item) => !item.is_owner && !item.is_delegate && !['departed', 'return_pending'].includes(item.status)).length && people.filter((item) => !item.is_owner && !item.is_delegate && !['departed', 'return_pending'].includes(item.status)).every((item) => selected.includes(item.id))}
-                      onChange={(event) => setSelected(event.target.checked ? people.filter((item) => !item.is_owner && !item.is_delegate && !['departed', 'return_pending'].includes(item.status)).map((item) => item.id) : [])} /></label>
+                      ref={/** Set the checkbox mixed state when only some eligible members are selected. */ (node) => { if (node) node.indeterminate = people.some(/** Check whether this eligible member is selected. */ (item) => !item.is_owner && !item.is_delegate && !['departed', 'return_pending'].includes(item.status) && selected.includes(item.id)) && !people.every(/** Treat protected, departed, or selected members as satisfied for select-all. */ (item) => item.is_owner || item.is_delegate || ['departed', 'return_pending'].includes(item.status) || selected.includes(item.id)); }}
+                      checked={!!people.filter(/** Check member selection eligibility while excluding protected or departed members. */ (item) => !item.is_owner && !item.is_delegate && !['departed', 'return_pending'].includes(item.status)).length && people.filter(/** Check member selection eligibility while excluding protected or departed members. */ (item) => !item.is_owner && !item.is_delegate && !['departed', 'return_pending'].includes(item.status)).every(/** Check whether this member is currently selected. */ (item) => selected.includes(item.id))}
+                      onChange={/** Update selected member identifiers while preserving selection eligibility. */ (event) => setSelected(event.target.checked ? people.filter(/** Check member selection eligibility while excluding protected or departed members. */ (item) => !item.is_owner && !item.is_delegate && !['departed', 'return_pending'].includes(item.status)).map(/** Extract the item.id field for the derived list. */ (item) => item.id) : [])} /></label>
                     <span>成员</span><span>工作台登录 / 任务权限</span><span>角色</span><span>数据范围</span><span>最近活动</span><span>操作</span>
                   </div>
-                  {people.map((item) => (
+                  {people.map(/** Render one member from the current data. */ (item) => (
                     <div className="person-row" key={item.id}>
-                      <label className="check"><input type="checkbox" aria-label={'选择' + item.name} disabled={item.is_owner || item.is_delegate || ['departed', 'return_pending'].includes(item.status)} checked={selected.includes(item.id)} onChange={(event) => setSelected(event.target.checked ? [...selected, item.id] : selected.filter((id) => id !== item.id))} /></label>
-                      <button className="person-name" onClick={() => setModal({ kind: 'person', id: item.id })}><Avatar person={item} /><span><strong>{item.name}</strong><small>{item.is_owner ? '管理空间' : (item.department || '未分配部门')}</small></span></button>
+                      <label className="check"><input type="checkbox" aria-label={'选择' + item.name} disabled={item.is_owner || item.is_delegate || ['departed', 'return_pending'].includes(item.status)} checked={selected.includes(item.id)} onChange={/** Update selected member identifiers while preserving selection eligibility. */ (event) => setSelected(event.target.checked ? [...selected, item.id] : selected.filter(/** Remove the deselected identifier. */ (id) => id !== item.id))} /></label>
+                      <button className="person-name" onClick={/** Open or dismiss the requested administration dialog. */ () => setModal({ kind: 'person', id: item.id })}><Avatar person={item} /><span><strong>{item.name}</strong><small>{item.is_owner ? '管理空间' : (item.department || '未分配部门')}</small></span></button>
                       <div className="person-status"><Badge>{labels.status(item.status)}</Badge><Badge>{item.login_enabled ? '可登录' : '不可登录'}</Badge><small className="muted">{item.assignable ? '可接收任务' : '不可接收任务'}</small></div>
                       <span className="person-role">{item.roleLabel}</span>
                       <span className="person-scope">{item.scope}</span>
                       <span className="person-last muted">{item.last}</span>
-                      <button className="row-action" onClick={() => setModal({ kind: 'person', id: item.id })}>管理<ChevronRight size={15} /></button>
+                      <button className="row-action" onClick={/** Open or dismiss the requested administration dialog. */ () => setModal({ kind: 'person', id: item.id })}>管理<ChevronRight size={15} /></button>
                     </div>
                   ))}
                 </div>
-                {!people.length && <Empty action={<button className="button" onClick={() => { setQuery(''); setActiveOnly(false); setDepartment('全部部门'); setPeopleStatus('all'); members.setFilters({ query: '', department: '', status: 'all' }); }}>清除筛选</button>} />}
+                {!people.length && <Empty action={<button className="button" onClick={/** Clear all member filters and reload the unfiltered member page. */ () => { setQuery(''); setActiveOnly(false); setDepartment('全部部门'); setPeopleStatus('all'); members.setFilters({ query: '', department: '', status: 'all' }); }}>清除筛选</button>} />}
                 <div className="table-footer">
                   <span>共 {members.total} 人 · 已加载 {members.items.length} 人</span>
                   {members.items.length < members.total && <button className="text-button" disabled={members.loading} onClick={members.more}>{members.loading ? '加载中…' : '加载更多'}</button>}
@@ -1482,28 +1562,28 @@ export default function App() {
           {page === 'data' && (
             <>
               <div className="stat-grid">
-                <Stat label="当前范围任务" value={tasks.meta?.summary?.created || 0} unit="项" note={taskScope === 'history' ? '全部已归档任务' : `近 ${days} 天创建`} icon={ClipboardList} onClick={() => setTaskState('all')} />
-                <Stat label="进行中" value={tasks.meta?.summary?.in_progress || 0} unit="项" note="正在推进的安排" icon={Activity} onClick={() => setTaskState('in_progress')} />
-                <Stat label="待验收" value={tasks.meta?.summary?.awaiting_acceptance || 0} unit="项" note="等待发起人核对" icon={CheckCheck} onClick={() => setTaskState('awaiting_acceptance')} />
-                <Stat label="已逾期" value={tasks.meta?.summary?.overdue || 0} unit="项" note="需关注截止时间" icon={Clock3} onClick={() => setTaskState('overdue')} />
+                <Stat label="当前范围任务" value={tasks.meta?.summary?.created || 0} unit="项" note={taskScope === 'history' ? '全部已归档任务' : `近 ${days} 天创建`} icon={ClipboardList} onClick={/** Select the task state represented by this metric. */ () => setTaskState('all')} />
+                <Stat label="进行中" value={tasks.meta?.summary?.in_progress || 0} unit="项" note="正在推进的安排" icon={Activity} onClick={/** Select the task state represented by this metric. */ () => setTaskState('in_progress')} />
+                <Stat label="待验收" value={tasks.meta?.summary?.awaiting_acceptance || 0} unit="项" note="等待发起人核对" icon={CheckCheck} onClick={/** Select the task state represented by this metric. */ () => setTaskState('awaiting_acceptance')} />
+                <Stat label="已逾期" value={tasks.meta?.summary?.overdue || 0} unit="项" note="需关注截止时间" icon={Clock3} onClick={/** Select the task state represented by this metric. */ () => setTaskState('overdue')} />
               </div>
               <section className="panel">
                 <Section title="任务明细" subtitle="点击任务查看内容与当前处理情况" />
                 <div className="toolbar">
-                  <SearchBox value={query} onChange={(value) => { setQuery(value); }} placeholder="搜索任务、人员或编号" />
-                  <select aria-label="任务范围" value={taskScope} onChange={(event) => setTaskScope(event.target.value)}>
+                  <SearchBox value={query} onChange={/** Update the shared member or task search text. */ (value) => { setQuery(value); }} placeholder="搜索任务、人员或编号" />
+                  <select aria-label="任务范围" value={taskScope} onChange={/** Select current, archived, or combined task scope. */ (event) => setTaskScope(event.target.value)}>
                     <option value="all">全部任务</option>
                     <option value="active">进行中任务</option>
                     <option value="history">历史归档</option>
                   </select>
-                  <select aria-label="任务部门" value={department} onChange={(event) => setDepartment(event.target.value)}>{departmentOptions.map((value) => <option key={value}>{value}</option>)}</select>
-                  <select aria-label="任务状态" value={taskState} onChange={(event) => { setTaskState(event.target.value); }}>
-                    {TASK_STATES.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+                  <select aria-label="任务部门" value={department} onChange={/** Select the member or task department filter. */ (event) => setDepartment(event.target.value)}>{departmentOptions.map(/** Render one department from the current data. */ (value) => <option key={value}>{value}</option>)}</select>
+                  <select aria-label="任务状态" value={taskState} onChange={/** Select the task state filter. */ (event) => { setTaskState(event.target.value); }}>
+                    {TASK_STATES.map(/** Render one labeled selector option. */ ([value, label]) => <option key={value} value={value}>{label}</option>)}
                   </select>
                 </div>
                 <div className="task-list">
-                  {filteredTasks.map((item) => (
-                    <button className="task-row" key={item.id} onClick={() => openTask(item.id)}>
+                  {filteredTasks.map(/** Render one task from the current data. */ (item) => (
+                    <button className="task-row" key={item.id} onClick={/** Load the selected task and open its detail dialog. */ () => openTask(item.id)}>
                       <span className="task-icon"><ClipboardList size={19} /></span>
                       <span className="task-name"><strong>{item.title}</strong><small>{item.id.slice(0, 8)} · {item.kind === 'execution' ? '执行任务' : '汇报/确认'} · {item.person_name || '未分配'}{item.archived ? ' · 已归档' : ''}</small></span>
                       <span className="muted task-dept">{item.department || '未分配部门'}</span>
@@ -1532,7 +1612,7 @@ export default function App() {
                 : <div className="dispatch-summary-grid">
                   <div className="dispatch-reasons">
                     <h3>失败原因分布 · 前 6 项</h3><p className="panel-note">未直接成功的首次原因，含补充后已下派。</p>
-                    {quality.meta.metrics.by_code?.length ? <ul>{quality.meta.metrics.by_code.slice(0, 6).map(item => <li key={item.code}>
+                    {quality.meta.metrics.by_code?.length ? <ul>{quality.meta.metrics.by_code.slice(0, 6).map(/** Render one failure reason and its relative count. */ item => <li key={item.code}>
                       <div><span>{item.label}</span><b>{item.count} 条</b></div>
                       <div className="capacity-track" aria-hidden="true"><i style={{ width: `${item.count / quality.meta.metrics.by_code[0].count * 100}%` }} /></div>
                     </li>)}</ul> : <p className="muted">暂无失败原因</p>}
@@ -1546,7 +1626,7 @@ export default function App() {
               onOpenCase={openCase}
               onCleanup={cleanup}
               busy={saveBusy}
-              onExport={(path, name, label) => exportCsv(path, name, label)}
+              onExport={/** Export the list using the current page filters. */ (path, name, label) => exportCsv(path, name, label)}
               days={days}
               onUnauthorized={authError}
             />
@@ -1556,22 +1636,22 @@ export default function App() {
           {page === 'settings' && (
             <>
               <div className="tabs settings-tabs">
-                {['规则', '记录'].map((value) => (
-                  <button key={value} className={settingsTab === value ? 'active' : ''} aria-pressed={settingsTab === value} onClick={() => setSettingsTab(value)}>{value === '规则' ? '规则设置' : '操作记录'}</button>
+                {['规则', '记录'].map(/** Render the rules or audit-records settings tab. */ (value) => (
+                  <button key={value} className={settingsTab === value ? 'active' : ''} aria-pressed={settingsTab === value} onClick={/** Switch between policy rules and audit records. */ () => setSettingsTab(value)}>{value === '规则' ? '规则设置' : '操作记录'}</button>
                 ))}
               </div>
               {settingsTab === '记录' ? (
                 <section className="panel">
                   <Section title="操作记录" subtitle="管理员操作与业务事件分开记录" />
                   <div className="toolbar">
-                    <select aria-label="记录类别" value={auditCategory} onChange={(event) => setAuditCategory(event.target.value)}>
+                    <select aria-label="记录类别" value={auditCategory} onChange={/** Select the audit record category filter. */ (event) => setAuditCategory(event.target.value)}>
                       <option value="admin">管理操作</option>
                       <option value="business">业务事件</option>
                       <option value="all">全部</option>
                     </select>
                     <SearchBox value={auditQuery} onChange={setAuditQuery} placeholder="搜索动作、摘要或人员" />
                   </div>
-                  <LogList logs={audit.items.map((item) => ({ ...item, summary: item.summary || item.action, action: item.category === 'admin' ? '管理操作' : '业务事件' }))} />
+                  <LogList logs={audit.items.map(/** Adapt audit records to the shared log list display shape. */ (item) => ({ ...item, summary: item.summary || item.action, action: item.category === 'admin' ? '管理操作' : '业务事件' }))} />
                   <div className="table-footer">
                     <span>共 {audit.total} 条 · 已加载 {audit.items.length} 条</span>
                     {audit.items.length < audit.total && <button className="text-button" disabled={audit.loading} onClick={audit.more}>{audit.loading ? '加载中…' : '加载更多'}</button>}
@@ -1579,33 +1659,33 @@ export default function App() {
                 </section>
               ) : (
                 <div className="settings-grid">
-                  {!settingsDraft && <section className="panel" aria-live="polite"><p>{settingsError || '正在读取管理设置…'}</p>{settingsError && <button className="button" onClick={() => setSettingsRetry(value => value + 1)}>重试读取设置</button>}</section>}
+                  {!settingsDraft && <section className="panel" aria-live="polite"><p>{settingsError || '正在读取管理设置…'}</p>{settingsError && <button className="button" onClick={/** Retry loading administrator policy settings. */ () => setSettingsRetry(/** Increment the policy settings reload trigger. */ value => value + 1)}>重试读取设置</button>}</section>}
                   <div>
                     <section className="panel">
                       <Section title="任务权限启用规则" subtitle="通讯录成员默认开通，停用可收回登录" />
                       <fieldset disabled={!settingsDraft || saveBusy} style={{border:0,padding:0,margin:0,minWidth:0}}>
                       <label className="switch-row">
                         <span><strong>未授权人员需管理员启用任务权限</strong><small>开启后，未明确开通任务权限的成员不能登录、不能被指派，包括现有目录人员。关闭时按通讯录在职成员自动开通。</small></span>
-                        <input role="switch" aria-label="未授权人员需管理员启用任务权限" type="checkbox" checked={settingsDraft?.require_approval || false} onChange={(event) => setSettingsDraft({ ...settingsDraft, require_approval: event.target.checked })} />
+                        <input role="switch" aria-label="未授权人员需管理员启用任务权限" type="checkbox" checked={settingsDraft?.require_approval || false} onChange={/** Update the policy draft without saving it to the server. */ (event) => setSettingsDraft({ ...settingsDraft, require_approval: event.target.checked })} />
                       </label>
                       <label className="field">新成员默认角色
-                        <select aria-label="新成员默认角色" value={settingsDraft?.new_member_role || 'employee'} onChange={(event) => setSettingsDraft({ ...settingsDraft, new_member_role: event.target.value })}>
+                        <select aria-label="新成员默认角色" value={settingsDraft?.new_member_role || 'employee'} onChange={/** Update the policy draft without saving it to the server. */ (event) => setSettingsDraft({ ...settingsDraft, new_member_role: event.target.value })}>
                           <option value="employee">员工</option>
                           <option value="viewer">只读</option>
                         </select>
                       </label>
                       <label className="field">新成员默认下派范围
-                        <select aria-label="新成员默认下派范围" value={settingsDraft?.new_member_dispatch_scope || 'assigned'} onChange={(event) => setSettingsDraft({ ...settingsDraft, new_member_dispatch_scope: event.target.value })}>
+                        <select aria-label="新成员默认下派范围" value={settingsDraft?.new_member_dispatch_scope || 'assigned'} onChange={/** Update the policy draft without saving it to the server. */ (event) => setSettingsDraft({ ...settingsDraft, new_member_dispatch_scope: event.target.value })}>
                           <option value="assigned">仅被下派</option>
                           <option value="none">不可下派</option>
                         </select>
                       </label>
                       <label className="field">备注
-                        <input aria-label="设置备注" maxLength={500} value={settingsDraft?.note || ''} onChange={(event) => setSettingsDraft({ ...settingsDraft, note: event.target.value })} placeholder="可选" />
+                        <input aria-label="设置备注" maxLength={500} value={settingsDraft?.note || ''} onChange={/** Update the policy draft without saving it to the server. */ (event) => setSettingsDraft({ ...settingsDraft, note: event.target.value })} placeholder="可选" />
                       </label>
                       <div className="savebar">
                         <span>{!settingsDraft ? '设置尚未加载' : settings && !settingsDirty ? '所有设置已保存' : '有尚未保存的修改'}</span>
-                        <button className="button" onClick={() => setSettingsDraft({ version: settings.version, require_approval: settings.require_approval, new_member_role: settings.new_member_role, new_member_dispatch_scope: settings.new_member_dispatch_scope, note: settings.note || '' })}>还原</button>
+                        <button className="button" onClick={/** Restore the policy draft from the last loaded server settings. */ () => setSettingsDraft({ version: settings.version, require_approval: settings.require_approval, new_member_role: settings.new_member_role, new_member_dispatch_scope: settings.new_member_dispatch_scope, note: settings.note || '' })}>还原</button>
                         <button className="primary" disabled={saveBusy || !settingsDirty} onClick={saveSettings}>{saveBusy && <Loader2 size={16} className="spin" />}保存设置</button>
                       </div>
                       </fieldset>
@@ -1614,21 +1694,21 @@ export default function App() {
                       <Section title="任务归档" subtitle="自动归档只影响生效后的记录" />
                       {!archiveDraft ? <div aria-live="polite">
                         <p className="muted">{archiveError || '正在读取归档设置…'}</p>
-                        {archiveError && <button className="button" onClick={() => setArchiveRetry(value => value + 1)}><RefreshCw size={16} />重试读取归档设置</button>}
+                        {archiveError && <button className="button" onClick={/** Retry loading automatic archive settings. */ () => setArchiveRetry(/** Increment the archive settings reload trigger. */ value => value + 1)}><RefreshCw size={16} />重试读取归档设置</button>}
                       </div> : (
                         <fieldset disabled={archiveBusy} style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}>
                           <label className="switch-row">
                             <span><strong>自动归档已完成或已取消的任务</strong><small>关闭后仅可手动归档；开启后到期自动进入历史。不删除数据，也不追溯已有记录。</small></span>
-                            <input role="switch" aria-label="自动归档已完成或已取消的任务" type="checkbox" checked={archiveDraft.enabled} onChange={(event) => setArchiveDraft({ ...archiveDraft, enabled: event.target.checked, days: archiveDraft.days || 90 })} />
+                            <input role="switch" aria-label="自动归档已完成或已取消的任务" type="checkbox" checked={archiveDraft.enabled} onChange={/** Update the automatic archive draft without saving it to the server. */ (event) => setArchiveDraft({ ...archiveDraft, enabled: event.target.checked, days: archiveDraft.days || 90 })} />
                           </label>
                           <label className="field">自动归档天数
-                            <input aria-label="自动归档天数" type="number" inputMode="numeric" min="30" max="365" step="1" value={archiveDraft.days} disabled={!archiveDraft.enabled} onChange={(event) => setArchiveDraft({ ...archiveDraft, days: event.target.value })} />
+                            <input aria-label="自动归档天数" type="number" inputMode="numeric" min="30" max="365" step="1" value={archiveDraft.days} disabled={!archiveDraft.enabled} onChange={/** Update the automatic archive draft without saving it to the server. */ (event) => setArchiveDraft({ ...archiveDraft, days: event.target.value })} />
                             <small className="muted">范围 30–365 天，默认 90 天。当前为{archive?.auto_archive_days ? archive.auto_archive_days + ' 天' : '关闭'}；仅影响之后完成或取消的任务。</small>
                           </label>
                           {!archiveValid && <p className="notice amber" role="alert">自动归档天数需为 30–365 的整数。</p>}
                           <div className="savebar">
                             <span>{archiveDirty ? '有尚未保存的修改' : '归档设置已保存'}</span>
-                            <button className="button" disabled={archiveBusy || !archiveDirty} onClick={() => archive && setArchiveDraft({ version: archive.version, enabled: archive.auto_archive_days !== null, days: archive.auto_archive_days ?? archive.default_days ?? 90 })}>还原</button>
+                            <button className="button" disabled={archiveBusy || !archiveDirty} onClick={/** Restore the archive draft from the last loaded server settings. */ () => archive && setArchiveDraft({ version: archive.version, enabled: archive.auto_archive_days !== null, days: archive.auto_archive_days ?? archive.default_days ?? 90 })}>还原</button>
                             <button className="primary" disabled={archiveBusy || !archiveDirty || !archiveValid} onClick={saveArchive}>{archiveBusy && <Loader2 size={16} className="spin" />}保存归档设置</button>
                           </div>
                         </fieldset>
@@ -1646,7 +1726,7 @@ export default function App() {
                           ['午休期间完成', settings?.time_defaults?.lunch_during],
                           ['午饭后完成', settings?.time_defaults?.lunch_after],
                           ['今天内完成', settings?.time_defaults?.end_of_day],
-                        ].map(([label, value]) => <div key={label}><span>{label}</span><b>{value}</b></div>)}
+                        ].map(/** Render a configured time expression and its current default. */ ([label, value]) => <div key={label}><span>{label}</span><b>{value}</b></div>)}
                       </div>
                       <div className="notice"><Info size={18} />{settings?.time_defaults?.note || '明确钟点优先；过期不自动顺延。'}</div>
                     </section>
@@ -1677,16 +1757,16 @@ export default function App() {
 
       <nav className="mobile-nav" aria-label="手机管理导航">{nav}</nav>
 
-      {toast && <div className="toast" role="status"><CheckCircle2 size={18} />{toast}<button aria-label="关闭提示" onClick={() => setToast('')}><X size={16} /></button></div>}
+      {toast && <div className="toast" role="status"><CheckCircle2 size={18} />{toast}<button aria-label="关闭提示" onClick={/** Dismiss the current notification toast. */ () => setToast('')}><X size={16} /></button></div>}
 
       {modal?.kind === 'person' && (
         <PersonEditor
           key={modal.id}
-          person={people.find((item) => item.id === modal.id) || members.items.find((item) => item.id === modal.id)}
+          person={people.find(/** Find the member whose detail editor is open. */ (item) => item.id === modal.id) || members.items.find(/** Find the member whose detail editor is open. */ (item) => item.id === modal.id)}
           members={members.items}
           busy={saveBusy}
           grantBusy={grantBusy}
-          onClose={() => { setModal(null); members.reload(); }}
+          onClose={/** Open or dismiss the requested administration dialog. */ () => { setModal(null); members.reload(); }}
           onSave={saveMember}
           onRevoke={revokeDelegate}
           onGrant={grantDelegate}
@@ -1697,13 +1777,13 @@ export default function App() {
           modal={modal}
           people={people}
           busy={saveBusy}
-          onClose={() => setModal(null)}
+          onClose={/** Open or dismiss the requested administration dialog. */ () => setModal(null)}
           onConfirm={saveBulk}
         />
       )}
-      {taskDetail && <TaskDetail key={taskDetail.id} task={taskDetail} onChanged={() => tasks.reload()} onClose={() => setTaskDetail(null)} />}
+      {taskDetail && <TaskDetail key={taskDetail.id} task={taskDetail} onChanged={/** Reload the task list after its archive state changes. */ () => tasks.reload()} onClose={/** Close the task detail dialog. */ () => setTaskDetail(null)} />}
       {caseDetail && (
-        <Dialog drawer title="未直接成功案例" subtitle={caseDetail.id.slice(0, 8) + ' · ' + (caseDetail.date || '')} onClose={() => setCaseDetail(null)} footer={<button className="button" onClick={() => setCaseDetail(null)}>关闭详情</button>}>
+        <Dialog drawer title="未直接成功案例" subtitle={caseDetail.id.slice(0, 8) + ' · ' + (caseDetail.date || '')} onClose={/** Close the diagnostic case detail dialog. */ () => setCaseDetail(null)} footer={<button className="button" onClick={/** Close the diagnostic case detail dialog. */ () => setCaseDetail(null)}>关闭详情</button>}>
           <div className="notice amber">首次未成功：{caseDetail.reason_label}</div>
           <h3>原始转写</h3>
           <blockquote className="transcript">{caseDetail.transcript || '没有可用的原始转写。'}</blockquote>
@@ -1720,7 +1800,7 @@ export default function App() {
           <p className="body-copy">{caseDetail.suggestion}</p>
           <h3>处理记录</h3>
           <ol className="case-timeline">
-            {(caseDetail.history || []).slice(0, 10).map((item, index) => (
+            {(caseDetail.history || []).slice(0, 10).map(/** Render one history event from the current data. */ (item, index) => (
               <li key={index}><strong>{({ instruction_updated: '发起人更新指令', person_selection: '人员选择', queued_at: '进入处理队列', process_started_at: '开始转写与理解', asr_finished_at: '转写完成' })[item.kind] || item.kind}</strong> · {clockLabel(item.at)}<small>{(item.actor && item.actor.name) || ''}</small></li>
             ))}
             {!(caseDetail.history || []).length && <li>没有更多处理记录</li>}
@@ -1729,7 +1809,7 @@ export default function App() {
         </Dialog>
       )}
       {modal?.kind === 'identity' && (
-        <Dialog title="当前管理身份" onClose={() => setModal(null)}>
+        <Dialog title="当前管理身份" onClose={/** Open or dismiss the requested administration dialog. */ () => setModal(null)}>
           <div className="identity"><span className="avatar">{(session?.user?.name || '管').slice(-1)}</span><div><h3>{session?.user?.name || '管理员'}</h3><p>{session?.organization?.name || ''} · 管理员</p></div></div>
           <div className="review-box">
             <p><span>人员管理</span><b>当前企业</b></p>
@@ -1743,20 +1823,21 @@ export default function App() {
   );
 }
 
+/** Confirm member enablement or disablement and collect required task handover details. */
 function BulkDialog({ modal, people, busy, onClose, onConfirm }) {
-  const selected = people.filter((item) => modal.ids.includes(item.id));
-  const open = selected.reduce((sum, item) => sum + item.open_tasks, 0);
+  const selected = people.filter(/** Keep members selected for the pending batch action. */ (item) => modal.ids.includes(item.id));
+  const open = selected.reduce(/** Accumulate the selected members' open task count. */ (sum, item) => sum + item.open_tasks, 0);
   const [mode, setMode] = useState('keep');
   const [target, setTarget] = useState('');
-  const candidates = people.filter((item) => item.assignable && !modal.ids.includes(item.id));
+  const candidates = people.filter(/** Check that the member is an eligible handover target. */ (item) => item.assignable && !modal.ids.includes(item.id));
   return (
     <Dialog
       title={modal.action === 'enable' ? `启用 ${selected.length} 位成员的任务权限` : `停用 ${selected.length} 位成员的任务权限`}
       subtitle={modal.action === 'enable' ? '开通后可登录工作台并被指派任务' : '停用后不能登录，也不能被指派新任务；历史记录保留'}
       onClose={onClose}
-      footer={<><button className="button" onClick={onClose}>取消</button><button className="primary" disabled={busy || (modal.action === 'disable' && open > 0 && mode === 'reassign' && !target)} onClick={() => onConfirm(mode, target)}>{busy && <Loader2 size={16} className="spin" />}确认{modal.action === 'enable' ? '启用' : '停用'}</button></>}
+      footer={<><button className="button" onClick={onClose}>取消</button><button className="primary" disabled={busy || (modal.action === 'disable' && open > 0 && mode === 'reassign' && !target)} onClick={/** Submit the confirmed batch action with its handover mode and target. */ () => onConfirm(mode, target)}>{busy && <Loader2 size={16} className="spin" />}确认{modal.action === 'enable' ? '启用' : '停用'}</button></>}
     >
-      <div className="selection-names">{selected.map((item) => <span key={item.id}>{item.name}</span>)}</div>
+      <div className="selection-names">{selected.map(/** Render the selected member name in the batch confirmation. */ (item) => <span key={item.id}>{item.name}</span>)}</div>
       <div className="review-box">
         <p><span>角色</span><b>保持现有</b></p>
         <p><span>工作台登录</span><b>不受影响</b></p>
@@ -1770,16 +1851,16 @@ function BulkDialog({ modal, people, busy, onClose, onConfirm }) {
           <div>
             <strong>所选成员还有 {open} 项未完成任务</strong>
             <label className="field">处理方式
-              <select aria-label="批量任务处理方式" value={mode} onChange={(event) => setMode(event.target.value)}>
+              <select aria-label="批量任务处理方式" value={mode} onChange={/** Select whether disabled members retain tasks or hand them over. */ (event) => setMode(event.target.value)}>
                 <option value="keep">保留现有任务</option>
                 <option value="reassign">交接给其他成员</option>
               </select>
             </label>
             {mode === 'reassign' && (
               <label className="field">接手成员
-                <select aria-label="批量接手成员" value={target} onChange={(event) => setTarget(event.target.value)}>
+                <select aria-label="批量接手成员" value={target} onChange={/** Select the member who will receive handover or custodial responsibility. */ (event) => setTarget(event.target.value)}>
                   <option value="">选择可下派成员</option>
-                  {candidates.map((item) => <option key={item.id} value={item.id}>{item.name} · {item.department || '未分配部门'}</option>)}
+                  {candidates.map(/** Render one labeled selector option. */ (item) => <option key={item.id} value={item.id}>{item.name} · {item.department || '未分配部门'}</option>)}
                 </select>
               </label>
             )}

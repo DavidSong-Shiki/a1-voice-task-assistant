@@ -1,3 +1,9 @@
+"""Test task attachment uploads, event binding, access checks and backup integrity.
+The employee/pilot fixtures use temporary state; Pillow images, an in-memory PDF
+and a minimal Office ZIP supply synthetic uploads to employee and leader APIs.
+Staged files must remain role-scoped until committed to an event; retries must
+preserve atomicity, and backups must exclude uncommitted uploads.
+"""
 from io import BytesIO
 from urllib.parse import quote
 from uuid import uuid4
@@ -18,6 +24,7 @@ PDF=_pdf.getvalue()
 
 
 def upload(c,role,t,data=PDF,name='合成验收.pdf',key=None):
+    """Upload bytes under a role/task/idempotency key and return the URL and response."""
     url=f'{role}/tasks/{t["id"]}/attachments/{key or uuid4()}'
     return url,c.put(url,content=data,headers={'X-A1-Filename':quote(name,safe=''),
                                              'Content-Type':'application/octet-stream'})
@@ -25,6 +32,7 @@ def upload(c,role,t,data=PDF,name='合成验收.pdf',key=None):
 
 @pytest.mark.parametrize("submit",[False,True])
 def test_attachment_event_scope_and_atomic_retry(employee,submit):
+    """Attachment events must bind atomically, deduplicate retries and enforce role/CSRF access."""
     c=employee['c'];t=acknowledge(c,employee['seed']())
     foreign=employee['seed'](employee['other'])
     assert upload(c,E,foreign)[1].status_code==404
@@ -39,9 +47,11 @@ def test_attachment_event_scope_and_atomic_retry(employee,submit):
     assert c.get(employee_url).content==PDF
     assert c.get(employee_url.replace(t['id'],foreign['id'])).status_code==404
     assert ok(c.get(f'{E}/tasks/{t["id"]}'))['attachments']==[]
+    # The upload URL supplies a stable retry key; changing its bytes must conflict.
     key=employee_url.rsplit('/',1)[1]
     assert ok(upload(c,E,t,key=key)[1])['id']==a['id']
     assert upload(c,E,t,key=key,data=PDF+b' ')[1].status_code==409
+    # Mixing a foreign-role staged file into one update must roll back the entire attachment bind.
     other_role=ok(upload(c,L,t,name='另一角色暂存.txt',data=b'Other role')[1])
     missing=body(t,submit_for_acceptance=submit,artifact='合成成果' if submit else None,attachment_ids=[a['id'],other_role['id']])
     update=f'{E}/tasks/{t["id"]}/progress'
@@ -69,6 +79,7 @@ def test_attachment_event_scope_and_atomic_retry(employee,submit):
 
 
 def test_leader_instruction_and_review_with_backup_restore(employee,tmp_path):
+    """Committed instruction/review files must survive backup while staged or tampered files fail rules."""
     from app.personal_backup import backup_personal,validate_backup_personal,restore_personal
     from tools.state_cli import StateError
     c=employee['c'];t=acknowledge(c,employee['seed']());url=f'{L}/tasks/{t["id"]}'
@@ -102,12 +113,14 @@ def test_leader_instruction_and_review_with_backup_restore(employee,tmp_path):
     assert {p.name for p in (restored/'media').iterdir()}=={
         f'{a["id"]}-{a["sha256"]}.attachment' for a in d['attachments']}
     assert not any(staged['id'] in p.name for p in (backup/'media').iterdir())
+    # A copied database alone is insufficient: validation must also verify committed media hashes.
     blob=next((backup/'media').iterdir());blob.write_bytes(b'tampered')
     with pytest.raises(StateError,match='MEDIA_INTEGRITY_FAILED'):
         validate_backup_personal(backup,private_config=pilot.private_config)
 
 
 def test_photo_orientation_compression_format_limits_and_expiry(employee,monkeypatch):
+    """Photos must normalize orientation and obey format/size limits and staged-file expiry."""
     from app import task_attachments as storage
     from app.models import Record,Session
     from app.service import unpack
@@ -117,6 +130,7 @@ def test_photo_orientation_compression_format_limits_and_expiry(employee,monkeyp
     assert upload(c,E,t,name='iphone.heic')[1].json()['error']['code']=='ATTACHMENT_FORMAT_INVALID'
     assert upload(c,E,t,name='photo.jpg')[1].json()['error']['code']=='ATTACHMENT_FORMAT_INVALID'
     assert upload(c,E,t,name='../bad.pdf')[1].status_code==422
+    # EXIF orientation 6 rotates the landscape input into a portrait before resizing.
     image=Image.new('RGB',(2400,1200),'red');exif=image.getexif();exif[274]=6
     data=BytesIO();image.save(data,format='JPEG',exif=exif)
     raw=data.getvalue()
@@ -136,6 +150,7 @@ def test_photo_orientation_compression_format_limits_and_expiry(employee,monkeyp
     assert upload(c,E,t,name='short.txt',data=b'a')[1].json()['error']['code']=='ATTACHMENT_TOTAL_LIMIT'
     monkeypatch.setenv('TASK_ATTACHMENT_PHOTO_PIXELS','100')
     assert upload(c,E,t,name='large.jpg',data=raw)[1].json()['error']['code']=='ATTACHMENT_IMAGE_LIMIT'
+    # Advance beyond staged retention without waiting so cleanup must discard uncommitted media.
     monkeypatch.setattr(storage.time,'time',lambda:10**12)
     storage.cleanup()
     with Session() as db:
@@ -145,6 +160,7 @@ def test_photo_orientation_compression_format_limits_and_expiry(employee,monkeyp
 
 
 def test_office_package_type_must_match_the_declared_extension(employee):
+    """Office uploads must match package types, and malformed PDF bytes must be rejected."""
     from zipfile import ZipFile
     c=employee['c'];t=employee['seed']()
     package=BytesIO()

@@ -25,6 +25,7 @@ PORT = 5337
 
 
 def _cookie_headers(client):
+    """Serialize test-client cookies, keeping the CSRF cookie readable by the browser."""
     headers = []
     for name, value in client.cookies.items():
         flags = '; Path=/; Secure; SameSite=Lax'
@@ -35,6 +36,7 @@ def _cookie_headers(client):
 
 
 def test_app_visibility_bridge(admin, visibility_fake):  # noqa: F811
+    """Serve an opt-in admin preview with selectable mock visibility synchronization scenarios."""
     from app import demo_mvp as m
     from app.delegate_grant import KIND
     from app.models import Record, Session
@@ -52,6 +54,7 @@ def test_app_visibility_bridge(admin, visibility_fake):  # noqa: F811
     scenario = {'name': 'grant'}
 
     def clear():
+        """Remove synthetic grants and restore the mock provider to its owner-only scope."""
         with Session() as db:
             db.execute(delete(Record).where(Record.kind == KIND))
             db.commit()
@@ -68,6 +71,7 @@ def test_app_visibility_bridge(admin, visibility_fake):  # noqa: F811
         visibility_fake.verified = False
 
     def seed(name):
+        """Prepare grant, revoke, or pending-sync state using the real local admin endpoints."""
         clear()
         if name not in ('revoke', 'pending'):
             return
@@ -85,10 +89,13 @@ def test_app_visibility_bridge(admin, visibility_fake):  # noqa: F811
         visibility_fake.fail_write = False
 
     class Handler(BaseHTTPRequestHandler):
+        """Serve built preview assets and forward requests to the isolated test application."""
         def log_message(self, *_):
+            """Suppress the HTTP server access log for this synthetic preview."""
             pass
 
         def respond(self, status, body, content_type='application/json', cookies=()):
+            """Write a complete uncached response with the supplied body and headers."""
             self.send_response(status)
             self.send_header('Content-Type', content_type)
             self.send_header('Content-Length', str(len(body)))
@@ -99,6 +106,7 @@ def test_app_visibility_bridge(admin, visibility_fake):  # noqa: F811
             self.wfile.write(body)
 
         def do_GET(self):
+            """Serve preview assets, evidence, or an API response according to the request path."""
             parsed = urlsplit(self.path)
             path = parsed.path
             if path == '/__evidence':
@@ -133,6 +141,7 @@ def test_app_visibility_bridge(admin, visibility_fake):  # noqa: F811
                 return
             relative = unquote(path).removeprefix('/leader/').removeprefix('/employee/').removeprefix('/admin/').lstrip('/')
             target = (root / relative).resolve()
+            # Resolve before containment checking so encoded traversal cannot escape the build root.
             if not target.is_relative_to(root.resolve()):
                 self.respond(403, b'{}')
                 return
@@ -143,29 +152,36 @@ def test_app_visibility_bridge(admin, visibility_fake):  # noqa: F811
                          _cookie_headers(client) if path in ('/admin', '/admin/') else ())
 
         def do_POST(self):
+            """Handle preview controls or forward a POST request to the test application."""
             path = urlsplit(self.path).path
             if path == '/__stop':
                 self.respond(200, b'{"stopped":true}')
+                # Shutdown must run outside the serving thread to avoid waiting on itself.
                 threading.Thread(target=server.shutdown, daemon=True).start()
                 return
             self.api()
 
         def do_PATCH(self):
+            """Forward a PATCH request to the isolated test application."""
             self.api()
 
         def do_DELETE(self):
+            """Forward a DELETE request to the isolated test application."""
             self.api()
 
         def api(self):
+            """Forward an API request under the shared client lock and record its response status."""
             if not self.path.startswith('/api/'):
                 self.respond(404, b'{}')
                 return
             body = self.rfile.read(int(self.headers.get('Content-Length', '0')))
             headers = {'Content-Type': self.headers.get('Content-Type', 'application/json')}
+            # Use the browser's actual session and CSRF pair so authorization failures remain observable.
             if self.headers.get('Cookie'):
                 headers['Cookie'] = self.headers['Cookie']
             if self.headers.get('X-CSRF-Token'):
                 headers['X-CSRF-Token'] = self.headers['X-CSRF-Token']
+            # Serialize use of the shared test client and its mutable session cookies.
             with lock:
                 response = client.request(self.command, self.path, content=body or None, headers=headers)
                 events.append({'method': self.command, 'path': self.path, 'status': response.status_code})

@@ -1,4 +1,7 @@
-"""Only the new peer live model path, using MockTransport and synthetic text."""
+"""Only the new peer live model path, using MockTransport and synthetic text.
+Test delegated recording dispatch through the live-model workflow adapter.
+The setup_live fixture supplies synthetic text, fake ASR, and MockTransport; permission revocation and uncertain calls must not create or replay tasks.
+"""
 import asyncio
 import hashlib
 
@@ -11,6 +14,7 @@ from test_personal_pilot import pilot
 
 @pytest.mark.parametrize('case',['unique','ambiguous','outside','legacy','revoked','unknown'])
 def test_peer_live_dispatch_bound_to_grant_and_exact_recipient(pilot,tmp_path,case):
+    """Check delegated dispatch across unique, ambiguous, outside-recipient, legacy, revoked, and unknown cases."""
     from app import demo_mvp as m
     from app.delegate_grant import actor_id, lookup
     from app.models import Record
@@ -41,6 +45,7 @@ def test_peer_live_dispatch_bound_to_grant_and_exact_recipient(pilot,tmp_path,ca
         adapter=pilot.app.state.recording_transcriber
 
         async def revoke_during_asr(request):
+            """Disable the delegated grant after ASR and before the workflow can claim a model call."""
             result=await adapter(request)
             with m.Session() as db:
                 grant=lookup(db,pilot.cfg)
@@ -59,6 +64,7 @@ def test_peer_live_dispatch_bound_to_grant_and_exact_recipient(pilot,tmp_path,ca
         return
     detail=ok(peer.get('/api/v1/leader/recordings/'+clip['id']))
     tasks=ok(owner.get('/api/v1/employee/tasks'))['items']
+    # A repeated upload key must reuse its attempt rather than restart ASR or duplicate tasks.
     if case=='unknown':
         assert detail['workflow']['state']=='unknown'
         ok(upload(peer,clip,key='synthetic-fixed-upload-key'))

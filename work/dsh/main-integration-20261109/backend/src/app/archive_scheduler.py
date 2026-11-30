@@ -1,17 +1,11 @@
-"""Daily auto-archive scheduler (Asia/Shanghai).
-
-The personal_pilot app has no cron, so the workflow lifespan starts one
-asyncio task that checks every five minutes whether the local clock has reached
-03:30 and whether today's run marker already exists.  The real work runs in a
-threadpool because archive_job is synchronous.
-
-Idempotence is layered: a records row with kind "archive_job_run" and dedup
-"YYYY-MM-DD" is written after a successful run, and archive_job itself uses a
-version CAS plus keyset batches, so a retry or a second process cannot archive
-the same task twice.  The admin setting must be enabled; the first check
-persists its effective timestamp, so enabling never archives older history
-retroactively.
-"""
+"""Daily auto-archive scheduler started by the personal workflow lifespan.
+Check the Asia/Shanghai 03:30 boundary every five minutes, running the synchronous
+archive job in a threadpool. Persist the enabled setting's effective start before
+archiving so historical tasks are not included retroactively. A successful daily
+records marker and counts-only audit commit together; failures leave no marker.
+The archive job uses version CAS and keyset batches to make retries and concurrent
+processes safe without archiving a task twice. No cron is needed: the single lifespan
+task writes archive_job_run markers with a YYYY-MM-DD deduplication key."""
 import asyncio
 import logging
 from datetime import datetime, time, timedelta, timezone
@@ -30,6 +24,7 @@ CHECK_SECONDS = 300
 
 
 def local_now(now=None):
+    """Return the Shanghai local time, rejecting a naive supplied clock."""
     now = now or datetime.now(timezone.utc)
     if now.tzinfo is None:
         raise ValueError('now must be timezone-aware')
@@ -54,6 +49,7 @@ def next_run_at(now=None):
 
 
 def marker_exists(db, day):
+    """Return whether this organization's successful run marker exists for the day."""
     return db.scalar(select(Record).where(
         Record.organization_id == m.ORG, Record.kind == MARKER_KIND,
         Record.dedup == day)) is not None
@@ -73,6 +69,7 @@ def tick(db, now=None):
         return {'ran': False, 'reason': 'disabled', 'day': day}
     if marker_exists(db, day):
         return {'ran': False, 'reason': 'already-ran', 'day': day}
+    # Establish the policy start separately so enabling cannot sweep older history.
     if not setting['auto_archive_effective_at']:
         stamp = admin_center.establish_auto_archive_effective(db, at=now)
         return {'ran': False, 'reason': 'effective-started', 'day': day,
@@ -105,6 +102,7 @@ def tick(db, now=None):
 
 
 def tick_session(now=None):
+    """Run one archive check with a session that always closes."""
     db = Session()
     try:
         return tick(db, now)
@@ -113,6 +111,7 @@ def tick_session(now=None):
 
 
 async def loop():
+    """Poll the synchronous archive check in a threadpool until cancelled."""
     from starlette.concurrency import run_in_threadpool
 
     while True:

@@ -1,18 +1,24 @@
-"""Structured text candidates only; IDs/permissions/dates remain server decisions."""
+"""Structured text candidates only; IDs, permissions and dates remain server decisions.
+Voice and text analysis use the extraction schema, request builder and validator here.
+Evidence must be verbatim source text; provider extraction never grants authority."""
 import json
 import logging
 from typing import Literal
 from pydantic import BaseModel,ConfigDict,Field,ValidationError
 import httpx
 
+# Represent a model input, response or provider validation failure.
 class ModelError(ValueError):pass
 
 
 def invalid_evidence(index, field):
+    """Log the rejected evidence field and raise the evidence validation error."""
     logging.getLogger(__name__).warning('Model evidence rejected action=%d field=%s reason=not_verbatim',index,field)
     raise ModelError('MODEL_EVIDENCE_INVALID')
+# Reject extra fields and coercion in extraction schemas.
 class Strict(BaseModel):model_config=ConfigDict(extra='forbid',strict=True)
 class Action(Strict):
+    """Describe one extracted candidate with verbatim evidence and unresolved fields."""
     category:Literal['execution','report','confirmation','query','none','update']
     speech_act:Literal['direct','correction','negated','conditional','reported','statement','unknown']
     task_text:str=Field(max_length=1000)
@@ -24,6 +30,7 @@ class Action(Strict):
     missing_fields:list[str]=Field(max_length=20)
     evidence:list[str]=Field(min_length=1,max_length=10)
 class Plan(Strict):
+    """Require the supported schema version and a bounded set of actions."""
     schema_version:Literal['workbench.1']
     needs_attention:bool
     actions:list[Action]=Field(min_length=1,max_length=20)
@@ -48,7 +55,9 @@ SYSTEM='''你是“A1工作台”的语音指令候选提取器，无工具、�
 所有键必填，不能额外字段。'''
 
 def validate(content,text):
+    """Parse a strict plan and require its evidence to occur verbatim in source text."""
     def pairs(items):
+        """Build a JSON object while rejecting duplicate keys instead of overwriting."""
         d={}
         for k,v in items:
             if k in d:raise ModelError('MODEL_INVALID_JSON')
@@ -61,6 +70,7 @@ def validate(content,text):
         if len(lines)>=3 and lines[0] in ('```','```json') and lines[-1]=='```':
             content='\n'.join(lines[1:-1])
         plan=Plan.model_validate(json.loads(content,object_pairs_hook=pairs,parse_constant=lambda _:(_ for _ in ()).throw(ValueError())))
+        # Schema validity alone does not prove that extracted mentions came from the source.
         for index, action in enumerate(plan.actions,1):
             if any(not v or v not in text for v in action.evidence):invalid_evidence(index,'evidence')
             for field in ('assignee_mention','department_mention','due_text','target_task_hint'):
@@ -73,6 +83,7 @@ def validate(content,text):
 LIVE_MODEL = 'deepseek-flash'
 
 def request_payload(text,model=LIVE_MODEL,max_tokens=4096,*,context=None,provider='deepseek'):
+    """Return the validated payload, wire bytes and conservative token upper bound."""
     from app.model_catalog import lookup,payload_fields
     if type(text) is not str or not text.strip() or len(text)>10000:raise ModelError('MODEL_INPUT_INVALID')
     if not lookup(provider,model) or type(max_tokens) is not int or not 256<=max_tokens<=4096:raise ModelError('MODEL_CONFIG_INVALID')
@@ -92,7 +103,9 @@ def request_payload(text,model=LIVE_MODEL,max_tokens=4096,*,context=None,provide
     return payload,wire,upper
 
 async def extract(text,*,api_key,model=LIVE_MODEL,max_tokens=4096,transport=None,metadata_observer=None):
+    """Request one bounded extraction without retries and validate its evidence."""
     payload,wire,upper=request_payload(text,model,max_tokens)
+    # Disable redirects, proxy environment settings and retries for this credentialed request.
     async with httpx.AsyncClient(timeout=45,follow_redirects=False,trust_env=False,transport=transport or httpx.AsyncHTTPTransport(retries=0)) as c:
         try:
             r=await c.post('https://api.deepseek.com/chat/completions',headers={'Authorization':'Bearer '+api_key,'Content-Type':'application/json'},content=wire)

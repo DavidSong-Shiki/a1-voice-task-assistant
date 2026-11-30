@@ -1,6 +1,5 @@
-"""Local identity evidence, never ASR correction or enterprise directory access.
-
-Caller supplies the current complete authorized roster. This prototype is not
+"""Compute local identity evidence without ASR correction or enterprise directory access.
+The caller supplies the current complete authorized roster; this prototype is not
 connected to dispatch. Approximate similarity only orders human choices.
 """
 from dataclasses import dataclass
@@ -13,6 +12,7 @@ RULE_VERSION = 'local-person-evidence.3'
 
 @dataclass(frozen=True)
 class Person:
+    """Represent one local roster identity with optional pronunciation evidence."""
     id: str
     name: str
     department: str
@@ -23,6 +23,7 @@ class Person:
 
 @dataclass(frozen=True)
 class Alias:
+    """Represent an owner-confirmed alias scoped to one person and organization."""
     text: str
     person_id: str
     owner_id: str
@@ -33,6 +34,7 @@ class Alias:
 
 @dataclass(frozen=True)
 class Roster:
+    """Carry the complete authorized identity set, freshness and confirmed aliases."""
     revision: str
     organization_id: str
     owner_id: str
@@ -43,6 +45,7 @@ class Roster:
     aliases: tuple[Alias, ...] = ()
 
     def digest(self):
+        """Hash sorted roster contents and authorization evidence deterministically."""
         value = {'revision': self.revision, 'org': self.organization_id,
                  'owner': self.owner_id, 'complete': self.complete, 'fresh': self.fresh,
                  'people': sorted((p.__dict__ for p in self.people), key=lambda p: p['id']),
@@ -53,6 +56,7 @@ class Roster:
 
 
 def distance(a, b):
+    """Return Levenshtein edit distance using one dynamic-programming row."""
     row = list(range(len(b) + 1))
     for i, x in enumerate(a, 1):
         nxt = [i]
@@ -64,12 +68,14 @@ def distance(a, b):
 
 def resolve(roster, *, owner_id, organization_id, source_text, mention,
             department=None, mention_pronunciation='', original_assignee_id=None):
+    """Bind exact evidence or return human choices, preserving scope and original-assignee constraints."""
     result = {'rule_version': RULE_VERSION, 'roster_revision': roster.revision,
               'roster_sha256': roster.digest(), 'original_text_sha256': sha256(source_text.encode()).hexdigest(),
               'mention': mention, 'status': 'blocked', 'selected_id': None,
               'candidates': [], 'basis': [], 'automatic_binding': False}
 
     def block(code):
+        """Return the shared blocked result with the specified fixed reason code."""
         result['code'] = code
         return result
 
@@ -134,6 +140,7 @@ def resolve(roster, *, owner_id, organization_id, source_text, mention,
             return result
         result.update(status='needs_selection', code='PERSON_AMBIGUOUS')
         return result
+    # Similarity can suggest choices but cannot authorize a new identity binding.
     ranked = []
     for p in people:
         if department and p.department != department:

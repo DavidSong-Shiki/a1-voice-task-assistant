@@ -1,16 +1,28 @@
+/**
+ * Version-bound directory adapter used by formal employee browsing.
+ * Reads directory readiness, departments, paged employees, and scoped task details.
+ * Reject superseded requests and roster or authorization changes across a snapshot.
+ */
 // Fixed contract: outputs/coordination/directory-sync-20261028/contract-v1.md.
+/** Build a directory error carrying its machine-readable code. */
 const unavailable=(code,message)=>Object.assign(Error(message),{code});
+/** Validate and return roster and authorization revision identifiers. */
 function versions(value){if(typeof value.roster_revision!=='string'||!value.roster_revision||!Number.isSafeInteger(value.authorization_revision)||value.authorization_revision<0)throw unavailable('DIRECTORY_NOT_READY','通讯录或下派授权版本尚未核实。');return{rosterRevision:value.roster_revision,authorizationRevision:value.authorization_revision};}
+/** Create a directory reader pinned to a consistent authorization and roster snapshot. */
 export function createDirectoryService(api,{flat=false}={}){
  let snapshot=null,status=null,generation=0;
- const params=(extra={})=>new URLSearchParams(Object.fromEntries(Object.entries(extra).filter(([,v])=>v!==undefined&&v!==null).map(([k,v])=>[k,String(v)])));
+ /** Encode defined directory query fields as URL parameters. */
+ const params=(extra={})=>new URLSearchParams(Object.fromEntries(Object.entries(extra).filter(/** Test the entry against the createDirectoryService selection condition. */ ([,v])=>v!==undefined&&v!==null).map(/** Build one derived entry for createDirectoryService. */ ([k,v])=>[k,String(v)])));
  return {
+  /** Refresh directory readiness and bind the current department snapshot. */
   async departments(){
+   // A newer tree read invalidates every older page response, even if it finishes later.
    const ticket=++generation;snapshot=null;if(flat)return {items:[]};const latestStatus=await api('/api/v1/leader/directory/status');if(ticket!==generation)throw unavailable('DIRECTORY_REQUEST_SUPERSEDED','已使用更新的通讯录请求。');status=latestStatus;
    if(status.state!=='fresh')throw unavailable(status.state==='permission_unavailable'?'DIRECTORY_PERMISSION_UNAVAILABLE':status.state==='not_configured'?'DIRECTORY_NOT_READY':'DIRECTORY_STALE',status.state==='not_configured'?'通讯录尚未配置，暂不能浏览可下派员工。':status.state==='permission_unavailable'?'通讯录读取权限不可用，请核对授权。':'通讯录当前未就绪，请完成同步后重新读取。');
    const tree=await api('/api/v1/leader/departments');if(ticket!==generation)throw unavailable('DIRECTORY_REQUEST_SUPERSEDED','已使用更新的通讯录请求。');snapshot=versions(tree);
    return{items:tree.items||[],...snapshot};
   },
+  /** Read an employee page while checking request generation and snapshot revisions. */
   async list({departmentId,includeDescendants=true,query,cursor,signal}){
    if(!snapshot&&!flat)throw unavailable('DIRECTORY_NOT_READY','请先重新读取部门和名单。');
    const ticket=generation,bound=cursor||{page:1,...snapshot};
@@ -21,6 +33,7 @@ export function createDirectoryService(api,{flat=false}={}){
    if(flat)snapshot=current;
    return{items:result.items||[],total:result.total,...current,nextCursor:result.has_more?{page:result.page+1,...current}:null,synthetic:flat?result.simulation===true:status?.simulation===true};
   },
+  /** Read employee tasks only when revisions and owner visibility scope match. */
   async detail(id){
    if(!snapshot)throw unavailable('DIRECTORY_NOT_READY','请先重新读取员工名单。');
    const q=params({roster_revision:snapshot.rosterRevision,authorization_revision:snapshot.authorizationRevision});

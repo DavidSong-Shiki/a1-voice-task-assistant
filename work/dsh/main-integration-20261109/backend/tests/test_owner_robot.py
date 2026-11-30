@@ -1,4 +1,7 @@
-"""Synthetic owner cutover, same-ledger claims and exact-query wire contract."""
+"""Synthetic owner cutover, same-ledger claims and exact-query wire contract.
+Test owner_robot channel cutover and its shared owner_push ledger.
+Synthetic employee events, daily policy fixtures, and MockTransport senders verify exact receipt queries, owner binding, and no replay across channel switches.
+"""
 import asyncio
 import json
 from urllib.parse import urlsplit, parse_qs
@@ -12,10 +15,12 @@ from test_owner_daily import data, save, standing
 from test_owner_dual_push import adapter, clock
 from test_personal_pilot import pilot
 
+# Reserved URL characters expose accidental rewriting of the opaque provider receipt key.
 QUERY_KEY = 'SYNTHETIC+opaque/='
 
 
 def configure(employee):
+    """Write a synthetic robot binding tied to the current owner and configuration hashes."""
     from app.owner_robot import context
 
     _, ctl, scope, _ = context()
@@ -26,18 +31,21 @@ def configure(employee):
 
 
 def emit(employee):
+    """Create a synthetic assignment and return its task and matching outbox tuple."""
     task = assignment(employee)
     row = next(item for item in outboxes() if item[2]['task_id'] == task['id'])
     return task, row
 
 
 def transport(employee, *, ambiguous=False, probe=None):
+    """Build a mock robot sender with optional ambiguous send failure and token-time probe."""
     from app.owner_robot import RobotNotice
 
     owner = employee['pilot'].cfg['owner_user_id']
     calls = []
 
     def handle(req):
+        """Validate mock robot token, send, and exact read-status requests for the bound owner."""
         calls.append(req)
         if req.url.path.endswith('/accessToken'):
             if probe:
@@ -59,6 +67,7 @@ def transport(employee, *, ambiguous=False, probe=None):
 
 
 def test_shared_quota_cross_channel_claim_no_replay_and_exact_query(employee, monkeypatch):
+    """Share quotas and sender locks across channels while blocking old events and hiding opaque receipt keys."""
     from app import owner_push as push, owner_robot as robot
     from app.models import Session
 
@@ -77,12 +86,14 @@ def test_shared_quota_cross_channel_claim_no_replay_and_exact_query(employee, mo
     with pytest.raises(push.Rejected, match='SEND_INTERVAL_NOT_REACHED'):
         asyncio.run(push.dispatch_one(*new[:2]))
     clk.offset = 31
+    # Channel cutover fences all older events, including previously accepted ones.
     for prior in (old, stale):
         latest = next(row for row in outboxes() if row[0] == prior[0])
         with pytest.raises(push.Rejected, match='EVENT_BEFORE_NOTICE_CHANNEL_CUTOVER'):
             asyncio.run(push.dispatch_one(*latest[:2]))
 
     def probe():
+        """Verify the active sender lease prevents competing senders and channel switching."""
         from app.owner_push_lock import sender_lock
         with pytest.raises(push.Rejected, match='SENDER_ALREADY_RUNNING'):
             with sender_lock():
@@ -119,6 +130,7 @@ def test_shared_quota_cross_channel_claim_no_replay_and_exact_query(employee, mo
 
 
 def test_robot_owner_binding_and_unknown_blocks_all_routes(employee):
+    """Enforce a single bound owner and halt every channel after an uncertain robot send."""
     from app import owner_push as push, owner_robot as robot
     from app.models import Session
 
@@ -151,6 +163,7 @@ def test_robot_owner_binding_and_unknown_blocks_all_routes(employee):
 
 @pytest.mark.parametrize('role,event_type', [('employee','assignment'), ('leader','submitted')])
 def test_robot_card_opens_bound_microapp_with_exact_task_query(role, event_type):
+    """Encode the bound microapp and exact task redirect once for either recipient role."""
     from app.owner_robot import robot_payload
     identifier = '12345678-1234-4234-8234-123456789abc'
     cfg = {'organization_id': 'SYNTHETIC-corp', 'owner_user_id': 'SYNTHETIC-user',
@@ -165,12 +178,14 @@ def test_robot_card_opens_bound_microapp_with_exact_task_query(role, event_type)
         'app_id': ['0_123456'], 'redirect_type': ['jump'],
         'redirect_url': [f'https://a1.example.test/app/?task_id={identifier}']}
     assert 'https%3A%2F%2F' in card['singleURL']
+    # The redirect is encoded once; double encoding would break native microapp navigation.
     assert '%253A' not in card['singleURL']
     assert 'SYNTHETIC-user' not in card['singleURL']
 
 
 @pytest.mark.parametrize('agent', [None, True, 0, -1, '123'])
 def test_robot_link_requires_valid_bound_agent(agent):
+    """Reject missing, boolean, nonpositive, or string agent IDs when building app links."""
     from app.owner_robot import microapp_url, Rejected
     with pytest.raises(Rejected, match='EVENT_APP_LINK_INVALID'):
         microapp_url({'organization_id': 'SYNTHETIC-corp'}, {'agent_id': agent},

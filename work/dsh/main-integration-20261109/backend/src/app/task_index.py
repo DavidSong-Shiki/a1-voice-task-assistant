@@ -1,17 +1,9 @@
-"""SQLite-maintained index of task/task_request records.
-
-The single records table stores every business object as one JSON blob.  Three
-triggers on records keep this index equal to the task-like rows inside the same
-statement and transaction, so every writer (ORM, raw update, bulk update,
-delete) stays in sync without patching write paths.  Additive only: the records
-schema is never changed and json_extract is never used in a request WHERE.
-
-available()/select_ids()/load_records() are the list-selection path used by the
-leader, employee and admin list endpoints: candidate ids come from one plain SQL
-query on task_index, the records are loaded by primary key, and the Python
-permission functions still run on the loaded rows.  shadow_check compares that
-SQL with the Python filtering for tests.
-"""
+"""SQLite-maintained index of task/task_request JSON records for role list endpoints.
+Three records triggers synchronize all ORM, raw, bulk and delete writers within
+one statement and transaction; schema changes are additive and never alter records.
+Request WHERE clauses avoid json_extract. available/select_ids/load_records select
+candidate IDs in plain SQL, load primary keys, then retain Python permission checks.
+shadow_check compares SQL selection with independent Python filtering in tests."""
 from __future__ import annotations
 
 import json
@@ -275,23 +267,27 @@ _non_sqlite_logged = False
 
 
 def _dialect_name(target):
+    """Identify SQLite connections or return the SQLAlchemy dialect name."""
     if isinstance(target, sqlite3.Connection):
         return 'sqlite'
     return getattr(getattr(target, 'dialect', None), 'name', None)
 
 
 def _execute(conn, sql):
+    """Execute driver SQL through either a native SQLite or SQLAlchemy connection."""
     if isinstance(conn, sqlite3.Connection):
         return conn.execute(sql)
     return conn.exec_driver_sql(sql)
 
 
 def _row_value(conn, sql):
+    """Return the first column of the first SQL result row, or None."""
     row = _execute(conn, sql).fetchone()
     return None if row is None else row[0]
 
 
 def _install(conn):
+    """Add index schema and versioned triggers without committing the caller transaction."""
     _execute(conn, _CREATE_TABLE)
     _execute(conn, _CREATE_META)
     previous_schema = _row_value(conn, "SELECT v FROM task_index_meta WHERE k = 'schema_version'")
@@ -370,6 +366,7 @@ def ensure_task_index(target):
 
 
 def _nested(value, *path):
+    """Read a nested dictionary path, returning None when an intermediate value is absent."""
     for key in path:
         if not isinstance(value, dict):
             return None
@@ -513,6 +510,7 @@ _unbuilt_warned = False
 
 
 def _warn_unbuilt(organization_id):
+    """Log the missing backfill warning at most once per process."""
     global _unbuilt_warned
     if _unbuilt_warned:
         return
@@ -524,6 +522,7 @@ def _warn_unbuilt(organization_id):
 
 
 def _usable(db, organization_id):
+    """Check that SQLite has a usable organization index rather than an unseeded table."""
     from sqlalchemy import text
 
     bind = db.get_bind()

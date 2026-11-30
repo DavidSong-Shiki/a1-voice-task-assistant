@@ -1,4 +1,7 @@
-"""Departure task classification, replay, archive preservation and completion."""
+"""Departure task classification, replay, archive preservation and completion.
+Test member_departure through admin commands and task review hooks.
+Synthetic admin state and task matrices cover archival, custody, replay, and validator compatibility without external notifications.
+"""
 import pytest
 from sqlalchemy import text
 from test_admin_center import admin, A  # noqa: F401
@@ -8,6 +11,7 @@ from test_member_employment import command
 
 
 def add_tasks():
+    """Seed task and task-request combinations across creator, assignee, and terminal states."""
     from app.models import Session
     from app import admin_center as a
     from app import demo_mvp as m
@@ -26,6 +30,7 @@ def add_tasks():
 
 
 def test_four_categories_replay_custodian_revoke(admin, monkeypatch):
+    """Classify departures once, update custodians, and revoke cases without clearing unknown sends."""
     pilot, client = admin
     ids = add_tasks()
     from app import member_departure as d
@@ -73,6 +78,7 @@ def test_four_categories_replay_custodian_revoke(admin, monkeypatch):
             for state in ('pending', 'unknown')]
         outbox_ids = [row.id for row in outboxes]
         db.commit()
+    # Revocation blocks pending sends but cannot reinterpret an unknown external outcome.
     revoked = ok(command(client, '/departure/revoke', version=2, key='revoke-case-key-01'))
     assert revoked['result'] == {'cases_revoked': 8}
     assert ok(command(client, '/departure/revoke', version=2, key='revoke-case-key-01')) == revoked
@@ -87,6 +93,7 @@ def test_four_categories_replay_custodian_revoke(admin, monkeypatch):
 
 
 def test_complete_hook_preserves_manual_and_legacy(admin):
+    """Preserve existing archive marks and make departure completion archival idempotent."""
     _, client = admin
     from app.models import Session, Record
     from app import demo_mvp as m, member_departure as d
@@ -117,6 +124,7 @@ def test_complete_hook_preserves_manual_and_legacy(admin):
             d.completed(db, row)
             marks = unpack(row)['archived_for']
             assert set(marks) == ({'employee-a', 'employee-c'} if role == 'assignee' else {'employee-a'})
+            # Repeated completion must leave the already archived record version unchanged.
             version = row.version
             d.completed(db, row)
             assert row.version == version
@@ -124,6 +132,7 @@ def test_complete_hook_preserves_manual_and_legacy(admin):
 
 
 def test_self_assignee_and_departed_creator_have_no_decider(admin):
+    """Leave cases undecided when the potential decider is the departing member or already departed."""
     _, client = admin
     from app import admin_center as a, demo_mvp as m, member_departure as d
     from app.models import Session
@@ -141,6 +150,7 @@ def test_self_assignee_and_departed_creator_have_no_decider(admin):
 
 
 def test_case_validator(admin):
+    """Accept app-created departure cases and reject invalid status, task, role, resolution, or date fields."""
     _, client = admin
     add_tasks()
     data = ok(command(client, '/departure'))
@@ -158,6 +168,7 @@ def test_case_validator(admin):
 
 
 def test_review_endpoint_runs_departure_completion_hook(admin):
+    """Archive the completed departed-member task and its index marks once through task review."""
     pilot, client = admin
     from test_admin_center import make_task
     from app.models import Session, Record

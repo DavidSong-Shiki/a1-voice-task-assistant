@@ -1,13 +1,8 @@
 """Streaming task CSV export shared by the leader, employee and admin APIs.
-
-The body generator opens its own Session.  FastAPI >= 0.106 closes
-yield-dependency sessions before a StreamingResponse iterator runs, so the
-request's session must never be used here.
-
-Rows are selected through task_index in keyset pages of (created_at,
-record_id); the fallback path pages the records table with the same key.  The
-unchanged Python permission post-filter decides what a role may see.
-"""
+The body opens its own Session: FastAPI >= 0.106 closes yield-dependency sessions
+before StreamingResponse iteration, so the request session must never be reused.
+Keyset pages use (created_at, record_id) through task_index or the records fallback.
+The unchanged Python permission post-filter decides which rows a role may see."""
 import csv
 import io
 import re
@@ -88,6 +83,7 @@ def prepare(user, role, *, scope='all', date_from=None, date_to=None):
 
 
 def _allowed(role, user):
+    """Build the role-specific permission post-filter for loaded export candidates."""
     if role == 'leader':
         return lambda value: (value.get('source_kind') == m.SOURCE
                               and value.get('created_by', {}).get('id') == user['id'])
@@ -99,6 +95,7 @@ def _allowed(role, user):
 
 
 def _attachment_counts(db):
+    """Count linked attachment records per task in the current organization."""
     counts = {}
     rows = db.scalars(select(Record).where(Record.organization_id == m.ORG,
                                           Record.kind == 'task_attachment'))
@@ -143,11 +140,13 @@ def _page(db, params, after):
 
 
 def _cell(value):
+    """Prefix spreadsheet formula initiators so exported text is not executed as a formula."""
     text = '' if value is None else str(value)
     return "'" + text if text[:1] in ('=', '+', '-', '@', '\t', '\r') else text
 
 
 def _rows(db, params, user):
+    """Yield authorized CSV rows while advancing through raw keyset candidate pages."""
     allowed = _allowed(params['role'], user)
     want_archived = params['archived']
     attachments = _attachment_counts(db)
@@ -156,6 +155,7 @@ def _rows(db, params, user):
         pairs, rows = _page(db, params, after)
         if not pairs:
             return
+        # Advance on raw candidates even when every row fails the permission filter.
         after = pairs[-1]
         for row in rows:
             value = unpack(row)
@@ -187,6 +187,7 @@ def _rows(db, params, user):
 
 
 def _audit(db, user, params, count):
+    """Record the number of exported rows through the appropriate role audit helper."""
     details = {'role': params['role'], 'scope': params['scope'],
                'from': params['from_label'], 'to': params['to_label'], 'count': count}
     if params['role'] == 'admin':
@@ -218,12 +219,14 @@ def chunks(params, user):
                     out.truncate(0)
             if out.tell():
                 yield out.getvalue().encode('utf-8')
+        # Audit rows produced even if streaming stops before the export completes.
         finally:
             _audit(db, user, params, count)
             db.commit()
 
 
 def response(params, user):
+    """Build the downloadable CSV streaming response with a date-labelled filename."""
     filename = (f"A1-{ROLE_LABELS[params['role']]}任务-"
                 f"{params['from_label']}-{params['to_label']}.csv")
     return StreamingResponse(

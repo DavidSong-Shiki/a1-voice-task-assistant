@@ -1,4 +1,7 @@
-"""Runner environment boundary; no server, real state, or external writes."""
+"""Test the personal runner environment boundary for local ASR settings.
+Temporary state, patched validation, and fake app/server modules avoid real serving or external writes.
+Reject unsafe or incomplete settings before startup and keep private values out of output.
+"""
 from contextlib import nullcontext
 import importlib.util
 import json
@@ -18,6 +21,7 @@ import pytest
     ('relative-token', 2), ('empty-token', 2), ('state-token', 2),
 ])
 def test_runner_asr_env(tmp_path, monkeypatch, capsys, asr_case, expected):
+    """Accept complete local ASR settings, block unsafe combinations, and prune unrelated environment values."""
     root = Path(__file__).resolve().parents[1]
     monkeypatch.setattr(sys, 'path', sys.path.copy())
     spec = importlib.util.spec_from_file_location('runner_asr_env_test', root / 'personal_runner.py')
@@ -67,6 +71,7 @@ def test_runner_asr_env(tmp_path, monkeypatch, capsys, asr_case, expected):
     built, served = [], []
     application = object()
     def build_app(**kwargs):
+        """Capture the pruned environment and return the inert fixture application."""
         built.append(dict(os.environ))
         return application
 
@@ -75,6 +80,7 @@ def test_runner_asr_env(tmp_path, monkeypatch, capsys, asr_case, expected):
     server = ModuleType('uvicorn')
     server.run = lambda app, **kwargs: served.append(app)
     monkeypatch.setitem(sys.modules, 'app.demo_mvp', demo)
+    # Replace the server entrypoint so accepted startup configurations never open a listener.
     monkeypatch.setitem(sys.modules, 'uvicorn', server)
 
     assert runner.main() == expected

@@ -1,4 +1,6 @@
-"""Install/remove an offline, synthetic-only standing owner push policy."""
+"""Install or remove an offline synthetic-only standing owner push policy.
+Call fixed owner_push_admin operations after binding configuration to state.
+Reject real organizations and restore-drill paths; never relay child output."""
 import argparse
 from datetime import datetime, timedelta, timezone
 import json
@@ -33,6 +35,7 @@ def admin(operation, args, cfg):
 
 
 def operate(args):
+    """Bind synthetic configuration to state before installing or removing an owned daily policy."""
     from app.personal_policy import configuration, decode, private_bytes, scope_hash
     from app import platform_fs as pfs
 
@@ -85,6 +88,7 @@ def operate(args):
         'authorization_configuration_sha256': ctl['configuration_sha256'],
         'agent_id': 123, 'agent_binding_ref': 'synthetic:same-app',
         'authorization_ref': AUTHORIZATION_REF,
+        # Place the synthetic authorization just before creation so immediate fixture events are eligible.
         'authorized_after': (datetime.now(timezone.utc) - timedelta(seconds=1)).isoformat(),
         'expires_at': None,
         'allowed_events': ['assignment', 'instruction', 'returned', 'accepted', 'submitted', 'progress'],
@@ -115,6 +119,7 @@ def operate(args):
 
 
 def main(argv=None):
+    """Resolve explicit paths, load the selected application and print a sanitized operation result."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('operation', choices=('install', 'remove'))
     parser.add_argument('--state-dir', required=True, type=Path)

@@ -1,4 +1,6 @@
-"""Owner-bound async DingTalk outbox. No automatic worker or sends at app startup."""
+"""Owner-bound asynchronous DingTalk outbox used by task events and the sender worker.
+Validate current policy, identity, directory, channel and quota before sending.
+Unknown results halt further sends; startup never launches a worker or sends notices."""
 import hashlib,json,re
 from unicodedata import category
 from datetime import datetime,timezone,timedelta
@@ -15,14 +17,16 @@ BRIEF={'member_departed':'员工离职待处理','assignment':'新任务待接�
 TASK_MESSAGE_EVENTS={'reminder','supplemental_instruction'}
 EVENT_ROLES.update(dict.fromkeys(TASK_MESSAGE_EVENTS,'employee'))
 BRIEF.update({'reminder':'领导催办','supplemental_instruction':'领导补充指令'})
-class PushError(ValueError):pass
-class Rejected(PushError):pass # Definitive no-send failure only, never a transport ambiguity.
+class PushError(ValueError):"""Represent a transport or receipt failure whose outcome may be uncertain.""";pass
+class Rejected(PushError):"""Represent a definitive rejection that proves no message was sent.""";pass # Definitive no-send failure only, never a transport ambiguity.
 
 def context():
+ """Return the active task-event configuration, authorization, scope and owner."""
  from app.task_events import context
  return context()
 
 def policy():
+ """Load and validate the private push policy, returning a disabled policy on failure."""
  cfg,ctl,scope,owner=context();path=m.settings.state_dir/'config/owner-push-policy.json'
  if not path.exists():return cfg,ctl,{'enabled':False,'code':'NOT_CONFIGURED'}
  try:
@@ -44,17 +48,21 @@ def policy():
    if type(p[k]) is not int or not lo<=p[k]<=hi:raise ValueError()
   start=datetime.fromisoformat(p['authorized_after']);end=datetime.fromisoformat(p['expires_at']);at=datetime.now(timezone.utc)
   if not timedelta(0)<end-start<=timedelta(hours=4) or not start<=at<end:raise ValueError()
+  # Switches may change without creating a new grant; allowance settings may not.
   settings={k:v for k,v in p.items() if k not in ('enabled','worker_enabled','accepted_receiver_delivery','member_receiver_delivery')}
   return cfg,ctl,{**p,'policy_sha256':hashlib.sha256(raw).hexdigest(),'grant_settings_sha256':hashlib.sha256(m.canonical(settings).encode()).hexdigest(),'code':None if p['enabled'] else 'SWITCH_DISABLED'}
  except (ValueError,KeyError,TypeError,OSError):return cfg,ctl,{'enabled':False,'mode':'owner_daily' if isinstance(locals().get('p'),dict) and p.get('mode')=='owner_daily' else 'short_window','code':'POLICY_INVALID_OR_EXPIRED'}
 
 def accepted_receiver_enabled(p):
+ """Return whether explicit completion delivery to assignees is enabled."""
  return p.get('accepted_receiver_delivery') is True
 
 def member_receiver_enabled(p):
+ """Return whether the ordinary-member delivery switch is explicitly enabled."""
  return p.get('member_receiver_delivery') is True
 
 def member_receiver_identity(cfg,task,role):
+ """Return the role-specific member identity only with the required task evidence."""
  assignee=task.get('assignee') or {};creator=(task.get('created_by') or {}).get('id')
  if task.get('two_person_actor') or task.get('trial_pair'):return None
  if role=='employee':
@@ -109,9 +117,11 @@ def reject_receiver_outbox(db,row,code='RECEIVER_DELIVERY_DISABLED'):
  return True
 
 def role_enabled(p,role):
+ """Return whether the policy enables at least one event and allowance for this role."""
  return p['enabled'] and p['per_role_limit'][role]>0 and any(EVENT_ROLES[k]==role for k in p['allowed_events'])
 
 def effective_role_enabled(p,role,db=None):
+ """Check role switches against the persistent daily or short-window control."""
  if not role_enabled(p,role):return False
  if p.get('mode')!='owner_daily':
   from app.owner_push_daily import short_mode_allowed
@@ -126,6 +136,8 @@ def effective_role_enabled(p,role,db=None):
  return state.get('enabled') is True and state.get('global_halted') is False and not state.get('blocked_code')
 
 def enqueue(db,event,roles,owner,ctl):
+ """Reuse or create an event-and-recipient outbox entry with current activation and channel."""
+ # One event-recipient pair has one outbox entry even when enqueue is repeated.
  v=unpack(event);key='owner-push:'+hashlib.sha256(m.canonical([v['owner_scope_sha256'],event.id,owner]).encode()).hexdigest()
  existing=db.scalar(select(Record).where(Record.organization_id==m.ORG,Record.kind=='mvp_notice',Record.dedup==key))
  if existing:return existing
@@ -136,12 +148,14 @@ def enqueue(db,event,roles,owner,ctl):
  return m._new(db,'mvp_notice',{'daily_activation_id':activation,'notice_channel_epoch':channel_epoch,'notice_channel':channel,'owner_push_outbox':True,'owner_scope_sha256':v['owner_scope_sha256'],'authorization_generation':ctl['generation'],'authorization_configuration_sha256':ctl['configuration_sha256'],'event_id':event.id,'task_id':v['task_id'],'recipient_stable_id':owner,'roles':sorted(set(roles)),'owner_role_pilot_version':2,'event_type':v['type'],'state':'pending','blocked_code':None,'provider_task_id':None,'delivery_state':'unverified','attempts':0,'created_at':now(),'claim':None,'attempt_history':[]},key)
 
 def rows(db,role,*,enforce_limit=True,recipient=None):
+ """Return scoped outbox rows for a recipient and role, optionally enforcing a size bound."""
  _,_,scope,owner=context()
  result=[r for r in db.scalars(select(Record).where(Record.organization_id==m.ORG,Record.kind=='mvp_notice')) if (v:=unpack(r)).get('owner_push_outbox') is True and v.get('owner_scope_sha256')==scope and v.get('recipient_stable_id')==(recipient or owner) and role in v.get('roles',[])]
  if enforce_limit and len(result)>2000:m.fail('PUSH_RECEIPT_SET_TOO_LARGE',503)
  return result
 
 def projection(db,row,role):
+ """Return the displayed state and rejection code without consuming send quota."""
  v=unpack(row);state=v['state'];code=v.get('blocked_code')
  if state=='pending':
   try:
@@ -150,6 +164,7 @@ def projection(db,row,role):
  return state,code
 
 def status(db,role,*,recipient=None,actor_binding=None):
+ """Build recipient-scoped counts, policy switches and worker status for the workbench."""
  from app.task_events import binding
  _,_,p=policy();counts={s:0 for s in ('pending','blocked','sending','accepted','unknown','failed')}
  for r in rows(db,role,enforce_limit=False,recipient=recipient):
@@ -159,6 +174,7 @@ def status(db,role,*,recipient=None,actor_binding=None):
  return {'mode':p.get('mode','short_window'),'daily':None if recipient else summary(db,p),'worker':None if recipient else worker_status(db),'contract_version':'owner-push.v2','scope':'self','role':role,'owner_only':True,'actor_binding_sha256':actor_binding or binding(),**({'audience':'verified_pair_self'} if recipient else {}),'leader_push_enabled':effective_role_enabled(p,'leader',db),'owner_employee_push_enabled':effective_role_enabled(p,'employee',db),'other_employee_delivery_enabled':False,'accepted_receiver_delivery_enabled':accepted_receiver_enabled(p),'member_receiver_delivery_enabled':member_receiver_enabled(p),'transport_status':'configured_not_verified' if p['enabled'] else 'not_configured','blocked_code':p.get('code'),'delivery_semantics':'platform_accepted_not_delivery','counts':counts}
 
 def receipts(db,role,*,recipient=None):
+ """Return safe receipt summaries for the selected role and recipient."""
  items=[]
  for row in rows(db,role,recipient=recipient):
   v=unpack(row);state,code=projection(db,row,role)
@@ -166,6 +182,7 @@ def receipts(db,role,*,recipient=None):
  return {'items':items,'complete':True,'total':len(items)}
 
 def eligible(db,row,*,for_send=True):
+ """Validate the outbox and current authority; return configuration, policy and event."""
  cfg,ctl,p=policy();_,_,scope,owner=context();v=unpack(row) if row else {}
  if not row or row.organization_id!=m.ORG or v.get('owner_push_outbox') is not True or v.get('owner_scope_sha256')!=scope:raise Rejected('OWNER_SCOPE_MISMATCH')
  if v.get('owner_role_pilot_version')!=2:raise Rejected('OLD_OUTBOX_NO_BACKFILL')
@@ -243,6 +260,7 @@ def eligible(db,row,*,for_send=True):
  except (DirectoryError,ValueError,KeyError,TypeError):raise Rejected('OWNER_DIRECTORY_NOT_CURRENT') from None
  if target==owner and native!=cfg['owner_user_id']:raise Rejected('OWNER_DIRECTORY_NOT_VERIFIED')
  p={**p,'recipient_user_id':native}
+ # Receipt queries may inspect an old send, but a new send must satisfy today's gates.
  if for_send:
   assert_grant_not_halted(db,p)
   from app.owner_robot import selection,robot_config,ROBOT
@@ -271,6 +289,7 @@ def eligible(db,row,*,for_send=True):
  return cfg,ctl,p,{**ev,'task_title':ev.get('task_title') or tv.get('title')}
 
 def grant_record(db,p):
+ """Load the approved short-window ledger and reject changed settings or invalid counters."""
  row=db.scalar(select(Record).where(Record.organization_id==m.ORG,Record.kind=='mvp_notice',Record.dedup=='owner-push-grant:'+p['grant_id']))
  if not row:raise Rejected('GRANT_LEDGER_MISSING_APPROVAL_REQUIRED')
  v=unpack(row)
@@ -280,6 +299,7 @@ def grant_record(db,p):
 
 def approve_grant():
  # Explicit local operator step, never called by web app, dispatch or worker.
+ """Explicitly approve a short-window grant without recreating previously consumed allowance."""
  _,_,p=policy()
  if p.get('mode')=='owner_daily':raise Rejected('DAILY_APPROVAL_OPERATION_REQUIRED')
  if not p['enabled']:raise Rejected(p.get('code') or 'PUSH_DISABLED')
@@ -305,6 +325,7 @@ def approve_grant():
   return {'id':row.id,'state':'approved','used_total':0}
 
 def assert_grant_not_halted(db,p):
+ """Reject grants blocked by persistent halts or unresolved historical attempts."""
  from app.owner_push_daily import assert_owner_not_halted,approved
  try:assert_owner_not_halted(db)
  except Rejected as error:
@@ -324,6 +345,7 @@ def assert_grant_not_halted(db,p):
   if any(x.get('grant_id')==p['grant_id'] for x in attempts):raise Rejected('GRANT_HALTED_UNKNOWN')
 
 def halt_unknown_grant(db,outbox,identifier,reason):
+ """Persist owner and grant halts while preserving the consumed allowance."""
  from app.owner_push_daily import halt_owner
  halt_owner(db,outbox,identifier,reason)
  attempts=outbox.get('attempt_history',[])
@@ -339,6 +361,7 @@ def halt_unknown_grant(db,outbox,identifier,reason):
   m._audit(db,'owner_push_grant_halted_unknown',{'id':'pilot-owner','role':'leader','name':'本人通知'},grant_id,{'outbox_id':identifier,'reason':reason,'allowance_preserved':True})
 
 def reserve_quota(db,p,role,*,cache=False):
+ """Check daily or short-window allowance and send spacing without consuming it."""
  if p.get('mode')=='owner_daily':
   from app.owner_push_daily import quota
   return quota(db,p,role)
@@ -348,12 +371,14 @@ def reserve_quota(db,p,role,*,cache=False):
  return row,v
 
 def consume_quota(db,p,role):
+ """Charge one attempt to the selected role within the caller's transaction."""
  if p.get('mode')=='owner_daily':
   from app.owner_push_daily import consume
   return consume(db,p,role)
  row,v=reserve_quota(db,p,role);v['used_total']+=1;v['used_by_role'][role]+=1;v['last_claim_at']=datetime.now(timezone.utc).isoformat();m._cas(db,row,row.version,v)
 
 def card_task_name(value):
+ """Return a bounded single-line task name escaped for card Markdown."""
  if not isinstance(value,str):return '任务名称暂不可用'
  # Keep task data on one Markdown line, with no markup or directional controls.
  name=' '.join(''.join(' ' if c.isspace() else c for c in value if c.isspace() or not category(c).startswith('C')).split())
@@ -363,6 +388,7 @@ def card_task_name(value):
  return re.sub(r'([\\`*_{}\[\]()#+.!|~:\-])',lambda match:'\\'+match[0],name)
 
 def wire_payload(cfg,p,event):
+ """Build a single-recipient work-notice card from validated event fields."""
  from uuid import UUID
  role=EVENT_ROLES[event['type']];identifier=str(UUID(event['task_id']))
  if identifier!=event['task_id'] or event.get('recipient_role')!=role:raise Rejected('EVENT_LINK_INVALID')
@@ -391,8 +417,12 @@ def wire_payload(cfg,p,event):
  return {'agent_id':p['agent_id'],'userid_list':recipient,'to_all_user':False,'enable_id_trans':False,'msg':{'msgtype':'action_card','action_card':{'title':'A1：'+heading,'markdown':markdown,'single_title':'查看任务','single_url':cfg['public_origin']+'/app/?task_id='+identifier}}}
 
 class DingTalkNotice:
- def __init__(self,*,transport=None):self.transport=transport
+ """Send work notices and query exact receipts without redirects or transport retries."""
+ def __init__(self,*,transport=None):
+  """Store an optional HTTP transport for work-notice requests."""
+  self.transport=transport
  async def client_token(self,client,cfg):
+  """Fetch a bounded app token or reject before the message send boundary."""
   from app.personal_policy import secret
   try:
    r=await client.post('https://api.dingtalk.com/v1.0/oauth2/accessToken',json={'appKey':cfg['client_id'],'appSecret':secret(cfg)})
@@ -404,6 +434,7 @@ class DingTalkNotice:
    return token
   except (httpx.HTTPError,ValueError,TypeError,KeyError):raise Rejected('TOKEN_UNAVAILABLE_BEFORE_SEND') from None
  async def send(self,cfg,p,event,guard):
+  """Send one guarded notice and return its platform task ID; ambiguous replies remain unknown."""
   async with httpx.AsyncClient(transport=self.transport or httpx.AsyncHTTPTransport(retries=0),timeout=8,follow_redirects=False,trust_env=False) as client:
    token=await self.client_token(client,cfg);guard() # Last live authorization check before irreversible POST.
    data=wire_payload(cfg,p,event)
@@ -415,6 +446,7 @@ class DingTalkNotice:
    if type(d.get('errcode')) is not int or d['errcode']!=0 or type(d.get('task_id')) is not int or d['task_id']<=0:raise PushError('SEND_RESULT_UNKNOWN')
    return str(d['task_id'])
  async def query(self,cfg,p,task_id,guard=lambda:None):
+  """Query the known platform task ID and return only explicit recipient receipt states."""
   async with httpx.AsyncClient(transport=self.transport or httpx.AsyncHTTPTransport(retries=0),timeout=8,follow_redirects=False,trust_env=False) as client:
    token=await self.client_token(client,cfg);guard()
    r=await client.post('https://oapi.dingtalk.com/topapi/message/corpconversation/getsendresult',params={'access_token':token},json={'agent_id':p['agent_id'],'task_id':int(task_id)})
@@ -423,6 +455,7 @@ class DingTalkNotice:
    if type(d.get('errcode')) is not int or d['errcode']!=0 or type(d.get('send_result')) is not dict:raise PushError('QUERY_UNVERIFIED')
    result=d['send_result'];owner=p.get('recipient_user_id',cfg['owner_user_id'])
    def contains(key):
+    """Return whether a provider result list explicitly names the intended recipient."""
     values=result.get(key,[])
     if isinstance(values,dict):values=values.get('string',[])
     return type(values) is list and owner in values
@@ -432,12 +465,14 @@ class DingTalkNotice:
    return 'unverified' # Absence is never evidence of delivery.
 
 def dispatch_payload(cfg,p,event):
+ """Build the payload for the selected robot or work-notice transport."""
  if 'robot_code' in p:
   from app.owner_robot import robot_payload
   return robot_payload(cfg,p,event,p['robot_code'])
  return wire_payload(cfg,p,event)
 
 async def dispatch_one(identifier,version,*,sender=None,_lease=None,can_send=lambda:True):
+ """Persist a quota-backed claim, send once under the sender lease, and settle the result."""
  if _lease is None:
   from app.owner_push_lock import sender_lock
   with sender_lock() as lease:return await dispatch_one(identifier,version,sender=sender,_lease=lease,can_send=can_send)
@@ -454,6 +489,7 @@ async def dispatch_one(identifier,version,*,sender=None,_lease=None,can_send=lam
   if sender is None:
    from app.owner_robot import RobotNotice
    sender=RobotNotice(p['robot_code']) if 'robot_code' in p else DingTalkNotice()
+  # Charge and persist the claim before network I/O so a crash cannot restore allowance.
   reservation_meta=consume_quota(db,p,event['recipient_role'])
   from app.owner_push_daily import claim_fields
   reservation_meta=reservation_meta or claim_fields(p)
@@ -461,11 +497,13 @@ async def dispatch_one(identifier,version,*,sender=None,_lease=None,can_send=lam
   m._cas(db,row,row.version,v)
   with authorization_commit(m.settings.state_dir):eligible(db,row);db.commit()
  def guard():
+  """Recheck claim, payload and live authorization immediately before the provider call."""
   with Session() as db:
    if not can_send():raise Rejected('OPERATOR_STOPPED_BEFORE_SEND')
    current=db.get(Record,identifier);fc,_,fresh,fe=eligible(db,current)
    if hashlib.sha256(m.canonical(dispatch_payload(fc,fresh,fe)).encode()).hexdigest()!=unpack(current)['attempt_history'][-1]['payload_sha256']:raise Rejected('PAYLOAD_CHANGED_BEFORE_SEND')
    if unpack(current).get('claim')!=claim or unpack(current).get('state')!='sending' or fresh['policy_sha256']!=p['policy_sha256'] or fresh['notice_channel_epoch']!=p['notice_channel_epoch']:raise Rejected('AUTHORIZATION_CHANGED_BEFORE_SEND')
+ # Only an explicit no-send rejection is retryable; all other failures retain uncertainty.
  state='unknown';task_id=None;code='SEND_RESULT_UNKNOWN'
  try:task_id=await sender.send(cfg,p,event,guard);state='accepted';code=None
  except Rejected as error:state='failed';code=str(error)
@@ -473,12 +511,14 @@ async def dispatch_one(identifier,version,*,sender=None,_lease=None,can_send=lam
  with Session() as db:
   db.execute(text('BEGIN IMMEDIATE'));row=db.get(Record,identifier);v=unpack(row)
   if v.get('claim')!=claim or not (v['state']=='sending' or v['state']=='unknown' and v.get('blocked_code')=='SENDER_INTERRUPTED_NO_RETRY'):raise PushError('CLAIM_CHANGED_NO_RETRY')
+  # Settlement and the persistent halt share a transaction to close the crash window.
   if state=='unknown':halt_unknown_grant(db,v,identifier,'SEND_RESULT_UNKNOWN')
   v.update(state=state,provider_task_id=task_id,blocked_code=code,settled_at=now());v['attempt_history'][-1].update(state=state,code=code,provider_task_id=task_id)
   m._cas(db,row,row.version,v);m._audit(db,'owner_push_'+state,{'id':'pilot-owner','role':'leader','name':'本人通知'},identifier,{'claim':claim,'channel':channel,'provider_task_id':task_id if channel=='work_notice' else None});db.commit()
  return {'id':identifier,'state':state,'channel':channel,'provider_task_id':task_id if channel=='work_notice' else None,'delivery_state':'unverified'}
 
 def retry_failed(identifier,version):
+ """Return only a definitively failed work notice to pending after current validation."""
  with Session() as db:
   db.execute(text('BEGIN IMMEDIATE'));row=db.get(Record,identifier)
   if not row or row.version!=version:raise Rejected('VERSION_CONFLICT')
@@ -491,6 +531,7 @@ def retry_failed(identifier,version):
   with authorization_commit(m.settings.state_dir):eligible(db,row);db.commit()
 
 async def query_one(identifier,version,*,sender=None):
+ """Query and persist an exact accepted receipt without sending another message."""
  with Session() as db:
   row=db.get(Record,identifier)
   if not row or row.version!=version:raise Rejected('VERSION_CONFLICT')
@@ -505,6 +546,7 @@ async def query_one(identifier,version,*,sender=None):
    if not binding or binding!=current_binding:raise Rejected('OWNER_ROBOT_BINDING_CHANGED')
    sender=sender or RobotNotice(code)
  def guard():
+  """Recheck receipt identity, policy and robot binding before querying the provider."""
   with Session() as db:
    row=db.get(Record,identifier);_,_,fresh,_=eligible(db,row,for_send=False)
    if row.version!=version or unpack(row).get('provider_task_id')!=known or fresh['policy_sha256']!=p['policy_sha256'] or fresh['recipient_user_id']!=p['recipient_user_id']:raise Rejected('QUERY_AUTHORIZATION_CHANGED')
@@ -522,6 +564,7 @@ async def query_one(identifier,version,*,sender=None):
  return {'id':identifier,'state':'accepted','delivery_state':result}
 
 def recover_sending(identifier,version,*,_lease=None):
+ """Freeze an interrupted sender claim as unknown under the exclusive sender lease."""
  if _lease is None:
   from app.owner_push_lock import sender_lock
   with sender_lock() as lease:return recover_sending(identifier,version,_lease=lease)

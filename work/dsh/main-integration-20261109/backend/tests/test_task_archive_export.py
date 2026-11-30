@@ -1,8 +1,9 @@
-"""Archive, active/history scope and streaming CSV export (plan items 7-9).
-
-Every task, request, attachment row and audit entry here is synthetic and lives
-in the shared temporary personal state.  Nothing is deployed, no real task or
-message is created, and no frontend is touched.
+"""Test archive settings, active/history scopes and streaming CSV export (items 7-9).
+The admin, employee and pilot fixtures provide shared temporary personal state;
+raw synthetic tasks and requests exercise indexed and Python fallback paths.
+Every task, request, attachment and audit row is synthetic; nothing is deployed,
+no real task or message is created, and no frontend is touched.
+Archive permissions, idempotency and CSV formula escaping must remain enforced.
 """
 import csv
 import io
@@ -28,15 +29,18 @@ TZ = ZoneInfo('Asia/Shanghai')
 
 
 def _today():
+    """Return today's Asia/Shanghai date for inclusive CSV date filters."""
     return datetime.now(TZ).date().isoformat()
 
 
 def _archive_body(item):
+    """Build a fresh idempotent archive payload from a task view or version."""
     version = item['version'] if isinstance(item, dict) else item
     return {'version': version, 'idempotency_key': uuid4().hex}
 
 
 def _audit_values(kind='audit'):
+    """Return unpacked audit records of the selected kind in the app organization."""
     from app import demo_mvp as m
     from app.models import Record, Session
     from app.service import unpack
@@ -47,6 +51,7 @@ def _audit_values(kind='audit'):
 
 def select_records(db, kind, organization_id):
     # Kept local so this module imports no app module at collection time.
+    """Build an organization-scoped query without importing app models at collection time."""
     from sqlalchemy import select
     from app.models import Record
     return select(Record).where(Record.organization_id == organization_id,
@@ -118,6 +123,7 @@ def _seed_request(lab, *, archived=False, title='合成需求'):
 
 
 def _csv(response):
+    """Require a successful UTF-8 BOM export and return its bytes and parsed rows."""
     assert response.status_code == 200, response.text
     raw = response.content
     assert raw.startswith(b'\xef\xbb\xbf')
@@ -126,14 +132,17 @@ def _csv(response):
 
 
 def _ids(rows):
+    """Return exported record identifiers, excluding the CSV header."""
     return [row[0] for row in rows[1:]]
 
 
 def _canon(value):
+    """Serialize values deterministically for response parity comparisons."""
     return json.dumps(value, sort_keys=True, ensure_ascii=False)
 
 
 def test_archive_setting_validation_audit_and_settings_preservation(admin):
+    """Archive settings must validate versions/ranges, survive normal saves and emit audits."""
     _, client = admin
     current = ok(client.get(A + '/archive-settings'))
     assert current['version'] == 0
@@ -170,6 +179,7 @@ def test_archive_setting_validation_audit_and_settings_preservation(admin):
 
 
 def test_archive_setting_requires_admin(pilot):
+    """A personal login without admin access must be denied archive settings."""
     client, _ = pilot.login()
     response = client.get(A + '/archive-settings')
     assert response.status_code == 403
@@ -177,6 +187,7 @@ def test_archive_setting_requires_admin(pilot):
 
 
 def test_admin_archive_restore_audit_and_not_archivable(admin):
+    """Admin archive/restore must reject open tasks, deduplicate writes and audit changes."""
     pilot, client = admin
     identifier = _raw_task(status='open')['id']
     _, version = _stored(identifier)
@@ -214,6 +225,7 @@ def test_admin_archive_restore_audit_and_not_archivable(admin):
 
 
 def test_leader_archive_restore_permissions_and_idempotency(pilot):
+    """Leaders may archive their own tasks idempotently and must reject foreign/stale writes."""
     client, _ = pilot.login()
     own = _raw_task()
     other = _raw_task(creator='other-leader')
@@ -247,6 +259,7 @@ def test_leader_archive_restore_permissions_and_idempotency(pilot):
 
 
 def test_employee_archive_restore_and_out_of_scope(employee):
+    """Employees may archive/restore assigned tasks without gaining access to other tasks."""
     lab = employee
     client = lab['c']
     task = lab['seed']()
@@ -279,6 +292,7 @@ def test_employee_archive_restore_and_out_of_scope(employee):
 
 
 def test_employee_lists_scope_and_fallback(employee, monkeypatch):
+    """Employee task/request scopes must match on indexed and fallback paths."""
     from app import demo_mvp as m
     lab = employee
     active = lab['seed']()
@@ -303,6 +317,7 @@ def test_employee_lists_scope_and_fallback(employee, monkeypatch):
 
 
 def test_leader_list_scope_and_fallback(pilot, monkeypatch):
+    """Leader active/history filters must match both paths and reject invalid scopes."""
     from app import demo_mvp as m
     client, _ = pilot.login()
     _raw_task(status='open', title='合成进行中')
@@ -318,6 +333,7 @@ def test_leader_list_scope_and_fallback(pilot, monkeypatch):
 
 
 def test_admin_list_scope_and_fallback(admin, monkeypatch):
+    """Admin list rows and summaries must respect archive scope on both query paths."""
     from app import demo_mvp as m
     pilot, client = admin
     first = _raw_task(status='open', title='合成当前任务')['id']
@@ -338,6 +354,7 @@ def test_admin_list_scope_and_fallback(admin, monkeypatch):
 
 
 def test_archived_task_rejects_employee_writes(employee):
+    """Archived tasks and requests must refuse progress, acknowledgement and replies."""
     from app import demo_mvp as m
     lab = employee
     client = lab['c']
@@ -362,6 +379,7 @@ def test_archived_task_rejects_employee_writes(employee):
 
 
 def test_archived_task_rejects_leader_review_and_attachment(pilot):
+    """Archived tasks must refuse leader acceptance and attachment deletion."""
     from app import demo_mvp as m
     client, _ = pilot.login()
     task = _raw_task(status='awaiting_acceptance', archived=True)
@@ -406,6 +424,7 @@ def test_history_scope_ignores_recency_window_and_pages(admin):
 
 
 def test_overview_completion_rate_is_created_in_window(admin):
+    """Completion rate must use tasks created in the window, separate from completion counts."""
     from app import demo_mvp as m
     pilot, client = admin
     now = datetime.now(timezone.utc)
@@ -424,6 +443,7 @@ def test_overview_completion_rate_is_created_in_window(admin):
 
 
 def test_overview_completion_rate_empty_window_is_none(admin):
+    """An empty creation window must return no completion rate rather than zero percent."""
     pilot, client = admin
     payload = ok(client.get(A + '/overview?days=1'))
     assert payload['stats']['tasks_created'] == 0
@@ -432,6 +452,7 @@ def test_overview_completion_rate_empty_window_is_none(admin):
 
 
 def test_cancelled_at_is_the_archive_clock_and_index_column(admin):
+    """Cancellation time must reach the index and drive archive age despite recent updates."""
     from app import archive_job, task_index
     from app.models import Session
     from sqlalchemy import text
@@ -453,6 +474,7 @@ def test_cancelled_at_is_the_archive_clock_and_index_column(admin):
 
 
 def test_scheduled_archive_never_goes_back_before_effective_at(admin):
+    """Scheduled archival must leave completions before its activation time untouched."""
     from app import archive_job
     from app.models import Session
     pilot, client = admin
@@ -471,6 +493,7 @@ def test_scheduled_archive_never_goes_back_before_effective_at(admin):
 
 
 def test_employee_and_request_lists_support_keyset_pages(employee):
+    """Task and request keyset pages must cover records without duplicate identifiers."""
     lab = employee
     seeded = [lab['seed']() for _ in range(3)]
     first = ok(lab['c'].get(E + '/tasks?limit=2'))
@@ -494,12 +517,14 @@ def test_employee_and_request_lists_support_keyset_pages(employee):
 
 
 def test_auto_archive_boundaries_and_off(admin):
+    """Only tasks older than the archive threshold qualify, and disabling prevents writes."""
     from app import archive_job
     from app.models import Session
     pilot, client = admin
     now = datetime.now(timezone.utc)
     identifiers = [_raw_task(title='合成归档' + str(index))['id']
                    for index in range(3)]
+    # Eligibility is strictly older than the threshold; exactly 90 days must stay active.
     for identifier, days in zip(identifiers, (89, 90, 91)):
         _force(identifier, {'status': 'completed',
                             'completed_at': (now - timedelta(days=days)).isoformat()})
@@ -528,6 +553,7 @@ def test_auto_archive_boundaries_and_off(admin):
 
 
 def test_auto_archive_skips_conflict(admin, monkeypatch):
+    """A concurrent version change must skip one candidate while archiving the other."""
     from app import archive_job, task_index, demo_mvp as m
     from app.models import Session
     pilot, client = admin
@@ -536,10 +562,12 @@ def test_auto_archive_skips_conflict(admin, monkeypatch):
     for identifier in identifiers:
         _force(identifier, {'status': 'completed',
                             'completed_at': (now - timedelta(days=100)).isoformat()})
+    # Inject the conflict after candidate selection to exercise the optimistic-lock write guard.
     original = task_index.load_records
     fired = {'done': False}
 
     def flaky(db, ids, *args, **kwargs):
+        """Load candidate rows and inject one version conflict before the archive write."""
         rows = original(db, ids, *args, **kwargs)
         if rows and not fired['done']:
             fired['done'] = True
@@ -562,6 +590,7 @@ def test_auto_archive_skips_conflict(admin, monkeypatch):
 
 
 def test_csv_admin_bom_header_escaping_and_scoping(admin):
+    """Admin CSV must include scoped tasks, neutralize formulas and record bounded audit data."""
     from app import task_export
     pilot, client = admin
     first = _raw_task(title='=SUM(A1:B1)')['id']
@@ -573,6 +602,7 @@ def test_csv_admin_bom_header_escaping_and_scoping(admin):
     assert rows[0] == task_export.HEADER
     assert len(rows) == 4
     assert {first, second, other['id']} <= set(_ids(rows))
+    # Spreadsheet programs must treat formula-like titles as text rather than executable cells.
     formula = next(row for row in rows[1:] if row[0] == first)
     assert formula[2] == "'=SUM(A1:B1)"
     disposition = response.headers['content-disposition']
@@ -585,6 +615,7 @@ def test_csv_admin_bom_header_escaping_and_scoping(admin):
 
 
 def test_csv_leader_scope_and_range(pilot):
+    """Leader CSV must contain only owned tasks and enforce valid date ranges."""
     client, _ = pilot.login()
     own = _raw_task(title='合成本人任务')
     _raw_task(creator='other-leader', title='合成他人任务')
@@ -607,6 +638,7 @@ def test_csv_leader_scope_and_range(pilot):
 
 
 def test_csv_employee_scope_and_streaming(employee):
+    """Employee streaming CSV must export only assigned tasks and audit the actual count."""
     from app import demo_mvp as m
     lab = employee
     own = lab['seed']()
@@ -625,6 +657,7 @@ def test_csv_employee_scope_and_streaming(employee):
 
 
 def test_csv_keyset_pages_and_fallback(admin, monkeypatch):
+    """CSV pagination must preserve tied-time rows on both indexed and fallback paths."""
     from app import task_export, task_index
     pilot, client = admin
     identifiers = [_raw_task(title='合成分页' + str(index))['id']
@@ -632,6 +665,7 @@ def test_csv_keyset_pages_and_fallback(admin, monkeypatch):
     stamp = datetime.now(timezone.utc).replace(microsecond=0).isoformat()
     for identifier in identifiers:
         _force(identifier, {}, created_at=stamp)
+    # Small pages and equal timestamps force identifier tie-breaking across CSV batches.
     monkeypatch.setattr(task_export, 'PAGE', 2)
     _, rows = _csv(client.get(A + '/export/tasks.csv?from=' + _today() + '&to=' + _today()))
     assert len(rows) == 6

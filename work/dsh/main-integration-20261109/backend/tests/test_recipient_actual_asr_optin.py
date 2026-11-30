@@ -1,6 +1,6 @@
-"""Opt-in independent-state acceptance: actual fixed UDS ASR, model replay.
-
-Never discovers services, loads corporate private data or requests a live model.
+"""Opt-in acceptance using actual fixed UDS ASR, synthetic audio, and model replay.
+Personal-pilot state and a fake directory isolate identity and business data.
+Never discover services, load corporate private data, or request a live model.
 Run only with A1_RECIPIENT_ACTUAL_ASR_SOCKET=/run/asr/service.sock explicitly set.
 """
 import asyncio,hashlib,json,os
@@ -12,9 +12,11 @@ from test_leader_console import ok,recording,upload
 from test_recording_workflow_author import body as edit_body
 from test_enterprise_directory_author import Reader,grant
 _REAL_HTTPX_UDS_HANDLE=httpx.AsyncHTTPTransport.handle_async_request
+# Real socket use is permitted only by the exact explicit opt-in; normal test runs stay offline.
 pytestmark=pytest.mark.skipif(os.getenv('A1_RECIPIENT_ACTUAL_ASR_SOCKET')!='/run/asr/service.sock',reason='actual fixed ASR socket not explicitly authorized')
 
 def test_actual_uploaded_synthetic_audio_directory_and_single_action(pilot,monkeypatch,tmp_path):
+ """With explicit socket opt-in, verify real ASR replay, recipient selection, and deadline blocking."""
  from app import demo_mvp as m
  from app.enterprise_directory import sync
  from app.local_asr import LocalAsr
@@ -27,16 +29,25 @@ def test_actual_uploaded_synthetic_audio_directory_and_single_action(pilot,monke
  # Cover both Record.created_at's retained now() default and the past-due check.
  fixed=datetime(2026,10,30,8,tzinfo=timezone(timedelta(hours=8)))
  class FixedDatetime(datetime):
+  """Provide a fixed recording/deadline calendar after directory synchronization."""
   @classmethod
-  def now(cls,tz=None):return fixed.astimezone(tz) if tz is not None else fixed.replace(tzinfo=None)
+  def now(cls,tz=None):
+   """Return the fixed instant in the requested timezone or as a naive value."""
+   return fixed.astimezone(tz) if tz is not None else fixed.replace(tzinfo=None)
  # Only this fixed Unix socket transport is restored; native identity remains fake.
  async def fixed_uds_only(transport,request):
+  """Delegate only approved ASR host and endpoint requests to the captured real UDS transport."""
   assert request.url.host=='asr.internal' and request.url.path in ('/healthz','/v1/transcribe')
   return await _REAL_HTTPX_UDS_HANDLE(transport,request)
  monkeypatch.setattr(httpx.AsyncHTTPTransport,'handle_async_request',fixed_uds_only)
  class ApprovedDirectory(Reader):
-  async def children(self,parent):return [{'dept_id':2,'parent_id':1,'name':'安装部'},{'dept_id':3,'parent_id':1,'name':'采购部'}] if parent=='1' else []
-  async def members(self,department,cursor):return {'list':[{'userid':'synthetic-a' if department=='2' else 'synthetic-b','name':'王志明'}] if department in ('2','3') else [],'has_more':False}
+  """Provide two synthetic departments with ambiguous same-name employees."""
+  async def children(self,parent):
+   """Return the two synthetic departments only for the root department."""
+   return [{'dept_id':2,'parent_id':1,'name':'安装部'},{'dept_id':3,'parent_id':1,'name':'采购部'}] if parent=='1' else []
+  async def members(self,department,cursor):
+   """Return a same-name synthetic employee per approved department without pagination."""
+   return {'list':[{'userid':'synthetic-a' if department=='2' else 'synthetic-b','name':'王志明'}] if department in ('2','3') else [],'has_more':False}
  grant(pilot);asyncio.run(sync(ApprovedDirectory(pilot.cfg['organization_id'])))
  # Sync must finish with real timestamps before fixing recording/deadline time.
  monkeypatch.setattr(models,'datetime',FixedDatetime)
@@ -44,6 +55,7 @@ def test_actual_uploaded_synthetic_audio_directory_and_single_action(pilot,monke
  manifest=Path(__file__).resolve().parents[1]/'src/app/approved-synthetic-model-results.json'
  replay=ApprovedModelReplay(manifest,hashlib.sha256(manifest.read_bytes()).hexdigest());asr=LocalAsr('/run/asr/service.sock');calls=[]
  async def transcriber(request):
+  """Call fixed-socket ASR and record audio/text digests and provider evidence."""
   result=await asr(request);calls.append({'audio_sha256':request['audio_sha256'],'text_sha256':hashlib.sha256(result['text'].encode()).hexdigest(),'evidence_kind':result['evidence_kind'],'provider':result['provider']});return result
  transcriber.evidence_kind='local_asr'
  pilot.app=m.build_app(instance_id=m.settings.instance_id,personal_code_resolver=pilot.resolver,recording_transcriber=transcriber,recording_analyzer=replay)

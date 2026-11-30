@@ -1,7 +1,7 @@
-"""Actual discovered personal-MCP inputs, preview only. No transport/token IO.
-
-There is no outputSchema and no verified object identity, so no response parser,
-cursor generator, transcript completion claim, or draft writer is provided here.
+"""Build preview-only plans from discovered personal-MCP input schemas.
+There is no transport/token I/O, outputSchema or verified object identity.
+Therefore no response parser, cursor generator, transcript-completion claim or draft
+writer is provided; link validation comes from minutes_link_import.
 """
 import hashlib
 from pathlib import Path
@@ -49,6 +49,7 @@ def classify_tool_failure(result):
 
 
 def build_preview(source_url):
+    """Build a schema-fingerprinted, bounded single-link plan without executing remote calls."""
     target = candidate_id(source_url)
     return {
         'preview_only': True,

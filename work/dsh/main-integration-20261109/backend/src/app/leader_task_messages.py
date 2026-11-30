@@ -1,4 +1,7 @@
-"""Send immutable task messages and look up the original committed request."""
+"""Send immutable task messages from the leader workbench and recover their receipts.
+Events, inbox items and optional push outbox rows share the committed request identity.
+Receipt lookup must never send again; current push state is projected separately.
+"""
 import hashlib
 import re
 from typing import Literal
@@ -22,6 +25,7 @@ VERSION = 'leader-task-message.v1'
 
 
 class Send(m.TaskAttachmentFields):
+    """Validate a versioned reminder or supplemental instruction and optional attachments."""
     version: int = Field(ge=1)
     idempotency_key: str = Field(pattern=UUID_PATTERN)
     kind: Literal['reminder', 'supplemental_instruction']
@@ -29,6 +33,7 @@ class Send(m.TaskAttachmentFields):
 
 
 def visible_task(db, identifier, user):
+    """Load a creator-owned task eligible for leader/member messaging."""
     row = m._get(db, identifier, 'task', user, creator_only=True)
     value = unpack(row)
     if value.get('acceptance_run_id') or user.get('role') not in ('leader', 'member'):
@@ -37,6 +42,7 @@ def visible_task(db, identifier, user):
 
 
 def response(db, committed):
+    """Project the immutable committed response with the outbox's current push status."""
     data = dict(committed)
     outbox_id = data.pop('outbox_id')
     if outbox_id:
@@ -49,10 +55,12 @@ def response(db, committed):
 
 
 def register(app, owner):
+    """Register guarded task-message submission and original-receipt lookup routes."""
     path = '/api/v1/leader/tasks/{identifier}/messages'
 
     @app.post(path)
     def send(identifier: str, body: Send, user=Depends(owner), db=Depends(m.dbdep)):
+        """Commit an immutable message event and eligible inbox/outbox rows exactly once per key."""
         content = body.content.strip() if body.content is not None else None
         if body.kind == 'supplemental_instruction' and not content:
             m.field_error({'content': 'REQUIRED'})
@@ -67,11 +75,13 @@ def register(app, owner):
         route = f'leader-task-message:{scope}:{identifier}'
         key, signature, replay = m._request(db, user, route, body)
         guard = db.info['employee_commit_guard']
+        # Replays reuse immutable event/inbox identities while reporting current delivery state.
         if replay is not None:
             guard()
             return response(db, replay)
         if row.version != body.version:
             m.fail('VERSION_CONFLICT', 409)
+        # A stale UI cannot append a new instruction after the task closes.
         if task.get('status') not in ACTIVE:
             m.fail('TASK_NOT_ACTIVE', 409)
 
@@ -98,6 +108,7 @@ def register(app, owner):
             link(db,identifier,event,user,body.attachment_ids)
         inbox = outbox = None
         push = {'state': 'blocked', 'blocked_code': 'RECIPIENT_OUT_OF_SCOPE'}
+        # Persisting an inbox item does not authorize external delivery; outbox policy is separate.
         if eligible:
             inbox = m._new(db, 'mvp_notice', {
                 'employee_inbox': True, 'recipient_id': recipient, 'owner_scope_sha256': scope,
@@ -134,6 +145,7 @@ def register(app, owner):
 
     @app.get(path + '/receipts/{idempotency_key}')
     def receipt(identifier: str, idempotency_key: str, user=Depends(owner), db=Depends(m.dbdep)):
+        """Recover the original scoped message request and project its current push state."""
         if not re.fullmatch(UUID_PATTERN, idempotency_key):
             m.fail('INVALID_RECEIPT_KEY')
         visible_task(db, identifier, user)

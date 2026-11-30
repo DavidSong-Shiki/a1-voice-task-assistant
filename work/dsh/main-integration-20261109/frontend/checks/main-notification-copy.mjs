@@ -1,6 +1,11 @@
+/**
+ * Test lifecycle notification labels and failure explanations without browser rendering.
+ * A minimal document stub permits importing the baseline lifecycle copy helpers.
+ * Platform acceptance must not be described as verified delivery or a reason to resend.
+ */
 import assert from 'node:assert/strict';
 // Only pure copy helpers are under test; this is not a browser rendering test.
-globalThis.document={addEventListener(){}};
+globalThis.document={/** Ignore document listeners while testing pure notification copy. */addEventListener(){}};
 const {receiptLabel,receiptReason}=await import('../src/baseline/lifecycle.js');
 assert.match(receiptReason('EVENT_EXPIRED_NO_BACKFILL'),/不补发历史通知/);
 assert.match(receiptReason('OWNER_DAILY_LIMIT_REACHED'),/不代表事项保存失败/);

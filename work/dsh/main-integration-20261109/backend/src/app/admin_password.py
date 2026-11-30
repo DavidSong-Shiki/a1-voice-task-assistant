@@ -1,4 +1,6 @@
-"""Password entry for the existing admin-only personal session boundary."""
+"""Password entry for the existing admin-only personal session boundary.
+The admin center registers login/logout routes backed by personal-auth sessions.
+The module CLI writes private scrypt configuration; passwords stay out of output."""
 from app import platform_fs as pfs
 import argparse
 import hashlib
@@ -26,6 +28,7 @@ from app.service import unpack
 
 
 def read_config(path):
+    """Return validated private scrypt settings, or None for unreadable or unsafe input."""
     try:
         fd = os.open(path, os.O_RDONLY | pfs.NOFOLLOW | pfs.NONBLOCK)
         with os.fdopen(fd, encoding='utf-8') as stream:
@@ -45,13 +48,16 @@ def read_config(path):
 
 
 def verify(cfg, username, password):
+    """Check a password and username against validated scrypt settings using constant-time comparisons."""
     digest = hashlib.scrypt(password.encode(), salt=bytes.fromhex(cfg['salt']),
                             n=32768, r=8, p=1, maxmem=67108864, dklen=32)
+    # Perform the password digest comparison even when the supplied username is wrong.
     valid = hmac.compare_digest(digest, bytes.fromhex(cfg['hash']))
     return hmac.compare_digest(username.encode(), cfg['username'].encode()) and valid
 
 
 def make_config(username, password):
+    """Generate salted scrypt settings for an admin password of the accepted length."""
     if username != 'admin' or not 8 <= len(password) <= 128:
         raise ValueError('Invalid administrator credentials')
     salt = secrets.token_bytes(16)
@@ -62,14 +68,18 @@ def make_config(username, password):
 
 
 class Login(m.Strict):
+    """Bound the username and password fields accepted by the admin login endpoint."""
     username: str = Field(min_length=1, max_length=64)
     password: str = Field(min_length=1, max_length=256)
 
 
 def register(app):
+    """Register password login and session logout on the personal application."""
     @app.post('/api/v1/admin/auth/login')
     def login(body: Login, req: Request, db=Depends(m.dbdep)):
+        """Rate-limit password attempts and issue an admin-only session on valid credentials."""
         cfg, policy = auth.policy()
+        # Serialize failure counters and session issuance across concurrent login attempts.
         db.execute(text('BEGIN IMMEDIATE'))
         outcome = 'invalid'
         response = None
@@ -99,6 +109,7 @@ def register(app):
                     outcome = 'success'
                     failures = {'count': 0, 'first_at': now(), 'locked_until': None}
                     prior = req.cookies.get(auth.SESSION)
+                    # Revoke the prior cookie-backed session before issuing a fresh admin session.
                     if prior:
                         old = db.scalar(select(Record).where(Record.kind == 'personal_session', Record.dedup == auth.sha(prior)))
                         if old:
@@ -116,6 +127,7 @@ def register(app):
                     if failures['count'] == 0:
                         failures['first_at'] = now()
                     failures['count'] += 1
+                    # Five failures lock the shared admin entry for 900 seconds.
                     if failures['count'] >= 5:
                         failures['locked_until'] = auth.stamp(900)
                     response = JSONResponse({'error': {'code': 'ADMIN_LOGIN_INVALID', 'message': 'ADMIN_LOGIN_INVALID'}}, status_code=401)
@@ -130,6 +142,7 @@ def register(app):
 
     @app.post('/api/v1/admin/auth/logout')
     def logout(req: Request, db=Depends(m.dbdep)):
+        """Authenticate and revoke the current session, then clear its browser cookies."""
         auth.authenticate(db, req, settings.instance_id)
         row = db.scalar(select(Record).where(Record.kind == 'personal_session', Record.dedup == auth.sha(req.cookies[auth.SESSION])))
         value = unpack(row); value['revoked'] = True
@@ -151,6 +164,7 @@ if __name__ == '__main__':
         import termios
         terminal = termios.tcgetattr(sys.stdin.fileno())
         hidden = terminal.copy()
+        # Restore terminal echo in finally even if password input fails.
         hidden[3] &= ~termios.ECHO
         try:
             termios.tcsetattr(sys.stdin.fileno(), termios.TCSANOW, hidden)
@@ -170,6 +184,7 @@ if __name__ == '__main__':
         try:
             fd = os.open(target, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
         except FileExistsError:
+            # Replace existing configurations from a private sibling temporary file.
             fd, temporary = tempfile.mkstemp(prefix='.admin-password-', dir=target.parent)
         with os.fdopen(fd, 'w', encoding='utf-8') as stream:
             pfs.chmod_private(stream.fileno())

@@ -1,7 +1,9 @@
-"""Persistent local-only demo workflow using the project's Record store.
-
-No production routes, model, gateway, event intake, or credential loader.
-"""
+"""Persist workbench inputs, tasks, receipts and local workflow routes in Record storage.
+Originally the local-only demo workflow, this module also supplies the shared
+business operations and app factory used by the personal runtime. It does not
+implement model execution, the production gateway, event intake or credential loader.
+Keep provenance, actor access, version checks and idempotent responses together;
+record mutations and queued task events must cross the same authorization commit."""
 import hashlib
 import json
 import secrets
@@ -29,18 +31,22 @@ ORG='demo-mvp-org'
 SOURCE='demo_mvp'
 ROOT=Path(__file__).resolve().parents[2]
 
-class Strict(BaseModel):model_config=ConfigDict(extra='forbid',strict=True)
+class Strict(BaseModel):"""Reject extra fields and implicit type coercion in workflow request models.""";model_config=ConfigDict(extra='forbid',strict=True)
 class Login(Strict):
+    """Validate bounded local-account login credentials."""
     username:str=Field(min_length=1,max_length=64)
     password:str=Field(min_length=1,max_length=256)
-class Logout(Strict):pass
+class Logout(Strict):"""Represent the strict empty local logout request.""";pass
 class DemoLogin(Strict):
+    """Validate an opaque configured demo-login option ID."""
     option_id:str=Field(min_length=16,max_length=100,pattern=r'^[A-Za-z0-9_-]+$')
-class Keyed(Strict):idempotency_key:str=Field(min_length=8,max_length=100)
+class Keyed(Strict):"""Require a bounded idempotency key for workflow mutations.""";idempotency_key:str=Field(min_length=8,max_length=100)
 class SourceMode(Keyed):
+    """Validate a versioned source-policy dispatch mode change."""
     version:int=Field(ge=1)
     dispatch_mode:Literal['source_auto','human']
 class NewInput(Keyed):
+    """Validate manually supplied text, timestamps and declared transcript provenance."""
     text:str=Field(min_length=1,max_length=10000)
     entered_at:str
     source_type:Literal['manual_text','dingtalk_ui_manual']='manual_text'
@@ -53,6 +59,7 @@ class NewInput(Keyed):
     permission_declaration:Literal['user_declared_local_demo']='user_declared_local_demo'
     timezone:Literal['Asia/Shanghai']='Asia/Shanghai'
 class Card(Strict):
+    """Describe one reviewed action with explicit recipient, deadline and task-link choices."""
     action_id:str
     category:Literal['report','confirmation','execution','query']
     title:str=Field(min_length=1,max_length=1000)
@@ -62,12 +69,15 @@ class Card(Strict):
     linked_task_id:str|None=None
     notify:bool=False
 class Confirm(Keyed):
+    """Require a versioned complete set of reviewed action cards."""
     manual_text_usable:bool=False
     version:int=Field(ge=1)
     actions:list[Card]=Field(min_length=1,max_length=20)
 class TaskAttachmentFields(Keyed):
+    """Carry bounded attachment references alongside a mutation's idempotency key."""
     attachment_ids:list[Annotated[str,Field(pattern=r"^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$")]]=Field(default_factory=list,max_length=9)
 class Progress(TaskAttachmentFields):
+    """Validate employee progress, blocker operations and optional acceptance submission."""
     version:int=Field(ge=1)
     content:str=Field(min_length=1,max_length=3000)
     blockers:str|None=Field(default=None,max_length=3000)
@@ -79,40 +89,57 @@ class Progress(TaskAttachmentFields):
     submit_for_acceptance:bool=False
     notify:bool=False
 class KeyedVersion(Keyed):
+    """Require a current record version for an idempotent mutation."""
     version:int=Field(ge=1)
 class Review(TaskAttachmentFields):
+    """Validate an acceptance or return decision with its reason and attachments."""
     version:int=Field(ge=1)
     decision:Literal['accept','return']
     reason:str=Field(min_length=1,max_length=2000)
 class Reply(TaskAttachmentFields):
+    """Validate report text or a structured confirmation outcome and attachments."""
     version:int=Field(ge=1)
     content:str=Field(min_length=1,max_length=3000)
     result:str|None=Field(default=None,max_length=3000)
     confirmation_outcome:Literal['confirmed','unconfirmed','exception']|None=None
 
-def fail(code,status=422):raise HTTPException(status,code)
+def fail(code,status=422):
+    """Raise a workflow HTTP error using the supplied code and status."""
+    raise HTTPException(status,code)
 def field_error(fields):
+    """Raise structured field-validation errors when invalid fields were collected."""
     if fields:fail({'code':'FIELD_VALIDATION_FAILED','fields':fields})
 def aware(value):
+    """Parse a supplied timestamp and require an explicit timezone."""
     try:
         parsed=datetime.fromisoformat(value.replace('Z','+00:00'))
         if parsed.tzinfo is None:raise ValueError()
         return parsed
     except (AttributeError,ValueError,TypeError):fail('TIMEZONE_REQUIRED')
 def nonblank(value):
+    """Return trimmed nonempty text or reject a missing or whitespace-only value."""
     if not value or not value.strip():fail('TEXT_REQUIRED')
     return value.strip()
-def canonical(value):return json.dumps(value,sort_keys=True,separators=(',',':'),ensure_ascii=False)
-def member(db,value,*,member_scope=False):return trial_auth.member(db,value,member_scope=member_scope)
-def actor(user):return {k:user[k] for k in ('id','name')}
+def canonical(value):
+    """Serialize deterministic JSON for source and idempotency hashing."""
+    return json.dumps(value,sort_keys=True,separators=(',',':'),ensure_ascii=False)
+def member(db,value,*,member_scope=False):
+    """Resolve a recipient through trial-auth assignment rules and optional member scope."""
+    return trial_auth.member(db,value,member_scope=member_scope)
+def actor(user):
+    """Project the stable ID and display name stored with business actions."""
+    return {k:user[k] for k in ('id','name')}
 def dbdep():
+    """Yield a request database session that closes when dependency processing ends."""
     with Session() as db:yield db
 
 def _new(db,kind,data,dedup=None):
+    """Insert an organization-scoped record with the workflow's required provenance fields."""
     return record(db,kind,{'source_kind':SOURCE,'synthetic':True,**data},dedup,ORG)
 CONFIRMATION_LABELS={'confirmed':'已确认','unconfirmed':'无法核实','exception':'核实有异常'}
 
 def _reply_projection(entry,default_schema='legacy.free_text'):
+    """Project legacy or structured replies without inventing confirmation outcomes."""
     result=dict(entry)
     schema=result.get('result_schema',default_schema)
     outcome=result.get('confirmation_outcome') if schema=='confirmation.v1' else None
@@ -140,11 +167,13 @@ def _progress_projection(value):
     return {'current_blockers':blockers,'current_expected_at':eta,'expected_at_basis':'legacy' if eta else 'unknown','blocker_history':history}
 
 def _task_projection(value):
+    """Project task blockers and report history consistently for old and new records."""
     result={**value,**_progress_projection(value)}
     result['report_history']=[_reply_projection(item) for item in value.get('report_history',[])]
     return result
 
 def _view(row):
+    """Project workflow record kinds with compatible reply and draft-deletion fields."""
     value=task_view(row)
     if row.kind=='input':
         value['can_delete']=bool(value.get('state')=='draft' and not value.get('deleted') and not value.get('results') and not value.get('confirmed_actions'))
@@ -159,6 +188,7 @@ def _view(row):
     return value
 
 def _validate_employee_progress(body):
+    """Collect field-specific progress, blocker and submission validation errors."""
     fields={}
     if not body.content.strip():fields['content']='REQUIRED'
     if body.blocker_action=='set' and not (body.blockers or '').strip():fields['blockers']='REQUIRED'
@@ -174,6 +204,7 @@ def _validate_employee_progress(body):
     field_error(fields)
 
 def _apply_progress(value,body,user):
+    """Derive effective blockers, ETA, progress entry and audit detail without writing."""
     current=_progress_projection(value)
     before=dict(current['current_blockers']);blockers=dict(before)
     action=body.blocker_action or ('set' if body.blockers and body.blockers.strip() else 'keep')
@@ -197,6 +228,7 @@ def _apply_progress(value,body,user):
     return effective,entry,{'blocker_action':action,'before':before,'after':blockers,'resolution_note':entry['blocker_resolution_note'],'at':timestamp}
 
 def _get(db,identifier,kind,user,*,creator_only=False):
+    """Load a source-matched record only within the caller's creator or assignee access."""
     row=db.get(Record,identifier)
     if not row or row.organization_id!=ORG or row.kind!=kind:fail('NOT_FOUND',404)
     value=unpack(row)
@@ -226,15 +258,18 @@ def _recording_busy(db,user,identifier,value):
     return recorded.get('input_id')==identifier and not recorded.get('deleted') and (recorded.get('workflow') or {}).get('state') in ('processing','unknown')
 
 def _deletable(db,user,row):
+    """Return whether an untouched draft can be deleted without interrupting recording work."""
     value=unpack(row)
     if value.get('state')!='draft' or value.get('deleted') or value.get('results') or value.get('confirmed_actions'):return False
     return not _recording_busy(db,user,row.id,value)
 
 def _input_view(db,user,row):
+    """Project an input with deletion eligibility based on its linked recording state."""
     value=_view(row);value['can_delete']=_deletable(db,user,row)
     return value
 
 def _leader(user):
+    """Require the leader role for owner-only workflow operations."""
     if user['role']!='leader':fail('LEADER_REQUIRED',403)
 
 def _workspace(user):
@@ -245,15 +280,18 @@ def _workspace(user):
     """
     if user.get('role') not in ('leader','member') or user.get('role') is None:fail('LEADER_REQUIRED',403)
 def _employee_task(row,user):
+    """Require the employee role and the task's exact assignee identity."""
     if user['role']!='employee' or unpack(row).get('assignee',{}).get('id')!=user['id']:fail('ASSIGNEE_REQUIRED',403)
 
 def _request(db,user,route,body):
+    """Bind an idempotency key to actor, route and payload, returning a matching saved response."""
     if settings.mode=='personal_pilot' and user.get('role')=='member':db.info['member_actor']=user
     if settings.mode=='personal_pilot' and user.get('role')=='leader':
         from app.attention_notifications import ensure
         ensure(db,user);db.info['workbench_actor']=user
     key=hashlib.sha256((user['id']+'\0'+route+'\0'+body.idempotency_key).encode()).hexdigest()
     payload=body.model_dump()
+    # Omitted optional fields retain historical idempotency signatures.
     additions=('blocker_action','blocker_resolution_note') if isinstance(body,Progress) else ('confirmation_outcome',) if isinstance(body,Reply) else ()
     for field in additions:
         if payload[field] is None:payload.pop(field)
@@ -267,10 +305,12 @@ def _request(db,user,route,body):
     return key,signature,None
 
 def _finish(db,key,signature,response,*,expected_authorization=None):
+    """Persist the response and commit business writes under current authorization fences."""
     if settings.mode=='personal_pilot':
         from app.personal_auth import policy
         from app.personal_policy import authorization_commit,PolicyError
         def check():
+            """Recheck current policy, member access and any expected roster or authorization version."""
             _,current=policy()
             if db.info.get('member_actor'):
                 from app.personal_auth import directory_member,member_login_allowed
@@ -314,24 +354,30 @@ def _finish(db,key,signature,response,*,expected_authorization=None):
     return response
 
 def _cas(db,row,version,value):
+    """Update a workflow row only at the expected version, rejecting concurrent changes."""
     changed=db.execute(update(Record).where(Record.id==row.id,Record.organization_id==ORG,Record.version==version).values(data=dump(value),version=Record.version+1)).rowcount
     if not changed:db.rollback();fail('VERSION_CONFLICT',409)
     db.expire(row)
 
 def _receipt(db,*,kind,creator,author,content,task_id=None,request_id=None,result=None,event_id=None,reply_metadata=None):
+    """Create a provenance-tagged receipt for an assignment, query or workflow action."""
     return _new(db,'mvp_receipt',{'type':kind,'created_by':creator,'actor':author,'content':content,'result':result,'task_id':task_id,'request_id':request_id,**(reply_metadata or {})},event_id)
 
 def _notice(db,receipt,recipient,message,event_id,*,title=None):
+    """Store a local simulated notification linked to a receipt and event identity."""
     data={'receipt_id':receipt.id,'recipient_id':recipient,'state':'simulated_sent','message':message,'delivery_verification':'local_simulation_only'}
     if title is not None:data['title']=title
     return _new(db,'mvp_notice',data,event_id)
 
-def _audit(db,event,user,resource_id,details=None):_new(db,'audit',{'event':event,'actor':actor(user),'resource_id':resource_id,**({'details':details} if details is not None else {})})
+def _audit(db,event,user,resource_id,details=None):
+    """Append an actor-attributed workflow audit record without committing."""
+    _new(db,'audit',{'event':event,'actor':actor(user),'resource_id':resource_id,**({'details':details} if details is not None else {})})
 
 SCOPES=('all','active','history')
 ARCHIVED_STATUSES=('completed','cancelled')
 
 def scope_archived(scope):
+    """Map a supported task-list scope to its archive filter."""
     if scope not in SCOPES:fail('INVALID_TASK_FILTER')
     return {'all':None,'active':False,'history':True}[scope]
 
@@ -341,6 +387,7 @@ def _archive_marks(value):
     return marks if isinstance(marks,dict) else None
 
 def _legacy_mark(value):
+    """Project the legacy shared archive label when a timestamp exists."""
     at=value.get('archived_at')
     if not at:return None
     return {'at':at,'by':value.get('archived_by'),'legacy':True}
@@ -489,6 +536,7 @@ def archive_apply(db,user,identifier,body,*,archived,creator_only=False,route_pr
     return None,(key,signature,row)
 
 def confirm_business(identifier,body,user,db,*,confirmation_method='human',batch_id=None,commit=True):
+    """Validate all reviewed actions before creating tasks, requests or query receipts."""
     if settings.mode=='personal_pilot' and any(a.notify for a in body.actions):fail('FEATURE_DISABLED',403)
     _workspace(user);row=_get(db,identifier,'input',user,creator_only=True)
     from app.delegate_grant import check_assignee
@@ -516,6 +564,7 @@ def confirm_business(identifier,body,user,db,*,confirmation_method='human',batch
     if row.version!=body.version:fail('VERSION_CONFLICT',409)
     ids=[a['action_id'] for a in value['actions']]
     if len(set(c.action_id for c in body.actions))!=len(ids) or set(c.action_id for c in body.actions)!=set(ids):fail('ACTION_SET_MISMATCH')
+    # Validate the complete action set before creating any business result records.
     validated=[];person_confirmations=[]
     for card in body.actions:
         nonblank(card.title)
@@ -605,6 +654,7 @@ def delete_business(identifier,body,user,db):
     return _finish(db,key,signature,_input_view(db,user,row),expected_authorization=expected_authorization)
 
 def create_text_input(body,user,db,*,commit=True):
+    """Deduplicate an owned text source and create a locally parsed, enriched draft."""
     _workspace(user);nonblank(body.text);nonblank(body.source_id);aware(body.entered_at)
     for time_value in (body.acquired_at,body.transcript_recorded_at):
         if time_value:aware(time_value)
@@ -621,6 +671,7 @@ def create_text_input(body,user,db,*,commit=True):
     source_row=db.scalar(select(Record).where(Record.organization_id==ORG,Record.kind=='mvp_source',Record.dedup==source_key))
     if source_row:
         old=unpack(source_row)
+        # Reusing a source cannot silently replace the text behind an existing draft.
         if old['text_sha256']!=hashlib.sha256(body.text.encode()).hexdigest():fail('SOURCE_CONTENT_CONFLICT',409)
         existing=_get(db,old['input_id'],'input',user,creator_only=True)
         response=_input_view(db,user,existing)
@@ -645,6 +696,7 @@ def create_text_input(body,user,db,*,commit=True):
 
 @asynccontextmanager
 async def app_lifespan(application):
+    """Start the bounded trial scheduler thread and join it during shutdown."""
     from app.batch_scheduler import run
     stopping=threading.Event()
     worker=threading.Thread(target=run,args=(stopping,),daemon=True,name='bounded-test-batch')
@@ -655,6 +707,7 @@ async def app_lifespan(application):
 
 @asynccontextmanager
 async def workflow_lifespan(application):
+    """Start personal recovery and maintenance tasks, cancelling them on shutdown."""
     import asyncio
     from app.recording_workflow import recover
     from app.text_dispatch import recover_text
@@ -673,6 +726,7 @@ async def workflow_lifespan(application):
         await asyncio.gather(task,text,attachments,archive,feedback,return_exceptions=True)
 
 def build_app(*,instance_id:str,personal_code_resolver=None,recording_transcriber=None,recording_analyzer=None,employee_profile_provider=None):
+    """Build the instance-bound FastAPI app and register mode-appropriate workbench modules."""
     if not isinstance(instance_id,str) or not instance_id:raise ValueError('INSTANCE_REQUIRED')
     if instance_id!=settings.instance_id:raise ValueError('TRIAL_INSTANCE_MISMATCH')
     # Account initialization, schema creation and migrations are explicit CLI work.
@@ -680,11 +734,13 @@ def build_app(*,instance_id:str,personal_code_resolver=None,recording_transcribe
     prefix='/api/v1/demo-mvp'
     @app.exception_handler(HTTPException)
     async def http_error(req,exc):
+        """Translate workflow HTTP errors into the public error envelope."""
         if exc.status_code==422 and isinstance(exc.detail,dict) and exc.detail.get('code')=='FIELD_VALIDATION_FAILED':
             return JSONResponse({'error':{**exc.detail,'message':'请检查表单字段'}},status_code=422)
         return JSONResponse({'error':{'code':str(exc.detail),'message':'录入时间或指令需核对' if exc.detail=='INPUT_TIME_OR_INSTRUCTION_REQUIRES_REVIEW' else str(exc.detail)}},status_code=exc.status_code)
     @app.exception_handler(RequestValidationError)
     async def validation(req,exc):
+        """Return safe request errors with field details only for supported forms."""
         if settings.mode=='personal_pilot' and req.method=='POST':
             parts=req.url.path.split('/')
             allowed_fields=()
@@ -697,11 +753,16 @@ def build_app(*,instance_id:str,personal_code_resolver=None,recording_transcribe
             if fields:return JSONResponse({'error':{'code':'FIELD_VALIDATION_FAILED','message':'请检查表单字段','fields':fields}},status_code=422)
         return JSONResponse({'error':{'code':'INVALID_REQUEST','message':'请检查表单字段'}},status_code=422)
     @app.exception_handler(IntegrityError)
-    async def duplicate(req,exc):return JSONResponse({'error':{'code':'CONCURRENT_CONFLICT','message':'记录已更新，请刷新'}},status_code=409)
+    async def duplicate(req,exc):
+        """Translate uniqueness conflicts into a refresh-required concurrent-conflict response."""
+        return JSONResponse({'error':{'code':'CONCURRENT_CONFLICT','message':'记录已更新，请刷新'}},status_code=409)
     @app.exception_handler(OperationalError)
-    async def busy(req,exc):return JSONResponse({'error':{'code':'CONCURRENT_CONFLICT','message':'记录正在更新，请刷新'}},status_code=409)
+    async def busy(req,exc):
+        """Translate database operational conflicts into a refresh-required response."""
+        return JSONResponse({'error':{'code':'CONCURRENT_CONFLICT','message':'记录正在更新，请刷新'}},status_code=409)
     @app.middleware('http')
     async def security(req,call_next):
+        """Enforce local-trial origin, content type and CSRF rules plus response security headers."""
         if settings.mode=='personal_pilot':return await call_next(req)
         if req.method=='POST' and req.url.path==prefix+'/session':
             return JSONResponse({'error':{'code':'NOT_FOUND','message':'记录不存在'}},status_code=404)
@@ -720,6 +781,7 @@ def build_app(*,instance_id:str,personal_code_resolver=None,recording_transcribe
         response.headers['X-Frame-Options']='DENY';response.headers['Referrer-Policy']='no-referrer'
         return response
     def auth(req:Request,db=Depends(dbdep)):
+        """Authenticate the active runtime and attach owner grant restrictions where applicable."""
         if settings.mode=='personal_pilot':
             from app.personal_auth import authenticate
             user=authenticate(db,req,instance_id)
@@ -731,16 +793,19 @@ def build_app(*,instance_id:str,personal_code_resolver=None,recording_transcribe
         return trial_auth.authenticate(db,req,instance_id)
     @app.get('/')
     def home():
+        """Serve the local demo page or a preparation-status response when absent."""
         path=ROOT/'web/demo-mvp.html'
         return FileResponse(path) if path.is_file() else JSONResponse({'mode':'local_trial','message':'本地演示页面准备中'})
     @app.get('/web/{name}')
     def asset(name:str):
+        """Serve only explicitly allowlisted local demo assets."""
         if name not in ('demo-mvp.js','demo-mvp.css','style.css'):fail('NOT_FOUND',404)
         path=ROOT/'web'/name
         if not path.is_file():fail('NOT_FOUND',404)
         return FileResponse(path)
     @app.get(prefix+'/health')
     def health(db=Depends(dbdep)):
+        """Check the persisted instance marker and expose bounded bridge capability status."""
         marker=db.scalar(select(Record).where(Record.organization_id==ORG,Record.kind=='trial_instance',Record.dedup=='instance'))
         if not marker or unpack(marker).get('instance_id')!=instance_id:fail('TRIAL_INSTANCE_MISMATCH',503)
         from app.dws_import import capabilities
@@ -748,6 +813,7 @@ def build_app(*,instance_id:str,personal_code_resolver=None,recording_transcribe
         return {'mode':'local_trial','instance_id':instance_id,'all_external_services_mocked':bridge['mode']!='live_dws','persistence':'sqlite_record','transport_online_verified':False,'dws_import':bridge}
     @app.get(prefix+'/config')
     def config():
+        """Return runtime-specific workflow features and authentication capabilities."""
         if settings.mode=='personal_pilot':
             from app.personal_policy import FEATURES
             return {'mode':'personal_pilot','simulation':True,'features':FEATURES,'capabilities':{'persistent_workflow':True,'password_login':False,'demo_quick_login':False,'external_writes_enabled':False}}
@@ -755,25 +821,30 @@ def build_app(*,instance_id:str,personal_code_resolver=None,recording_transcribe
         bridge=capabilities()
         return {'mode':'local_trial','all_external_services_mocked':bridge['mode']!='live_dws','capabilities':{'persistent_workflow':True,'password_login':True,'demo_quick_login':trial_auth.demo_configuration() is not None,'dws_import':bridge}}
     def login_response(user,token,csrf):
+        """Build a local login response and issue session and CSRF cookies."""
         res=JSONResponse({'mode':'local_trial','csrf_token':csrf,'user':user,'synthetic_business':True})
         res.set_cookie('a1_trial_session',token,httponly=True,samesite='strict',secure=settings.secure_cookies,max_age=28800)
         res.set_cookie('a1_trial_csrf',csrf,samesite='strict',secure=settings.secure_cookies,max_age=28800)
         return res
     @app.get('/api/v1/trial/auth/demo-options')
     def demo_options(req:Request,db=Depends(dbdep)):
+        """List the configured and currently usable local demo identities."""
         return {'mode':'local_trial','demo_only':True,'options':trial_auth.demo_options(db,req)}
     @app.post('/api/v1/trial/auth/demo-login')
     def demo_login(body:DemoLogin,req:Request,db=Depends(dbdep)):
+        """Authenticate a demo option and return cookies, masking database conflicts."""
         try:user,token,csrf=trial_auth.demo_login(db,req,body.option_id,instance_id)
         except (IntegrityError,OperationalError):db.rollback();fail('LOGIN_FAILED',401)
         return login_response(user,token,csrf)
     @app.post('/api/v1/trial/auth/login')
     def login(body:Login,req:Request,db=Depends(dbdep)):
+        """Authenticate local credentials and return session cookies or a stable failure."""
         try:user,token,csrf=trial_auth.login(db,login_name=body.username,password=body.password,client_host=req.client.host if req.client else None,instance_id=instance_id,prior_token=req.cookies.get('a1_trial_session'))
         except (IntegrityError,OperationalError):db.rollback();fail('LOGIN_FAILED',401)
         return login_response(user,token,csrf)
     @app.post('/api/v1/trial/auth/logout')
     def logout(body:Logout,req:Request,user=Depends(auth),db=Depends(dbdep)):
+        """Revoke the local session and remove its cookies."""
         trial_auth.logout(db,req)
         res=JSONResponse({'state':'logged_out','mode':'local_trial'})
         res.delete_cookie('a1_trial_session',httponly=True,samesite='strict',secure=settings.secure_cookies)
@@ -781,6 +852,7 @@ def build_app(*,instance_id:str,personal_code_resolver=None,recording_transcribe
         return res
     @app.get(prefix+'/session')
     def session(user=Depends(auth)):
+        """Return the current runtime's authenticated identity and capability projection."""
         if settings.mode=='personal_pilot':
             from app.personal_auth import policy,payload
             cfg,_=policy();return payload(cfg,user)
@@ -788,6 +860,7 @@ def build_app(*,instance_id:str,personal_code_resolver=None,recording_transcribe
         return {'mode':'local_trial','user':user,'organization':{'id':ORG,'name':'隔离合成企业'},'all_external_services_mocked':capabilities()['mode']!='live_dws'}
     @app.post(prefix+'/source-policies/{identifier}/mode')
     def source_mode(identifier:str,body:SourceMode,user=Depends(auth),db=Depends(dbdep)):
+        """Change an owned enabled source policy using idempotency and version protection."""
         _leader(user);row=_get(db,identifier,'mvp_source_policy',user,creator_only=True)
         key,signature,replay=_request(db,user,'source-mode:'+identifier,body)
         if replay is not None:return _view(row)
@@ -798,26 +871,34 @@ def build_app(*,instance_id:str,personal_code_resolver=None,recording_transcribe
         return _finish(db,key,signature,_view(row))
     @app.get(prefix+'/source-policies')
     def source_policies(user=Depends(auth),db=Depends(dbdep)):
+        """List source policies created by the current leader."""
         _leader(user)
         return {'items':[_view(r) for r in db.scalars(select(Record).where(Record.organization_id==ORG,Record.kind=='mvp_source_policy')) if unpack(r).get('created_by',{}).get('id')==user['id']]}
     @app.get(prefix+'/test-batches')
     def batches(user=Depends(auth),db=Depends(dbdep)):
+        """Return the current leader's entries from the latest twenty batch records."""
         _leader(user)
         return {'items':[_view(r) for r in db.scalars(select(Record).where(Record.organization_id==ORG,Record.kind=='mvp_batch').order_by(Record.created_at.desc()).limit(20)) if unpack(r).get('created_by',{}).get('id')==user['id']]}
     @app.get(prefix+'/members')
-    def members(user=Depends(auth),db=Depends(dbdep)):return {'items':[member(db,value['id']) for value in trial_auth.members(db)]}
+    def members(user=Depends(auth),db=Depends(dbdep)):
+        """Return recipients resolved through current assignment rules."""
+        return {'items':[member(db,value['id']) for value in trial_auth.members(db)]}
     @app.post(prefix+'/inputs')
     def new_input(body:NewInput,user=Depends(auth),db=Depends(dbdep)):
+        """Create or recover an owned text-input draft through the shared business operation."""
         return create_text_input(body,user,db)
     @app.get(prefix+'/inputs')
     def inputs(user=Depends(auth),db=Depends(dbdep)):
+        """List provenance-matched inputs created by the current workbench actor."""
         _workspace(user)
         return {'items':[_input_view(db,user,r) for r in db.scalars(select(Record).where(Record.organization_id==ORG,Record.kind=='input').order_by(Record.created_at.desc())) if unpack(r).get('source_kind')==SOURCE and unpack(r).get('created_by',{}).get('id')==user['id']]}
     @app.get(prefix+'/inputs/{identifier}')
     def get_input(identifier:str,user=Depends(auth),db=Depends(dbdep)):
+        """Return one owned input with current deletion eligibility."""
         _workspace(user);return _input_view(db,user,_get(db,identifier,'input',user,creator_only=True))
     @app.post(prefix+'/inputs/{identifier}/review-directory')
     def review_directory(identifier:str,body:KeyedVersion,user=Depends(auth),db=Depends(dbdep)):
+        """Re-enrich an editable draft against a guarded current directory snapshot."""
         from sqlalchemy import text
         from app.enterprise_directory import current, version_guard
         from app.directory_provider import DirectoryError
@@ -855,11 +936,14 @@ def build_app(*,instance_id:str,personal_code_resolver=None,recording_transcribe
         return _finish(db,key,signature,_input_view(db,user,row))
     @app.post(prefix+'/inputs/{identifier}/delete')
     def delete_input(identifier:str,body:KeyedVersion,user=Depends(auth),db=Depends(dbdep)):
+        """Soft-delete an eligible draft through the shared business operation."""
         return delete_business(identifier,body,user,db)
     @app.post(prefix+'/inputs/{identifier}/confirm')
     def confirm(identifier:str,body:Confirm,user=Depends(auth),db=Depends(dbdep)):
+        """Confirm a draft through the shared validated business operation."""
         return confirm_business(identifier,body,user,db)
     def collection(kind,user,db):
+        """List workflow records visible to the current creator or assignee."""
         values=[]
         for row in db.scalars(select(Record).where(Record.organization_id==ORG,Record.kind==kind).order_by(Record.created_at.desc())):
             v=unpack(row)
@@ -868,15 +952,24 @@ def build_app(*,instance_id:str,personal_code_resolver=None,recording_transcribe
             if allowed:values.append(_view(row))
         return {'items':values}
     @app.get(prefix+'/tasks')
-    def tasks(user=Depends(auth),db=Depends(dbdep)):return collection('task',user,db)
+    def tasks(user=Depends(auth),db=Depends(dbdep)):
+        """List execution tasks within the authenticated actor's scope."""
+        return collection('task',user,db)
     @app.get(prefix+'/tasks/{identifier}')
-    def get_task(identifier:str,user=Depends(auth),db=Depends(dbdep)):return _view(_get(db,identifier,'task',user))
+    def get_task(identifier:str,user=Depends(auth),db=Depends(dbdep)):
+        """Return one accessible execution task projection."""
+        return _view(_get(db,identifier,'task',user))
     @app.get(prefix+'/requests')
-    def requests(user=Depends(auth),db=Depends(dbdep)):return collection('task_request',user,db)
+    def requests(user=Depends(auth),db=Depends(dbdep)):
+        """List report and confirmation requests within the authenticated actor's scope."""
+        return collection('task_request',user,db)
     @app.get(prefix+'/requests/{identifier}')
-    def get_request(identifier:str,user=Depends(auth),db=Depends(dbdep)):return _view(_get(db,identifier,'task_request',user))
+    def get_request(identifier:str,user=Depends(auth),db=Depends(dbdep)):
+        """Return one accessible report or confirmation request."""
+        return _view(_get(db,identifier,'task_request',user))
     @app.post(prefix+'/tasks/{identifier}/progress')
     def progress(identifier:str,body:Progress,user=Depends(auth),db=Depends(dbdep)):
+        """Save employee progress or acceptance submission with receipts and queued events."""
         row=_get(db,identifier,'task',user);_employee_task(row,user)
         key,signature,replay=_request(db,user,'progress:'+identifier,body)
         if replay is not None:return replay
@@ -904,9 +997,11 @@ def build_app(*,instance_id:str,personal_code_resolver=None,recording_transcribe
         return _finish(db,key,signature,_view(row),expected_authorization=db.info.get('employee_expected_authorization'))
     @app.post(prefix+'/tasks/{identifier}/review')
     def review(identifier:str,body:Review,req:Request,user=Depends(auth),db=Depends(dbdep)):
+        """Apply an owner-only acceptance or return through the shared review operation."""
         return review_business(identifier,body,req,user,db,require_leader=True)
     @app.post(prefix+'/requests/{identifier}/reply')
     def reply(identifier:str,body:Reply,user=Depends(auth),db=Depends(dbdep)):
+        """Complete an assigned request and atomically update permitted linked task history."""
         row=_get(db,identifier,'task_request',user);_employee_task(row,user)
         key,signature,replay=_request(db,user,'reply:'+identifier,body)
         if replay is not None:return replay
@@ -940,10 +1035,12 @@ def build_app(*,instance_id:str,personal_code_resolver=None,recording_transcribe
         return _finish(db,key,signature,_view(row),expected_authorization=db.info.get('employee_expected_authorization'))
     @app.get(prefix+'/receipts')
     def receipts(user=Depends(auth),db=Depends(dbdep)):
+        """List receipts created for the current leader."""
         _leader(user)
         return {'items':[_view(r) for r in db.scalars(select(Record).where(Record.organization_id==ORG,Record.kind=='mvp_receipt').order_by(Record.created_at.desc())) if unpack(r).get('created_by',{}).get('id')==user['id']]}
     @app.get(prefix+'/notifications')
     def notices(user=Depends(auth),db=Depends(dbdep)):
+        """List recipient-facing local notices while excluding internal delivery records."""
         return {'items':[_view(r) for r in db.scalars(select(Record).where(Record.organization_id==ORG,Record.kind=='mvp_notice').order_by(Record.created_at.desc())) if unpack(r).get('recipient_id')==user['id'] and not unpack(r).get('task_event_record') and not unpack(r).get('owner_push_outbox') and not unpack(r).get('owner_push_worker_status') and not unpack(r).get('owner_push_grant')]}
     from app.minutes_link_import import register
     register(app, prefix=prefix, auth=auth, dbdep=dbdep)

@@ -1,9 +1,12 @@
-"""UI-priority regression: synthetic personal owner, no ASR/model/external I/O."""
+"""Verify manual recording instructions when automatic providers are disabled.
+Personal-pilot clients and synthetic uploads exercise the leader recording API
+without ASR, model calls, or external I/O; edits must preserve audio and task identity."""
 from test_personal_pilot import pilot
 from test_recording_workflow_author import client, details, body, TEXT, NEW, L
 from test_leader_console import recording, upload, ok
 
 def test_disabled_automation_manual_instruction_updates_original_task(pilot):
+    """Manual edits update one existing task idempotently while preserving audio with providers disabled."""
     c=client(pilot)
     r=details(c,ok(upload(c,recording(c))))
     assert r['workflow']['code']=='ASR_NOT_CONFIGURED'
@@ -28,6 +31,7 @@ def test_disabled_automation_manual_instruction_updates_original_task(pilot):
     assert pilot.app.state.recording_analyzer is None
 
 def test_legacy_recording_without_workflow_keeps_audio_and_existing_manual_task(pilot):
+    """A legacy recording without workflow metadata retains its audio and existing manual task."""
     c=client(pilot)
     saved=ok(upload(c,recording(c)))
     draft=ok(pilot.draft(c)[0])

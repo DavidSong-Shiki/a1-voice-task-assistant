@@ -1,4 +1,7 @@
-"""Normalize the trailing empty EOS page emitted by DingTalk native recording."""
+"""Normalize the trailing empty EOS page emitted by DingTalk native recording.
+Leader native-audio intake calls this before hashing and publishing stored bytes.
+Leave malformed/unaffected streams unchanged and recompute CRC after page edits.
+"""
 
 
 def normalize_trailing_empty_eos(data: bytes) -> bytes:
@@ -9,6 +12,7 @@ def normalize_trailing_empty_eos(data: bytes) -> bytes:
         if (offset + 27 > len(data) or data[offset:offset + 4] != b'OggS'
                 or data[offset + 4] != 0):
             return data
+        # Ogg's fixed header is 27 bytes; the segment table determines payload boundaries.
         header_end = offset + 27 + data[offset + 26]
         if header_end > len(data):
             return data
@@ -23,6 +27,7 @@ def normalize_trailing_empty_eos(data: bytes) -> bytes:
         return data
     last, _, payload_size = pages[-1]
     previous, previous_end, _ = pages[-2]
+    # Only merge an empty EOS page into a preceding non-EOS page of the same stream.
     if (not data[last + 5] & 4 or payload_size != 0
             or data[previous + 5] & 4
             or data[previous + 14:previous + 18] != data[last + 14:last + 18]):
@@ -31,6 +36,7 @@ def normalize_trailing_empty_eos(data: bytes) -> bytes:
     page = bytearray(data[previous:previous_end])
     page[5] |= 4
     page[6:14] = data[last + 6:last + 14]
+    # Ogg CRC covers the edited page with its checksum field zeroed and the standard polynomial.
     page[22:26] = b'\x00' * 4
     crc = 0
     for byte in page:

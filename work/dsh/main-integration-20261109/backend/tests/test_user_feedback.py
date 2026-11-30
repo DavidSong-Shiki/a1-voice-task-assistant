@@ -1,4 +1,6 @@
-"""Synthetic feedback requests against isolated personal state."""
+"""Exercise feedback submission, file lifecycle, and administrator review APIs.
+Personal-pilot and member fixtures supply isolated identities; generated images,
+video signatures, and held upload streams cover format, privacy, and capacity rules."""
 import os
 from io import BytesIO
 from urllib.parse import quote
@@ -18,16 +20,19 @@ WEBM = b'\x1a\x45\xdf\xa3video'
 
 
 def upload(c, data=b'feedback', name='合成.txt', key=None):
+    """Stage synthetic feedback bytes with an encoded filename and optional fixed upload identifier."""
     return c.put(F + '/files/' + (key or str(uuid4())), content=data,
                  headers={'X-A1-Filename': quote(name, safe=''), 'Content-Type': 'application/octet-stream'})
 
 
 def submit(c, text='合成问题', ids=None, key=None, **extra):
+    """Submit feedback text and staged file identifiers with an optional replay key."""
     return c.post(F, json={'idempotency_key': key or uuid4().hex, 'text': text,
                           'file_ids': ids or [], 'context': {}, **extra})
 
 
 def test_roles_submit_and_privacy(members, visibility_fake):
+    """Authorized roles submit private feedback while foreign files, admin reads, and anonymous access fail."""
     from test_admin_delegate_grant import enable
     lab = members
     owner = login(lab, lab['pilot'].cfg['owner_user_id'])
@@ -61,6 +66,7 @@ def test_roles_submit_and_privacy(members, visibility_fake):
 
 
 def test_formats_limits_replay_cleanup_and_admin(pilot, monkeypatch):
+    """Feedback enforces media limits, replay and version rules, cleanup, and audited administrator handling."""
     from app import user_feedback as f, demo_mvp as m
     from app.models import Session, Record
     from app.service import unpack
@@ -79,6 +85,7 @@ def test_formats_limits_replay_cleanup_and_admin(pilot, monkeypatch):
         data = unpack(db.get(Record, identifier))
     path = f.folder() / data['storage_name']
     assert path.read_bytes().startswith(b'\xff\xd8')
+    # POSIX mode bits do not express the Windows ACL contract.
     if os.name != 'nt':
         assert path.stat().st_mode & 0o777 == 0o600 and f.folder().stat().st_mode & 0o777 == 0o700
     videos = [ok(upload(client, MP4, '片.mp4')), ok(upload(client, WEBM, '片.webm')),
@@ -146,6 +153,7 @@ def test_formats_limits_replay_cleanup_and_admin(pilot, monkeypatch):
 
 
 def test_pagination_and_card_link(pilot):
+    """Feedback pages have no overlap and assignment cards include the workbench feedback link."""
     from app import owner_push
     client, _ = pilot.login()
     grant(pilot)
@@ -164,6 +172,7 @@ def test_pagination_and_card_link(pilot):
 
 
 def test_receiving_full_returns_busy(pilot, monkeypatch):
+    """Exhausted upload slots return busy without reserving bytes or creating files."""
     import asyncio
     from app import user_feedback as f
     client, _ = pilot.login()
@@ -176,17 +185,20 @@ def test_receiving_full_returns_busy(pilot, monkeypatch):
 
 
 def test_inflight_reservation_returns_storage_full(pilot, monkeypatch):
+    """An in-flight upload reserves capacity so a second upload fails and reservations are released."""
     import asyncio
     from concurrent.futures import ThreadPoolExecutor
     from threading import Event
     from app import user_feedback as f
     client, _ = pilot.login()
     second, _ = pilot.login()
+    # Leave room for one upload but not two, including bytes still being received.
     monkeypatch.setattr(f, 'STORAGE_BYTES', len(MP4) * 2 - 1)
     entered, release = Event(), Event()
     stream_upload = f.attachments.stream_upload
 
     async def held_stream(*args, **kwargs):
+        """Hold the first upload until released so the second request observes its reserved capacity."""
         entered.set()
         assert await asyncio.to_thread(release.wait, 10)
         return await stream_upload(*args, **kwargs)
@@ -207,6 +219,7 @@ def test_inflight_reservation_returns_storage_full(pilot, monkeypatch):
 
 
 def test_cleanup_retries_discarded_files(pilot):
+    """Cleanup removes a discarded file left on disk and remains safe when repeated."""
     from app import user_feedback as f, demo_mvp as m
     from app.models import Session, Record
     from app.service import unpack
@@ -226,6 +239,7 @@ def test_cleanup_retries_discarded_files(pilot):
 
 
 def test_cleanup_removes_old_temporary_files(pilot):
+    """Cleanup removes only expired feedback temporary files while retaining recent and unrelated files."""
     import os
     import time
     from app import user_feedback as f
@@ -236,6 +250,7 @@ def test_cleanup_removes_old_temporary_files(pilot):
     unrelated = directory / 'unrelated'
     for path in (old, converted, recent, unrelated):
         path.write_bytes(b'synthetic')
+    # Age an unrelated file too, proving cleanup uses the temporary-file naming boundary.
     for path in (old, converted, unrelated):
         os.utime(path, (time.time() - 3601,) * 2)
     f.cleanup_feedback()
@@ -244,6 +259,7 @@ def test_cleanup_removes_old_temporary_files(pilot):
 
 
 def test_missing_file_download_and_detail(pilot):
+    """A missing stored file returns a typed 404 and is marked missing in feedback detail."""
     from app import user_feedback as f
     from app.models import Session, Record
     from app.service import unpack

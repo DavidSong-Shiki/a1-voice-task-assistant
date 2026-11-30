@@ -1,4 +1,6 @@
-"""Transactional task changes -> existing inbox records + independent push outbox."""
+"""Transactional task changes produce existing inbox records and an independent push outbox.
+Business write paths queue events, then flush them within their transaction.
+Verified routing and authorization revisions must gate inbox and external delivery."""
 import hashlib
 from sqlalchemy import select
 from app import demo_mvp as m
@@ -10,6 +12,7 @@ LEADER_EVENTS={'acknowledged','progress','submitted','member_departed'}
 TITLES={'member_departed':'员工离职待处理','assignment':'收到任务','instruction':'指令已更新','returned':'任务已退回补充','accepted':'任务已验收完成','acknowledged':'员工已接收任务','progress':'员工更新进度','submitted':'待领导验收'}
 
 def context():
+ """Return the active policy, authorization control, scope hash and stable owner ID."""
  from app.personal_auth import policy
  from app.personal_policy import scope_hash
  from app.enterprise_directory import stable_id
@@ -17,10 +20,12 @@ def context():
  return cfg,ctl,scope,stable_id('user',cfg['organization_id'],cfg['owner_user_id'])
 
 def binding():
+ """Hash the scope and authorization revision into one policy binding."""
  _,ctl,scope,_=context()
  return hashlib.sha256(m.canonical([scope,ctl['generation'],ctl['configuration_sha256']]).encode()).hexdigest()
 
 def queue(db,row,kind,user,*,attachment_ids=()):
+ """Buffer a supported task event for transactional notice creation during flush."""
  if m.settings.mode!='personal_pilot' or row.kind not in ('task','task_request'):
   if attachment_ids:m.fail('FEATURE_DISABLED',403)
   return
@@ -29,6 +34,7 @@ def queue(db,row,kind,user,*,attachment_ids=()):
  db.info.setdefault('task_event_buffer',[]).append(({'task_id':row.id,'version':row.version,'type':kind,'actor':m.actor(user),**({'resource_kind':'task_request'} if row.kind=='task_request' else {})},user,attachment_ids))
 
 def flush(db):
+ """Persist deduplicated events, attachment links, inbox notices and eligible push entries."""
  pending=db.info.pop('task_event_buffer',[])
  if not pending:return
  cfg,ctl,scope,owner=context()
@@ -37,6 +43,7 @@ def flush(db):
   if not row or row.kind not in ('task','task_request') or v.get('source_kind')!=m.SOURCE or v.get('acceptance_run_id'):
    if attachment_ids:m.fail('ATTACHMENT_NOT_FOUND',404)
    continue
+  # Scope, event type and task version make repeated flushes idempotent.
   key='task-event:'+hashlib.sha256(m.canonical([scope,row.id,item['type'],item['version']]).encode()).hexdigest()
   if db.scalar(select(Record.id).where(Record.organization_id==m.ORG,Record.kind=='mvp_notice',Record.dedup==key)):continue
   role='employee' if item['type'] in EMPLOYEE_EVENTS else 'leader'
@@ -56,6 +63,7 @@ def flush(db):
    title='收到汇报请求' if item['type']=='assignment' and v['request_kind']=='report' else ('收到确认请求' if item['type']=='assignment' else '收到事项回复')
   elif item['type']=='submitted':text+=' · 已提交成果，等待验收'
   event=m._new(db,'mvp_notice',{'task_event_record':True,**item,'owner_scope_sha256':scope,'authorization_generation':ctl['generation'],'authorization_configuration_sha256':ctl['configuration_sha256'],'recipient_role':role,'recipient_id':recipient if eligible else None,'owner_recipient_eligible':eligible,'occurred_at':now(),'title':title,'task_title':v['title'],'message':text},key)
+  # Attachment state and its event must commit together with the surrounding write.
   if attachment_ids:
    from app.task_attachments import link
    link(db,row.id,event,user,attachment_ids)

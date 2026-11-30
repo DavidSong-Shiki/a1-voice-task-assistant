@@ -1,4 +1,7 @@
-"""Owner leader inbox and read-only push state over existing task/message storage."""
+"""Register leader inbox, revision, snapshot and read-only push-state routes.
+These routes project existing task/message storage and reuse employee authorization.
+Snapshot responses must validate both role guards and detect visible revision changes.
+"""
 import hashlib,re
 from typing import Literal
 from fastapi import Depends,Request
@@ -11,18 +14,22 @@ from app.service import unpack
 from app.employee_api import Bulk,inbox_rows,messages,review_fence
 
 class LeaderBulk(Bulk):
+ """Extend inbox batch actions with leader pin and unpin operations."""
  action:Literal['read','clear','pin','unpin']
 
 def visible_revision(db,user,role):
+ """Hash record versions visible to one role plus the current authorization identity."""
  from app.task_events import context
  cfg,ctl,scope,owner_id=context()
  employee_id=user['id'] if role=='employee' else owner_id
  actor_id=user['id']
+ # Hash only role-visible rows so hidden work cannot drive another actor's polling state.
  field=lambda path:func.json_extract(Record.data,path)
  creator=field('$.created_by.id')==actor_id
  source=field('$.source_kind')==m.SOURCE
 
  def employee_task(record):
+  """Build the SQL visibility predicate for employee tasks, including delegate pair rules."""
   value=lambda path:func.json_extract(record.data,path)
   pair=True
   if user.get('leader_actor'):
@@ -70,7 +77,9 @@ def visible_revision(db,user,role):
  return digest.hexdigest()
 
 def register(app,employee_auth):
+ """Register guarded inbox, revision, snapshot, receipt and related workbench routes."""
  def owner(req:Request,db=Depends(m.dbdep)):
+  """Authenticate a workspace actor and install policy/session commit guards."""
   user=personal_auth.authenticate(db,req,m.settings.instance_id);m._workspace(user)
   from app.personal_policy import scope_hash
   cfg,_=personal_auth.policy();user['owner_scope_sha256']=scope_hash(cfg)
@@ -78,9 +87,11 @@ def register(app,employee_auth):
   return user
  # Capture each role's guard before the other dependency updates db.info.
  def snapshot_owner(user=Depends(owner),db=Depends(m.dbdep)):
+  """Capture the leader's guard before employee dependencies replace shared session metadata."""
   return user,db.info['employee_commit_guard']
  @app.get('/api/v1/leader/workbench-snapshot')
  def workbench_snapshot(leader_scope=Depends(snapshot_owner),employee=Depends(employee_auth),db=Depends(m.dbdep)):
+  """Return both roles' work only when revisions and both session guards remain valid."""
   from app.leader_console import scoped_items
   from app.employee_api import tasks,view,owned,LIMIT
   user,leader_guard=leader_scope
@@ -91,6 +102,7 @@ def register(app,employee_auth):
   requests=[m._view(row) for row in db.scalars(select(Record).where(Record.organization_id==m.ORG,Record.kind=='task_request').order_by(Record.created_at.desc())) if owned(unpack(row),employee)]
   if len(requests)>LIMIT:m.fail('EMPLOYEE_TASK_SET_TOO_LARGE',503)
   after=[visible_revision(db,user,'leader'),visible_revision(db,employee,'employee')]
+  # Do not return independent reads as one snapshot if visible data changed between them.
   if before!=after:m.fail('WORKBENCH_SNAPSHOT_CHANGED',409)
   leader_guard();employee_guard()
   return JSONResponse({'contract_version':'workbench.snapshot.v1','revision':':'.join(after),
@@ -100,7 +112,9 @@ def register(app,employee_auth):
  register_attachments(app,'leader',owner)
  for role in ('leader','employee'):
   def make_revision(role,auth):
+   """Bind a role and authentication dependency to its revision endpoint."""
    def revision(user=Depends(auth),db=Depends(m.dbdep)):
+    """Return the visible revision after revalidating the current session."""
     value=visible_revision(db,user,role);db.info['employee_commit_guard']()
     return JSONResponse({'revision':value},headers={'Cache-Control':'no-store'})
    return revision
@@ -109,9 +123,11 @@ def register(app,employee_auth):
  register_task_messages(app,owner)
  @app.get('/api/v1/leader/messages')
  def listing(user=Depends(owner),db=Depends(m.dbdep)):
+  """Return leader inbox state after validating the current session."""
   result=messages(db,user,'leader');db.info['employee_commit_guard']();return result
  @app.post('/api/v1/leader/messages/bulk')
  def bulk(body:LeaderBulk,user=Depends(owner),db=Depends(m.dbdep)):
+  """Apply one visible, revision-matched leader inbox batch under a write transaction."""
   if len(set(body.ids))!=len(body.ids):m.fail('INVALID_MESSAGE_IDS')
   db.execute(text('BEGIN IMMEDIATE'));key,signature,replay=m._request(db,user,'leader-messages-bulk',body)
   if replay is not None:
@@ -135,6 +151,7 @@ def register(app,employee_auth):
   return m._finish(db,key,signature,messages(db,user,'leader'),expected_authorization=db.info['employee_expected_authorization'])
  @app.get('/api/v1/leader/tasks/{identifier}/review-receipts/{idempotency_key}')
  def receipt(identifier:str,idempotency_key:str,user=Depends(owner),db=Depends(m.dbdep)):
+  """Look up an existing creator-scoped review receipt without reapplying the review."""
   if not re.fullmatch('[a-f0-9-]{36}',idempotency_key):m.fail('INVALID_RECEIPT_KEY')
   m._get(db,identifier,'task',user,creator_only=True)
   key=hashlib.sha256((user['id']+'\0review:'+identifier+'\0'+idempotency_key).encode()).hexdigest()
@@ -146,7 +163,9 @@ def register(app,employee_auth):
   return {'contract_version':'review-receipt.v1','task_id':identifier,'idempotency_key':idempotency_key,'state':'committed','request_sha256':value['signature'],'response':value['response']}
  for role in ('leader','employee'):
   def make_bulk_receipt(role,auth):
+   """Bind a role and authentication dependency to a message-batch receipt lookup."""
    def bulk_receipt(idempotency_key:str,user=Depends(auth),db=Depends(m.dbdep)):
+    """Return the committed role/actor-bound message-batch response by request key."""
     if not re.fullmatch('[a-f0-9-]{36}',idempotency_key):m.fail('INVALID_RECEIPT_KEY')
     actor_id=user['id']
     route=role+'-messages-bulk'
@@ -160,11 +179,15 @@ def register(app,employee_auth):
  from app import owner_push
  for role in ('leader','employee'):
   def make_status(role,auth):
+   """Bind role-specific authorization to a read-only push-status endpoint."""
    def status(user=Depends(auth),db=Depends(m.dbdep)):
+    """Project role-scoped push status and recheck session validity."""
     result=owner_push.status(db,role,recipient=user['id'] if user.get('leader_actor') else None,actor_binding=user.get('actor_binding_sha256'));db.info['employee_commit_guard']();return result
    return status
   def make_receipts(role,auth):
+   """Bind role-specific authorization to a read-only push-receipts endpoint."""
    def receipt_list(user=Depends(auth),db=Depends(m.dbdep)):
+    """Return scoped push receipts after revalidating the session."""
     result=owner_push.receipts(db,role,recipient=user['id'] if user.get('leader_actor') else None);db.info['employee_commit_guard']();return result
    return receipt_list
   app.add_api_route('/api/v1/'+role+'/push/status',make_status(role,employee_auth if role=='employee' else owner),methods=['GET'])

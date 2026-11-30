@@ -1,15 +1,27 @@
+/**
+ * Legacy notification cards, selection state, and bulk action controls.
+ * Used by inbox rendering for pointer gestures, selection, and row actions.
+ * Consume gesture-generated clicks so a swipe or long press cannot also open a task.
+ */
+/** Create notification selection state with pruning for disappearing rows. */
 export function createNoticeSelection(){
  const ids=new Set();
  let active=false;
  return {
+  /** Return whether notification multi-selection is active. */
   get active(){return active;},
   ids,
+  /** Enter multi-selection and optionally select the supplied identifier. */
   enter(id){active=true;if(id)ids.add(id);},
+  /** Exit multi-selection and remove all selected identifiers. */
   exit(){active=false;ids.clear();},
+  /** Clear selection and leave multi-selection mode. */
   reset(){active=false;ids.clear();},
+  /** Toggle the supplied identifier in the current selection. */
   toggle(id){if(ids.has(id))ids.delete(id);else ids.add(id);},
+  /** Prune selected identifiers absent from the currently visible items. */
   visible(items){
-   const valid=new Set(items.map(item=>item.id));
+   const valid=new Set(items.map(/** Return the id field of this entry. */ item=>item.id));
    for(const id of ids)if(!valid.has(id))ids.delete(id);
    return items;
   }
@@ -19,14 +31,15 @@ export function createNoticeSelection(){
 // A modal confirmation may outlive the pointer sequence by any amount of
 // time. Consume the generated click until the next genuine pointerdown.
 let suppressGestureClick=false;
-document.addEventListener('pointerdown',()=>{suppressGestureClick=false;},true);
-document.addEventListener('click',event=>{
+document.addEventListener('pointerdown',/** Handle the registered browser event for module initialization. */ ()=>{suppressGestureClick=false;},true);
+document.addEventListener('click',/** Handle the registered browser event for module initialization. */ event=>{
  if(!suppressGestureClick||event.detail===0)return;
  suppressGestureClick=false;
  event.preventDefault();
  event.stopImmediatePropagation();
 },true);
 
+/** Build a notification row with selection, swipe, and long-press actions. */
 export function noticeCard({id,title,meta,time,read,pinned,selecting,selected,disabled,onOpen,onSelect,onPin,onDelete}){
  const card=document.createElement('article');
  card.className='notice-card message-container';
@@ -62,13 +75,15 @@ export function noticeCard({id,title,meta,time,read,pinned,selecting,selected,di
  card.append(actions,row);
  const keys=[onDelete?'Delete':'',onPin?'P':'','Shift+Space'].filter(Boolean);
  row.setAttribute('aria-keyshortcuts',keys.join(' '));
- row.onkeydown=event=>{
+ row.onkeydown=/** Invoke supported delete, pin, or selection shortcuts without treating modified keys as row actions. */ event=>{
   const action=event.key==='Delete'?onDelete:event.key.toLowerCase()==='p'?onPin:event.shiftKey&&event.code==='Space'?onSelect:null;
   if(!action||event.altKey||event.ctrlKey||event.metaKey)return;
   event.preventDefault();
   if(!event.repeat)action(id);
  };
+ /** Return the width-relative swipe threshold capped for wider rows. */
  const threshold=()=>Math.min(112,Math.round(row.offsetWidth*.32));
+ /** Expose the available swipe action for the current drag direction. */
  function reveal(dx){
   const direction=dx<0?'delete':'pin';
   if(!(dx<0?onDelete:onPin)||!dx){delete card.dataset.swipe;row.style.removeProperty('--notice-drag');return;}
@@ -84,25 +99,26 @@ export function noticeCard({id,title,meta,time,read,pinned,selecting,selected,di
   row.style.setProperty('--notice-drag',Math.sign(dx)*Math.min(Math.abs(dx),row.offsetWidth)+'px');
  }
  let pointer=null,timer;
+ /** End the pointer gesture and clear its transient drag state. */
  function finish(){
   clearTimeout(timer);pointer=null;delete card.dataset.noticePointer;card.classList.remove('notice-swipe-dragging','notice-swipe-armed');
   row.style.removeProperty('--notice-drag');
  }
- row.onclick=()=>{
+ row.onclick=/** Select or open the notification according to the current selection mode. */ ()=>{
   (selecting?onSelect:onOpen)?.(id);
  };
- row.oncontextmenu=event=>event.preventDefault();
- row.onpointerdown=event=>{
+ row.oncontextmenu=/** Suppress the browser default for this handled event. */ event=>event.preventDefault();
+ row.onpointerdown=/** Update timeout from the current control state. */ event=>{
   if(!event.isPrimary||event.button!==0)return;
   pointer={id:event.pointerId,x:event.clientX,y:event.clientY,axis:null};
   card.dataset.noticePointer='';
-  timer=setTimeout(()=>{
+  timer=setTimeout(/** Run the scheduled update for noticeCard. */ ()=>{
    if(!pointer||pointer.axis||!card.isConnected)return;
    suppressGestureClick=true;
    finish();onSelect(id);
   },460);
  };
- row.onpointermove=event=>{
+ row.onpointermove=/** Queue the selected files after picker validation. */ event=>{
   if(pointer?.id!==event.pointerId)return;
   const dx=event.clientX-pointer.x,dy=event.clientY-pointer.y;
   if(!pointer.axis&&Math.max(Math.abs(dx),Math.abs(dy))>=10){
@@ -115,7 +131,7 @@ export function noticeCard({id,title,meta,time,read,pinned,selecting,selected,di
   }
   if(pointer.axis==='x'&&!selecting)reveal(dx);
  };
- row.onpointerup=event=>{
+ row.onpointerup=/** Finish or cancel the current recording gesture. */ event=>{
   if(pointer?.id!==event.pointerId)return;
   const dx=event.clientX-pointer.x,dy=event.clientY-pointer.y;
   const horizontal=pointer.axis==='x';
@@ -126,21 +142,23 @@ export function noticeCard({id,title,meta,time,read,pinned,selecting,selected,di
   if(dx>=threshold())onPin?.(id);
  };
  row.onpointercancel=finish;
- row.onlostpointercapture=event=>{if(event.target===row)finish();};
- row.onpointerleave=()=>{if(pointer?.axis!=='x')finish();};
+ row.onlostpointercapture=/** Finish or cancel the current recording gesture. */ event=>{if(event.target===row)finish();};
+ row.onpointerleave=/** Finish or cancel the current recording gesture. */ ()=>{if(pointer?.axis!=='x')finish();};
  return card;
 }
 
+/** Build selection and bulk controls using the current visible items. */
 export function noticeSelectionBar({state,items,onChange,onRead,onDelete,disabled=false}){
  const root=document.createElement('div');
  root.className='notice-selection-bar '+(state.active?'bulk-tools':'list-tools');
+ /** Append a non-submitting selection action button. */
  function add(text,action,locked=false){
   const button=document.createElement('button');
   button.type='button';button.className='secondary';button.textContent=text;
   button.disabled=disabled||locked;button.onclick=action;root.append(button);
  }
  if(!state.active){
-  add('多选',()=>{state.enter();onChange();},!items.length);
+  add('多选',/** Notify the caller of the changed control state. */ ()=>{state.enter();onChange();},!items.length);
   const hint=document.createElement('small');
   hint.textContent='键盘聚焦消息后：Shift+空格选择，可用时按 P 置顶、Delete 删除';
   root.append(hint);
@@ -149,7 +167,7 @@ export function noticeSelectionBar({state,items,onChange,onRead,onDelete,disable
  const count=document.createElement('span');
  count.textContent='已选 '+state.ids.size+'/'+items.length;
  root.append(count);
- add(state.ids.size===items.length&&items.length?'取消全选':'全选当前结果',()=>{
+ add(state.ids.size===items.length&&items.length?'取消全选':'全选当前结果',/** Queue the selected files after picker validation. */ ()=>{
   const all=state.ids.size===items.length;
   state.ids.clear();
   if(!all)for(const item of items)state.ids.add(item.id);
@@ -157,6 +175,6 @@ export function noticeSelectionBar({state,items,onChange,onRead,onDelete,disable
  },!items.length);
  if(onRead)add('标已读',onRead,!state.ids.size||state.ids.size>200);
  if(onDelete)add('删除',onDelete,!state.ids.size||state.ids.size>200);
- add('退出多选',()=>{state.exit();onChange();});
+ add('退出多选',/** Notify the caller of the changed control state. */ ()=>{state.exit();onChange();});
  return root;
 }

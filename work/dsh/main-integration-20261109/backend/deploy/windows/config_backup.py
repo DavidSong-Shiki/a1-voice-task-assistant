@@ -1,4 +1,6 @@
-"""Local configuration snapshots. Never log file contents or exception messages."""
+"""Create and verify local configuration snapshots for backup-config.ps1.
+Use staged directories, file hashes and exclusive publication without following links.
+Never log file contents or raw exception messages."""
 import argparse
 from datetime import datetime, timezone
 import fnmatch
@@ -13,10 +15,12 @@ import tempfile
 
 
 class InvalidArguments(ValueError):
+    """Distinguish invalid operator input from snapshot execution failures."""
     pass
 
 
 def safe_path(value):
+    """Return a normalized relative manifest path or reject traversal and Windows path syntax."""
     if not isinstance(value, str) or not value or '\\' in value or ':' in value:
         raise InvalidArguments('invalid relative path')
     p = PurePosixPath(value)
@@ -26,25 +30,30 @@ def safe_path(value):
 
 
 def no_links(path):
+    """Reject symlinks and Windows reparse points anywhere in the path ancestry."""
     path = Path(path)
     for part in (path, *path.parents):
         if os.path.lexists(part):
             s = part.lstat()
+            # The reparse-point bit also rejects Windows junctions, which is_symlink alone does not cover.
             if stat.S_ISLNK(s.st_mode) or getattr(s, 'st_file_attributes', 0) & 0x400:
                 raise OSError('links refused')
 
 
 def digest(path):
+    """Hash a file only after checking its path for links."""
     no_links(path)
     with path.open('rb') as f:
         return hashlib.file_digest(f, 'sha256').hexdigest()
 
 
 def walk_error(error):
+    """Propagate directory walk errors instead of accepting an incomplete inventory."""
     raise error
 
 
 def files(root):
+    """Return relative file paths for a real directory tree containing only regular files."""
     no_links(root)
     if not root.is_dir():
         raise OSError('not directory')
@@ -62,6 +71,7 @@ def files(root):
 
 def excluded(relative, patterns, *, is_dir=False):
     # Directory matches prune descendants; patterns use POSIX separators.
+    """Match exclusions against a path and its ancestors using case-insensitive POSIX patterns."""
     parts = relative.split('/')
     candidates = ['/'.join(parts[:i]) for i in range(1, len(parts) + 1)]
     return any(fnmatch.fnmatchcase(candidate.lower(), pattern.replace('\\', '/').rstrip('/').lower())
@@ -71,6 +81,7 @@ def excluded(relative, patterns, *, is_dir=False):
 
 
 def output_path(path):
+    """Validate a new absolute destination with an existing parent and no links."""
     path = Path(path).absolute()
     no_links(path)
     if os.path.lexists(path):
@@ -81,6 +92,7 @@ def output_path(path):
 
 
 def snapshot(spec, out):
+    """Stage specified configuration files, verify hashes and publish a new snapshot directory."""
     if not isinstance(spec, list) or not spec:
         raise InvalidArguments('invalid spec')
     entries = []
@@ -122,6 +134,7 @@ def snapshot(spec, out):
                 if relative and excluded(relative, patterns):
                     continue
                 target_name = (dest / relative).as_posix() if relative else dest.as_posix()
+                # Reject collisions under Windows case-insensitive naming before any file can overwrite another.
                 key = target_name.casefold()
                 if key == 'manifest.json' or key in used:
                     raise InvalidArguments('duplicate destination')
@@ -140,6 +153,7 @@ def snapshot(spec, out):
                                                      ensure_ascii=False, indent=2), encoding='utf-8')
         if os.path.lexists(out):
             raise FileExistsError('destination exists')
+        # Publish only the fully hashed staged snapshot under the requested final name.
         stage.rename(out)
         return {'ok': True, 'root': str(out), 'files': len(manifest),
                 'bytes': sum(f['size'] for f in manifest)}
@@ -149,6 +163,7 @@ def snapshot(spec, out):
 
 
 def verify(root):
+    """Compare a snapshot inventory and hashes with its manifest and return mismatch counts."""
     root = Path(root).absolute()
     actual = files(root)
     manifest = json.loads((root / 'manifest.json').read_text(encoding='utf-8'))
@@ -171,6 +186,7 @@ def verify(root):
 
 
 def copy_verify(src, dst):
+    """Copy a verified snapshot into a new nonoverlapping destination and verify it again."""
     src = Path(src).absolute()
     dst = output_path(dst)
     if src == dst or src in dst.parents or dst in src.parents:
@@ -205,11 +221,14 @@ def copy_verify(src, dst):
 
 
 class JsonParser(argparse.ArgumentParser):
+    """Turn parser failures into the CLI invalid-arguments result."""
     def error(self, message):
+        """Raise a sanitized argument error without echoing the supplied value."""
         raise InvalidArguments('invalid command line')
 
 
 def main(argv=None):
+    """Dispatch snapshot, copy or verification and print a sanitized JSON result."""
     parser = JsonParser()
     commands = parser.add_subparsers(dest='command', required=True, parser_class=JsonParser)
     p = commands.add_parser('snapshot')

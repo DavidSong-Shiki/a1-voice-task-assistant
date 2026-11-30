@@ -1,8 +1,9 @@
-"""Synthetic safety regressions only; no provider, containers or existing state.
-
-Agent 1.1 owns this file. Test setup is the existing temporary bridge fixture.
+"""Test synthetic listener safety with no providers, containers or existing state.
+Agent 1.1 owns this file; setup reuses the temporary bridge fixture.
 The BEGIN hook commits a competing policy change immediately before the write
-transaction, rather than merely changing the policy before process_import starts.
+transaction, rather than only changing policy before process_import starts.
+Revoked bindings and stale automatic-confirmation policies must never revive
+or create tasks, requests or notices.
 """
 import os
 import copy
@@ -15,6 +16,7 @@ from test_source_policy import setup_policy, complete_draft, event
 
 @pytest.mark.skipif(os.name == 'nt', reason='依赖未纳入 git 的旧 bridge/runner 脚本（import fcntl），用户 2026-11-24 决定 Windows 跳过')
 def test_revoke_survives_old_control_snapshot_republication(bridge):
+    """Keep revoked binding epochs invalid even after an old enabled control snapshot is republished."""
     from app.bridge_protocol import (
         BridgeError, load_control, publish, revoke_control, approve_resources,
     )
@@ -36,6 +38,7 @@ def test_revoke_survives_old_control_snapshot_republication(bridge):
 
 @pytest.mark.skipif(os.name == 'nt', reason='依赖未纳入 git 的旧 bridge/runner 脚本（import fcntl），用户 2026-11-24 决定 Windows 跳过')
 def test_resource_approval_preserves_active_binding(bridge):
+    """Extend approved resource IDs without changing the active binding or generation."""
     from app.bridge_protocol import approve_resources, load_control
 
     state = bridge['state']
@@ -52,6 +55,7 @@ def test_resource_approval_preserves_active_binding(bridge):
 @pytest.mark.parametrize('change', ['human_mode', 'disabled'])
 @pytest.mark.skipif(os.name == 'nt', reason='依赖未纳入 git 的旧 bridge/runner 脚本（import fcntl），用户 2026-11-24 决定 Windows 跳过')
 def test_policy_change_before_write_transaction_blocks_stale_auto_confirm(bridge, monkeypatch, change):
+    """Observe a competing policy change at transaction entry and block stale auto-confirmation."""
     from app.models import Session, Record
     from app.service import unpack, dump
     from app.bridge_protocol import signed, BridgeError
@@ -69,6 +73,7 @@ def test_policy_change_before_write_transaction_blocks_stale_auto_confirm(bridge
         original_execute = db.execute
 
         def execute_with_competing_change(statement, *args, **kwargs):
+            """Commit a separate policy change at BEGIN IMMEDIATE before forwarding the statement."""
             if str(statement).strip().upper() == 'BEGIN IMMEDIATE' and not changed:
                 # process_import has committed its initial read transaction.
                 # A separate session commits the competing mode/revocation now.
@@ -98,6 +103,7 @@ def test_policy_change_before_write_transaction_blocks_stale_auto_confirm(bridge
                 assert result['state'] == 'pending_review', result
             else:
                 assert result['code'] == 'SOURCE_POLICY_DISABLED', result
+    # Prove the transaction-entry hook ran; an earlier rejection would not cover this race.
     assert changed == [change], 'the competing change hook was never reached'
     assert not records('task') and not records('task_request')
     assert not records('mvp_notice')

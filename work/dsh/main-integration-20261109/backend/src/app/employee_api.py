@@ -1,4 +1,7 @@
-"""Self-only employee view over the existing owner SSO and task engine."""
+"""Serve the self-only employee workbench over owner SSO and the task engine.
+Registered routes reuse task mutations while applying employee identity checks.
+Indexes only narrow candidates; ownership and current-session guards remain required.
+"""
 import hashlib,json,re
 from typing import Literal,Annotated
 from fastapi import Depends,Request,Query
@@ -13,7 +16,9 @@ from app.enterprise_directory import stable_id
 VERSION='employee.v1';LIMIT=2000
 
 def owned(value,user):
+ """Check assignee identity, source and any delegated-task grant before exposing a record."""
  a=value.get('assignee',{})
+ # Assignee equality alone cannot authorize a delegated actor after grants change.
  if user.get('leader_actor') and (value.get('two_person_actor') or value.get('trial_pair')):
   from app.delegate_grant import task_delegates
   from app.task_events import context
@@ -21,6 +26,7 @@ def owned(value,user):
  return value.get('source_kind')==m.SOURCE and not value.get('acceptance_run_id') and a.get('id')==user['id'] and a.get('identity_evidence')=='dingtalk_readonly' and a.get('identity_organization_id')==user['identity_organization_id']
 
 def task(db,identifier,user):
+ """Load a task visible to this employee or return the standard not-found failure."""
  row=m._get(db,identifier,'task',user)
  if not owned(unpack(row),user):m.fail('NOT_FOUND',404)
  return row
@@ -49,14 +55,17 @@ def scoped(db,identifier,user):
  return row
 
 def tasks(db,user,*,indexed=True,archived=None):
+ """Return owned tasks in the requested archive scope, enforcing the response limit."""
  result=[r for r in candidates(db,user,('task',),indexed=indexed,archived=archived) if owned(unpack(r),user)]
  if len(result)>LIMIT:m.fail('EMPLOYEE_TASK_SET_TOO_LARGE',503)
  return result
 
 def _stamp(value):
+ """Convert datetime-like cursor values to their ISO representation."""
  return value.isoformat() if hasattr(value,'isoformat') else value
 
 def _after(after_created,after_id):
+ """Return a complete cursor pair or reject partially supplied cursor fields."""
  if after_created is None and after_id is None:return None
  if not after_created or not after_id:m.fail('INVALID_TASK_CURSOR')
  return (after_created,after_id)
@@ -102,6 +111,7 @@ def paged(db,user,kinds,*,archived,limit,after,accept):
  return result,nxt,has_more
 
 def reasons(value):
+ """Return attention flags for unfinished tasks, including the 48-hour due window."""
  from datetime import datetime,timezone
  if value['status']=='completed':return []
  result=[]
@@ -109,11 +119,13 @@ def reasons(value):
  if value.get('due_at') and not value.get('no_due'):
   seconds=(m.aware(value['due_at'])-datetime.now(timezone.utc)).total_seconds()
   if seconds<0:result.append('overdue')
+  # Due-soon means the next 48 hours, compared as aware instants.
   elif seconds<=172800:result.append('due_soon')
  if value['status']=='awaiting_acceptance':result.append('awaiting_acceptance')
  return result
 
 def receipt(value):
+ """Project explicit acknowledgment or the legacy evidence that work has started."""
  ack=value.get('acknowledgment')
  state='acknowledged' if ack else 'legacy_started' if value.get('progress') or value.get('reviews') or value.get('status')!='open' else 'unacknowledged'
  return {'state':state,'acknowledged_at':ack.get('at') if ack else None,'acknowledged_by':ack.get('actor') if ack else None}
@@ -123,16 +135,19 @@ def accepted(value):
  return value.get('status')=='completed' and any(review.get('decision')=='accept' for review in value.get('reviews') or [])
 
 def accepted_at(value):
+ """Return the latest acceptance timestamp with completion/update fallbacks."""
  stamps=[review.get('updated_at') for review in value.get('reviews') or [] if review.get('decision')=='accept']
  return max((stamp for stamp in stamps if stamp),default=value.get('completed_at') or value.get('updated_at'))
 
 def prompt_state(value,user):
+ """Describe archive-prompt eligibility and dismissal for the current employee."""
  marks=value.get('archive_prompt_dismissed_for') or {}
  dismissed=bool(marks.get(user['id'])) if isinstance(marks,dict) else False
  archived=m.archive_mark(value,user) is not None
  return {'eligible':bool(accepted(value) and not archived and not dismissed),'dismissed':dismissed}
 
 def view(row,user=None):
+ """Add attention, acknowledgment and optional personal archive state to a task view."""
  value=m._view(row)
  if user is not None:
   value.update(m.archive_state(value,user))
@@ -140,9 +155,11 @@ def view(row,user=None):
  return {**value,'attention':reasons(value),'receipt':receipt(value)}
 
 def inbox_rows(db,user,role="employee"):
+ """Load notices bound to this recipient, role and owner scope."""
  return [r for r in db.scalars(select(Record).where(Record.organization_id==m.ORG,Record.kind=='mvp_notice')) if unpack(r).get(role+'_inbox') is True and unpack(r).get('recipient_id')==user['id'] and unpack(r).get('owner_scope_sha256')==user['owner_scope_sha256']]
 
 def sync_messages(db,user):
+ """Materialize missing assignment, instruction and review notices with stable dedup keys."""
  events=[]
  for row in tasks(db,user):
   v=unpack(row);history=v.get('command_history',[])
@@ -167,6 +184,7 @@ def sync_messages(db,user):
   m._new(db,'mvp_notice',{'employee_inbox':True,'recipient_id':user['id'],'owner_scope_sha256':user['owner_scope_sha256'],'task_id':task_id,'message_type':kind,'title':event['title'],'message':event['text'],'occurred_at':event['at'],'read':False,'hidden':False,'delivery_verification':'workbench_only_no_external_send'},key)
 
 def messages(db,user,role="employee"):
+ """Return visible role-specific inbox items and their current revision."""
  rows=inbox_rows(db,user,role)
  if len(rows)>LIMIT:m.fail('EMPLOYEE_MESSAGE_SET_TOO_LARGE',503)
  revision=hashlib.sha256(m.canonical(sorted((r.id,r.version) for r in rows)).encode()).hexdigest();items=[]
@@ -183,6 +201,7 @@ def messages(db,user,role="employee"):
  return {'contract_version':VERSION,'items':items,'revision':revision,'complete':True,'total':len(items),'unread':sum(not v['read'] for v in items)}
 
 class Bulk(m.Keyed):
+ """Validate a revision-bound batch of message IDs for read or clear actions."""
  revision:str=Field(pattern=r'^[a-f0-9]{64}$')
  action:Literal['read','clear']
  ids:list[Annotated[str,Field(min_length=36,max_length=36,pattern=r'^[a-f0-9-]{36}$')]]=Field(min_length=1,max_length=200)
@@ -193,12 +212,14 @@ def review_fence(db,req):
  personal_auth.authenticate(db,req,m.settings.instance_id);_,ctl=personal_auth.policy()
  expected={k:ctl[k] for k in ('generation','configuration_sha256')}
  def guard():
+  """Reauthenticate the real session and reject policy or session-generation changes."""
   db.expire_all();personal_auth.authenticate(db,req,m.settings.instance_id);_,fresh=personal_auth.policy()
   row=db.scalar(select(Record).where(Record.organization_id==m.ORG,Record.kind=='personal_session',Record.dedup==personal_auth.sha(req.cookies.get(personal_auth.SESSION,''))))
   if not row or unpack(row).get('generation')!=expected['generation'] or any(fresh[k]!=expected[k] for k in expected):m.fail('AUTH_REQUIRED',401)
  guard();return expected,guard
 
 def register(application,*,profile_provider=None):
+ """Register personal-pilot employee routes and return their authentication dependency."""
  if m.settings.mode!='personal_pilot':return
  from app import personal_auth
  from app.personal_policy import scope_hash,authorization_commit
@@ -206,6 +227,7 @@ def register(application,*,profile_provider=None):
  provider=profile_provider or OwnerProfile()
  endpoints={r.path:r.endpoint for r in application.routes if hasattr(r,'endpoint')};progress=endpoints['/api/v1/demo-mvp/tasks/{identifier}/progress']
  def employee(req:Request,db=Depends(m.dbdep)):
+  """Resolve the authenticated actor to an enabled employee and install session guards."""
   authenticated=personal_auth.authenticate(db,req,m.settings.instance_id)
   cfg,ctl=personal_auth.policy()
   delegated=authenticated.get('access_scope')=='delegated_owner_recipient'
@@ -234,6 +256,7 @@ def register(application,*,profile_provider=None):
   def session_guard():
    # Re-read the actual session after async/profile work or transactional writes.
    # Policy generation alone does not detect a concurrent single-session logout.
+   """Revalidate actor/session identity after asynchronous work or before commit."""
    db.expire_all();actor=personal_auth.authenticate(db,req,m.settings.instance_id)
    db.info.pop('delegate_assignee',None)
    fresh,fresh_ctl=personal_auth.policy()
@@ -244,6 +267,7 @@ def register(application,*,profile_provider=None):
   session_guard()
   return user
  def check(db):
+  """Require unchanged authorization and rerun the employee session guard."""
   _,ctl=personal_auth.policy();old=db.info['employee_expected_authorization']
   if any(ctl[k]!=old[k] for k in old):m.fail('AUTH_REQUIRED',401)
   db.info['employee_commit_guard']()
@@ -252,14 +276,17 @@ def register(application,*,profile_provider=None):
  prefix='/api/v1/employee'
  @application.get(prefix+'/session')
  def session(user=Depends(employee)):
+  """Describe this employee's session, workbench features and notification scope."""
   from app.owner_push import policy,effective_role_enabled
   enabled=effective_role_enabled(policy()[2],'employee')
   return {'contract_version':VERSION,'mode':'personal_pilot','scope':'self','organization':{'id':user['identity_organization_id']},'user':{k:user[k] for k in ('id','role','name','department','identity_kind','access_scope','actor_binding_sha256') if k in user},'can_switch_to_leader':True,'external_notifications_enabled':enabled,'notification_scope':('verified_member_self' if user.get('access_scope')=='member' else ('verified_two_person_self' if user.get('access_scope') else 'verified_owner_only')),'other_employee_delivery_enabled':False,'capabilities':{'tasks':True,'progress':True,'messages':True,'profile':True,'ack':True},'csrf_cookie':personal_auth.CSRF}
  @application.get(prefix+'/tasks')
  def listing(q:str=Query('',max_length=200),status:str='all',attention:str='all',scope:str='all',limit:int|None=Query(None,ge=1,le=200),after_created:str|None=None,after_id:str|None=None,user=Depends(employee),db=Depends(m.dbdep)):
+  """List owned tasks with validated filters and optional keyset pagination."""
   if status not in ('all','open','in_progress','returned','awaiting_acceptance','completed') or attention not in ('all','needs_attention'):m.fail('INVALID_TASK_FILTER')
   archived=m.scope_archived(scope)
   def accept(row):
+   """Apply text, status and attention filters to one employee-visible task."""
    v=view(row,user);content='\n'.join([v['title'],v.get('description') or '',v.get('current_blockers',{}).get('text') or '',*[p.get('content','')+' '+(p.get('artifact') or '') for p in v.get('progress',[])],*[h.get('after',{}).get('title','') for h in v.get('command_history',[])],*[r['reason'] for r in v.get('reviews',[])]])
    return (status=='all' or v['status']==status) and (attention=='all' or v['attention']) and q.casefold() in content.casefold()
   if limit is None:
@@ -272,23 +299,27 @@ def register(application,*,profile_provider=None):
   return {'contract_version':VERSION,'items':[view(r,user) for r in rows],'complete':not has_more,'total':None,'page_size':limit,'has_more':has_more,'next_created':next_cursor[0] if next_cursor else None,'next_id':next_cursor[1] if next_cursor else None}
  @application.get(prefix+'/tasks.csv')
  def export_tasks(scope:str='all',date_from:str|None=Query(None,alias='from'),date_to:str|None=Query(None,alias='to'),user=Depends(employee)):
+  """Prepare and stream an employee-scoped CSV using the shared export service."""
   from app import task_export
   params=task_export.prepare(user,'employee',scope=scope,date_from=date_from,date_to=date_to)
   return task_export.response(params,user)
  @application.get(prefix+'/tasks/{identifier}')
  def detail(identifier:str,user=Depends(employee),db=Depends(m.dbdep)):
+  """Return an owned task with its scoped attachment details."""
   from app.task_attachments import task_detail
   result=view(task(db,identifier,user),user)
   result.update(task_detail(db,identifier,user))
   check(db);return {'contract_version':VERSION,**result}
  @application.post(prefix+'/tasks/{identifier}/archive')
  def archive_task(identifier:str,body:m.KeyedVersion,user=Depends(employee),db=Depends(m.dbdep)):
+  """Archive the employee's view with version and idempotency checks."""
   replay,context=m.archive_apply(db,user,identifier,body,archived=True,route_prefix='employee',require=lambda v: owned(v,user))
   if replay is not None:return replay
   key,signature,row=context
   return m._finish(db,key,signature,{'contract_version':VERSION,'item':view(row,user),'archived':True},expected_authorization=db.info.get('employee_expected_authorization'))
  @application.post(prefix+'/tasks/{identifier}/restore')
  def restore_task(identifier:str,body:m.KeyedVersion,user=Depends(employee),db=Depends(m.dbdep)):
+  """Restore the employee's archived view with version and idempotency checks."""
   replay,context=m.archive_apply(db,user,identifier,body,archived=False,route_prefix='employee',require=lambda v: owned(v,user))
   if replay is not None:return replay
   key,signature,row=context
@@ -325,6 +356,7 @@ def register(application,*,profile_provider=None):
           'next_id':items[-1]['id'] if has_more and items else None}
  @application.post(prefix+'/tasks/{identifier}/archive-prompt/dismiss')
  def dismiss_archive_prompt(identifier:str,body:m.KeyedVersion,user=Depends(employee),db=Depends(m.dbdep)):
+  """Persist a per-employee dismissal only for a version-matched accepted task."""
   row=task(db,identifier,user)
   key,signature,replay=m._request(db,user,'archive-prompt-dismiss:'+identifier,body)
   if replay is not None:return replay
@@ -342,6 +374,7 @@ def register(application,*,profile_provider=None):
   return m._finish(db,key,signature,response,expected_authorization=db.info.get('employee_expected_authorization'))
  @application.post(prefix+'/tasks/{identifier}/ack')
  def acknowledge(identifier:str,body:m.KeyedVersion,user=Depends(employee),db=Depends(m.dbdep)):
+  """Commit one acknowledgment for an eligible, unarchived owned task."""
   db.execute(text('BEGIN IMMEDIATE'));row=task(db,identifier,user)
   key,signature,replay=m._request(db,user,'employee-ack:'+identifier,body)
   if replay is not None:return replay
@@ -354,8 +387,10 @@ def register(application,*,profile_provider=None):
   return m._finish(db,key,signature,{'contract_version':VERSION,**view(row,user)},expected_authorization=db.info['employee_expected_authorization'])
  @application.get(prefix+'/tasks/{identifier}/ack-receipts/{idempotency_key}')
  def ack_receipt(identifier:str,idempotency_key:str,user=Depends(employee),db=Depends(m.dbdep)):
+  """Recover a committed acknowledgment by request key without repeating it."""
   if not re.fullmatch(r'[A-Za-z0-9_-]{8,100}',idempotency_key):m.fail('INVALID_RECEIPT_KEY')
   task(db,identifier,user)
+  # Query the original request identity; a missing receipt is not permission to replay.
   key=hashlib.sha256((user['id']+'\0employee-ack:'+identifier+'\0'+idempotency_key).encode()).hexdigest()
   row=db.scalar(select(Record).where(Record.organization_id==m.ORG,Record.kind=='mvp_idempotency',Record.dedup==key))
   if not row:m.fail('ACK_RECEIPT_NOT_FOUND_UNCONFIRMED',404)
@@ -365,11 +400,13 @@ def register(application,*,profile_provider=None):
   return {'contract_version':'employee-ack-receipt.v1','state':'committed','task_id':identifier,'idempotency_key':idempotency_key,'response':result}
  @application.post(prefix+'/tasks/{identifier}/progress')
  def update(identifier:str,body:m.Progress,user=Depends(employee),db=Depends(m.dbdep)):
+  """Delegate owned-task progress to the existing engine with acknowledgment required."""
   if body.notify:m.fail('NOTIFICATIONS_DISABLED',403)
   task(db,identifier,user);db.info['employee_ack_required']=True;result=progress(identifier=identifier,body=body,user=user,db=db)
   return {'contract_version':VERSION,**result,'receipt':receipt(result)}
  @application.get(prefix+'/tasks/{identifier}/progress-receipts/{idempotency_key}')
  def progress_receipt(identifier:str,idempotency_key:str,user=Depends(employee),db=Depends(m.dbdep)):
+  """Recover a bound progress response without reapplying the mutation."""
   if not re.fullmatch(r'[A-Za-z0-9_-]{8,100}',idempotency_key):m.fail('INVALID_RECEIPT_KEY')
   task(db,identifier,user)
   key=hashlib.sha256((user['id']+'\0progress:'+identifier+'\0'+idempotency_key).encode()).hexdigest()
@@ -381,6 +418,7 @@ def register(application,*,profile_provider=None):
   return {'contract_version':'employee-progress-receipt.v1','state':'committed','task_id':identifier,'idempotency_key':idempotency_key,'response':{'contract_version':VERSION,**result,'receipt':receipt(result)}}
  @application.get(prefix+'/requests')
  def list_requests(scope:str='all',limit:int|None=Query(None,ge=1,le=200),after_created:str|None=None,after_id:str|None=None,user=Depends(employee),db=Depends(m.dbdep)):
+  """List owned task requests with archive scope and optional keyset pagination."""
   archived=m.scope_archived(scope)
   if limit is None:
    items=[{**m._view(row),**m.archive_state(unpack(row),user)} for row in candidates(db,user,('task_request',),archived=archived) if owned(unpack(row),user)]
@@ -393,6 +431,7 @@ def register(application,*,profile_provider=None):
 
  @application.get(prefix+'/requests/{identifier}')
  def request_detail(identifier:str,user=Depends(employee),db=Depends(m.dbdep)):
+  """Return an owned task request with archive and attachment information."""
   row=m._get(db,identifier,'task_request',user)
   if not owned(unpack(row),user):m.fail('NOT_FOUND',404)
   from app.task_attachments import task_detail
@@ -402,6 +441,7 @@ def register(application,*,profile_provider=None):
 
  @application.post(prefix+'/requests/{identifier}/reply')
  def reply_request(identifier:str,body:m.Reply,user=Depends(employee),db=Depends(m.dbdep)):
+  """Submit an owned request reply through the existing task engine."""
   db.execute(text('BEGIN IMMEDIATE'))
   row=m._get(db,identifier,'task_request',user)
   if not owned(unpack(row),user):m.fail('NOT_FOUND',404)
@@ -410,6 +450,7 @@ def register(application,*,profile_provider=None):
 
  @application.get(prefix+'/requests/{identifier}/reply-receipts/{idempotency_key}')
  def reply_receipt(identifier:str,idempotency_key:str,user=Depends(employee),db=Depends(m.dbdep)):
+  """Recover the committed reply only after checking employee ownership."""
   if not re.fullmatch(r'[A-Za-z0-9_-]{8,100}',idempotency_key):m.fail('INVALID_RECEIPT_KEY')
   row=m._get(db,identifier,'task_request',user)
   if not owned(unpack(row),user):m.fail('NOT_FOUND',404)
@@ -423,6 +464,7 @@ def register(application,*,profile_provider=None):
 
  @application.get(prefix+'/profile')
  async def profile(user=Depends(employee),db=Depends(m.dbdep)):
+  """Return the owner's cached profile or a scoped actor fallback, then recheck session."""
   if user.get('access_scope'):
    result={'nickname':None,'display_name':user['name'],'avatar_url':None,'source':'unavailable','synced_at':None,'fallback_reason':'PROFILE_UNAVAILABLE'}
   else:
@@ -431,16 +473,19 @@ def register(application,*,profile_provider=None):
   return {'contract_version':VERSION,'employee_id':user['id'],**result}
  @application.get(prefix+'/messages')
  def listing_messages(user=Depends(employee),db=Depends(m.dbdep)):
+  """Synchronize and return employee inbox state under the authorization commit guard."""
   db.execute(text('BEGIN IMMEDIATE'));sync_messages(db,user);result=messages(db,user)
   with authorization_commit(m.settings.state_dir):check(db);db.commit()
   return result
  @application.post(prefix+'/messages/bulk')
  def bulk(body:Bulk,user=Depends(employee),db=Depends(m.dbdep)):
+  """Apply a revision-matched batch of inbox changes to visible messages only."""
   if len(set(body.ids))!=len(body.ids):m.fail('INVALID_MESSAGE_IDS')
   db.execute(text('BEGIN IMMEDIATE'));sync_messages(db,user)
   key,signature,replay=m._request(db,user,'employee-messages-bulk',body)
   if replay is not None:return replay
   before=messages(db,user)
+  # Reject stale batch selections before applying any visible inbox mutation.
   if body.revision!=before['revision']:m.fail('MESSAGE_VERSION_CONFLICT',409)
   visible={v['id'] for v in before['items']}
   if any(identifier not in visible for identifier in body.ids):m.fail('NOT_FOUND',404)

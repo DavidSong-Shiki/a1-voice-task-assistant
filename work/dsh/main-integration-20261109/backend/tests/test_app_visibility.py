@@ -1,4 +1,4 @@
-"""DingTalk micro-app visibility is owner + active 负责人 only.
+"""DingTalk micro-app visibility is owner + active delegate only.
 
 These tests use the synthetic scope fixture; no provider or real directory is
 contacted.  The grant/revoke endpoints are exercised through the admin client so
@@ -16,30 +16,36 @@ pytestmark = pytest.mark.usefixtures('visibility_fake')
 
 
 def prepare(pilot):
+    """Publish synthetic directory evidence used by delegate grant tests."""
     from test_admin_delegate_grant import prepare_real_directory
     return prepare_real_directory(pilot)
 
 
 def enable(client, identifier):
+    """Enable the selected member through the shared admin-policy helper."""
     from test_admin_delegate_grant import enable as do_enable
     do_enable(client, identifier)
 
 
 def member(client, identifier):
+    """Return the selected member projection through the shared grant-test helper."""
     from test_admin_delegate_grant import member as do_member
     return do_member(client, identifier)
 
 
 def grant_rows(pilot):
+    """Return persisted delegate grant rows for this pilot scope."""
     from test_admin_delegate_grant import grant_rows as do_rows
     return do_rows(pilot)
 
 
 def grant_body(version=0):
+    """Build a versioned grant payload with a fresh idempotency key."""
     return {'version': version, 'idempotency_key': uuid4().hex}
 
 
 def test_grant_adds_member_and_preserves_department_and_hidden(admin, visibility_fake):
+    """Verify granting adds the delegate while preserving owner, departments, and hidden state."""
     pilot, client = admin
     ids = prepare(pilot)
     visibility_fake.scope['departments'] = [101, 202]
@@ -72,6 +78,7 @@ def test_grant_adds_member_and_preserves_department_and_hidden(admin, visibility
 
 
 def test_grant_failure_writes_no_grant_and_keeps_scope(admin, visibility_fake):
+    """Verify a failed provider scope write leaves no grant or pending marker."""
     pilot, client = admin
     ids = prepare(pilot)
     enable(client, ids['peer1'])
@@ -87,6 +94,7 @@ def test_grant_failure_writes_no_grant_and_keeps_scope(admin, visibility_fake):
 
 
 def test_grant_verify_failure_after_provider_add_compensates(admin, visibility_fake):
+    """Verify failed provider read-back restores owner-only visibility and leaves no grant."""
     pilot, client = admin
     ids = prepare(pilot)
     enable(client, ids['peer1'])
@@ -104,6 +112,7 @@ def test_grant_verify_failure_after_provider_add_compensates(admin, visibility_f
 
 
 def test_grant_db_failure_after_provider_add_compensates(admin, visibility_fake, monkeypatch):
+    """Verify a local grant transaction failure compensates the preceding provider scope addition."""
     pilot, client = admin
     ids = prepare(pilot)
     enable(client, ids['peer1'])
@@ -112,6 +121,7 @@ def test_grant_db_failure_after_provider_add_compensates(admin, visibility_fake,
     original = admin_center._audit
 
     def fail_after_grant(db, user, action, summary, target_id=None, details=None):
+        """Inject a grant-audit failure after provider visibility was changed."""
         if action == 'delegate_granted':
             raise admin_center.Problem('TEST_GRANT_FAILURE', 500)
         return original(db, user, action, summary, target_id, details)
@@ -128,6 +138,7 @@ def test_grant_db_failure_after_provider_add_compensates(admin, visibility_fake,
 
 
 def test_revoke_commits_before_visibility_and_retry_clears_pending(admin, visibility_fake):
+    """Verify revoke persists despite sync failure and retry clears the pending visibility marker."""
     pilot, client = admin
     ids = prepare(pilot)
     enable(client, ids['peer1'])
@@ -135,6 +146,7 @@ def test_revoke_commits_before_visibility_and_retry_clears_pending(admin, visibi
                            json=grant_body()))
     version = first['item']['delegate_version']
 
+    # Local revocation must survive a provider failure so stale privileges cannot remain active.
     visibility_fake.fail_write = True
     revoked = ok(client.post(A + '/members/' + ids['peer1'] + '/delegate/revoke', json={
         'version': version,
@@ -162,6 +174,7 @@ def test_revoke_commits_before_visibility_and_retry_clears_pending(admin, visibi
 
 
 def test_visibility_never_removes_owner(admin, visibility_fake):
+    """Verify scope alignment ignores requests to remove the owner."""
     pilot, _client = admin
     from app import app_visibility
     from app.delegate_grant import actor_id
@@ -176,11 +189,13 @@ def test_visibility_never_removes_owner(admin, visibility_fake):
 
 
 def test_write_refuses_empty_user_scope(admin, visibility_fake):
+    """Verify an empty user scope is rejected before any provider request."""
     pilot, _client = admin
     from app import app_visibility
     import httpx
 
     def no_request(_request):
+        """Fail if unsafe scope validation reaches the provider transport."""
         pytest.fail('unsafe scope must not reach the provider')
 
     with httpx.Client(transport=httpx.MockTransport(no_request)) as client:
@@ -194,6 +209,7 @@ def test_write_refuses_empty_user_scope(admin, visibility_fake):
 
 
 def test_idempotent_replay_does_not_write_again(admin, visibility_fake):
+    """Verify replaying a successful grant performs no further token or scope writes."""
     pilot, client = admin
     ids = prepare(pilot)
     enable(client, ids['peer1'])
@@ -209,6 +225,7 @@ def test_idempotent_replay_does_not_write_again(admin, visibility_fake):
 
 
 def test_reconcile_reports_and_applies_drift(admin, visibility_fake):
+    """Verify reconciliation adds active delegates, removes revoked ones, and clears pending markers."""
     pilot, _client = admin
     ids = prepare(pilot)
     from app import app_visibility
@@ -257,6 +274,7 @@ def test_reconcile_reports_and_applies_drift(admin, visibility_fake):
 
 
 def test_pending_clear_keeps_markers_changed_after_plan(admin, visibility_fake):
+    """Verify pending-marker cleanup preserves a row changed after its reconciliation plan."""
     pilot, _client = admin
     prepare(pilot)
     from app import app_visibility
@@ -274,6 +292,7 @@ def test_pending_clear_keeps_markers_changed_after_plan(admin, visibility_fake):
             'visibility_pending_code': 'DINGTALK_VISIBILITY_SYNC_PENDING',
         }, key(pilot.cfg, 2))
         db.commit()
+        # Capture the plan before a new row version makes its pending-marker cleanup stale.
         planned = app_visibility._plan(db, pilot.cfg)['pending_rows']
         value = unpack(row)
         value['visibility_result'] = {'changed': False}

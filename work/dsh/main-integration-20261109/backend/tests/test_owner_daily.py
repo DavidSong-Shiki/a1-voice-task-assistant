@@ -1,4 +1,7 @@
-"""Daily-control incrementals; synthetic ledger/events and MockTransport only."""
+"""Daily-control incrementals; synthetic ledger/events and MockTransport only.
+Test owner_push_daily quotas, activation cutoffs, and worker recovery.
+Synthetic ledgers and events, controllable clocks, and MockTransport isolate delivery; unknown outcomes and consumed quotas must survive restarts and policy changes.
+"""
 import asyncio,json,threading
 from datetime import datetime,timezone,timedelta
 from uuid import uuid4
@@ -10,20 +13,27 @@ from test_owner_dual_push import grant,adapter
 
 @pytest.fixture
 def timebox(monkeypatch):
+ """Install a fixed, advanceable clock for push accounting and shared grant fixtures."""
  from app import owner_push as push
  class Clock:
+  """Provide deterministic UTC instants with explicit advancement for quota tests."""
   value=datetime(2026,11,3,15,50,tzinfo=timezone.utc)
   @classmethod
-  def now(cls,tz=None):return cls.value.astimezone(tz) if tz else cls.value.replace(tzinfo=None)
+  def now(cls,tz=None):
+   """Return the controlled instant in the requested zone or as a naive datetime."""
+   return cls.value.astimezone(tz) if tz else cls.value.replace(tzinfo=None)
   fromisoformat=staticmethod(datetime.fromisoformat)
   @classmethod
-  def step(cls,seconds=31):cls.value+=timedelta(seconds=seconds)
+  def step(cls,seconds=31):
+   """Advance the controlled clock by the requested number of seconds."""
+   cls.value+=timedelta(seconds=seconds)
  monkeypatch.setattr(push,'datetime',Clock)
  import test_owner_dual_push
  monkeypatch.setattr(test_owner_dual_push,'datetime',Clock)
  return Clock
 
 def standing(employee,*,enable=True):
+ """Write and approve an isolated daily policy, optionally enabling delivery immediately."""
  from app import personal_auth,owner_push_daily as daily
  from app.personal_policy import scope_hash
  _,ctl=personal_auth.policy();now=daily.at()
@@ -32,15 +42,20 @@ def standing(employee,*,enable=True):
  if enable:daily.enable()
  return path,p
 
-def save(path,p):path.write_text(json.dumps(p));path.chmod(0o600)
+def save(path,p):
+ """Write a synthetic policy file with owner-only permissions."""
+ path.write_text(json.dumps(p));path.chmod(0o600)
 def charge(role):
+ """Consume one role's quota in an immediate SQLite transaction and commit it."""
  from app import owner_push as push
  from app.models import Session
  with Session() as db:
+  # Reserve the SQLite writer before consuming allowance so competing sends cannot overspend.
   db.execute(text('BEGIN IMMEDIATE'));push.consume_quota(db,push.policy()[2],role);db.commit()
 
 def emit(employee,kind='assignment'):
  # Controlled fixture for notification accounting only, not a task-flow test.
+ """Seed a synthetic task event and align its outbox timestamps with the controlled clock."""
  from app import demo_mvp as m,task_events,owner_push_daily as daily
  from app.models import Session,Record
  from app.service import unpack
@@ -54,11 +69,13 @@ def emit(employee,kind='assignment'):
   event=db.get(Record,v['event_id']);ev=unpack(event);ev['occurred_at']=daily.at().isoformat();m._cas(db,event,event.version,ev);db.commit();return row.id,row.version
 
 def data():
+ """Read the daily summary for the current synthetic push policy."""
  from app import owner_push as push,owner_push_daily as daily
  from app.models import Session
  with Session() as db:return daily.summary(db,push.policy()[2])
 
 def test_daily_10_total_5_each_persistent_and_exact_policy(employee,timebox):
+ """Enforce total and role limits without resetting spent counts on repeated approval or enable."""
  from app import owner_push as push,owner_push_daily as daily
  path,p=standing(employee)
  for _ in range(5):charge('employee');timebox.step()
@@ -72,9 +89,11 @@ def test_daily_10_total_5_each_persistent_and_exact_policy(employee,timebox):
 
 
 def test_shanghai_rollover_and_new_authorization_keep_existing_day(employee,timebox):
+ """Roll quotas at Shanghai midnight while preserving today's spend across new authorization."""
  from app import owner_push_daily as daily
  path,p=standing(employee);timebox.value=datetime(2026,11,3,15,59,tzinfo=timezone.utc)
  charge('employee');first=data();assert first['day']=='2026-11-03' and first['used_total']==1
+ # Shanghai midnight occurs at 16:00 UTC; counters belong to the local calendar day.
  timebox.step(120);assert data()['day']=='2026-11-04' and data()['used_total']==0 and data()['ledger_initialized'] is False
  charge('leader');assert data()['used_total']==1
  p['authorization_id']=str(uuid4());save(path,p);daily.approve();assert data()['used_total']==1 and data()['enabled'] is False
@@ -85,6 +104,7 @@ def test_shanghai_rollover_and_new_authorization_keep_existing_day(employee,time
 
 
 def test_missing_quota_control_and_clock_regression_fail_closed(employee,timebox):
+ """Reject backward time and missing ledger or control records instead of recreating allowance."""
  from app import owner_push as push,owner_push_daily as daily
  from app.models import Session,Record
  standing(employee);charge('employee');timebox.step(-1)
@@ -100,6 +120,7 @@ def test_missing_quota_control_and_clock_regression_fail_closed(employee,timebox
 
 
 def test_restart_preserves_enable_cutoff_and_pending_new_event(employee,timebox):
+ """Retain activation metadata across worker restarts and send a pending event only once."""
  from app import owner_push_worker as worker
  path,p=standing(employee);before=data();event=emit(employee);timebox.step(1);sender,calls=adapter(employee)
  asyncio.run(worker.run(threading.Event(),sender=sender,max_ticks=1))
@@ -114,6 +135,7 @@ def test_restart_preserves_enable_cutoff_and_pending_new_event(employee,timebox)
 
 
 def test_disable_enable_new_cutoff_no_replay_and_worker_stays_waiting(employee,timebox):
+ """Create a fresh activation cutoff and exclude pre-cutoff events after re-enabling."""
  from app import owner_push_worker as worker,owner_push_daily as daily
  path,p=standing(employee);old=data();old_id,_=emit(employee);daily.disable();timebox.step(1);emit(employee)
  sender,calls=adapter(employee)
@@ -135,10 +157,12 @@ def test_disable_enable_new_cutoff_no_replay_and_worker_stays_waiting(employee,t
 
 
 def test_unknown_global_survives_day_restart_new_daily_and_short_authorization(employee,timebox):
+ """Keep unknown delivery globally halted across days, restarts, and authorization replacement."""
  from app import owner_push as push,owner_push_worker as worker,owner_push_daily as daily
  path,p=standing(employee);emit(employee);sender,calls=adapter(employee,timeout=True)
  assert asyncio.run(worker.run(threading.Event(),sender=sender,max_ticks=1))['state']=='halted'
  assert data()['global_halted'] is True and data()['used_total']==1
+ # A new day or new authorization cannot make an uncertain external send safe to repeat.
  timebox.step(86400);emit(employee,'submitted')
  assert asyncio.run(worker.run(threading.Event(),sender=sender,max_ticks=2,interval=0))['state']=='halted'
  p['authorization_id']=str(uuid4());save(path,p)
@@ -154,10 +178,13 @@ def test_unknown_global_survives_day_restart_new_daily_and_short_authorization(e
 
 
 def test_sending_restart_global_halt_and_quota_preserved(employee,timebox):
+ """Treat interrupted sending as unknown on restart without releasing the charged quota."""
  from app import owner_push as push,owner_push_worker as worker,owner_push_daily as daily
  standing(employee);identifier,version=emit(employee);calls=[]
+ # Simulate abrupt process termination outside ordinary exception handling.
  class ProcessExit(BaseException):pass
  def transport(req):
+  """Return a mock token then interrupt the message request to leave an uncertain send."""
   calls.append(req)
   if req.url.path.endswith('/accessToken'):return httpx.Response(200,json={'accessToken':'SYNTHETIC-TOKEN'})
   raise ProcessExit()
@@ -170,6 +197,7 @@ def test_sending_restart_global_halt_and_quota_preserved(employee,timebox):
 
 
 def test_short_window_positive_quota_compatibility(employee,timebox):
+ """Preserve short-window grant limits without creating daily quota records."""
  from app import owner_push as push
  path,p=grant(employee);charge('employee');timebox.step();charge('leader')
  with pytest.raises(push.Rejected,match='GRANT_LIMIT_REACHED'):charge('employee')
@@ -179,6 +207,7 @@ def test_short_window_positive_quota_compatibility(employee,timebox):
  with Session() as db:assert not any(unpack(r).get('record_type')=='owner_daily_quota' for r in db.scalars(select(Record).where(Record.kind=='mvp_notice')))
 
 def test_daily_backup_preserves_counters_activation_and_no_policy(employee,timebox,tmp_path):
+ """Restore synthetic quota and activation records while excluding the delivery policy file."""
  import sqlite3
  from app.personal_backup import backup_personal,validate_backup_personal,restore_personal
  standing(employee);charge('employee');before=data();p=employee['pilot'];backup=tmp_path/'backup';restored=tmp_path/'restored'
@@ -191,6 +220,7 @@ def test_daily_backup_preserves_counters_activation_and_no_policy(employee,timeb
  assert not (restored/'config/owner-push-policy.json').exists()
 
 def test_daily_single_sender_and_operator_disable_not_blocked_by_sender_lock(employee,timebox):
+ """Refuse a second sender while allowing the operator to disable delivery under its lock."""
  from app import owner_push as push,owner_push_daily as daily,owner_push_worker as worker
  from app.owner_push_lock import sender_lock
  standing(employee);sender,calls=adapter(employee)
@@ -200,6 +230,7 @@ def test_daily_single_sender_and_operator_disable_not_blocked_by_sender_lock(emp
  assert data()['enabled'] is False and not calls
 
 def test_daily_disable_during_token_blocks_post_without_refund(employee,timebox):
+ """Stop before message POST when disabled during token acquisition without refunding quota."""
  from app import owner_push as push,owner_push_daily as daily
  standing(employee);identifier,version=emit(employee)
  sender,calls=adapter(employee,on_token=daily.disable)
@@ -208,22 +239,27 @@ def test_daily_disable_during_token_blocks_post_without_refund(employee,timebox)
  assert data()['used_total']==1 and data()['enabled'] is False
 
 def test_midnight_transaction_charges_frozen_reservation_day(employee,timebox,monkeypatch):
+ """Charge the reservation's original Shanghai day even if the clock crosses midnight mid-transaction."""
  from app import owner_push as push,owner_push_daily as daily
  from app.models import Session,Record
  from app.service import unpack
  standing(employee);timebox.value=datetime(2026,11,3,15,59,59,tzinfo=timezone.utc)
+ # Freeze the reservation instant even if quota lookup straddles the local day boundary.
  original=daily.quota
  def cross_midnight(*args,**kwargs):
+  """Advance time after quota lookup to expose reservation-day rollover races."""
   result=original(*args,**kwargs);timebox.step(2);return result
  monkeypatch.setattr(daily,'quota',cross_midnight)
  with Session() as db:
   db.execute(text('BEGIN IMMEDIATE'));meta=push.consume_quota(db,push.policy()[2],'employee');db.commit()
+  # Both the ledger key and receipt metadata must retain the pre-midnight reservation day.
   assert meta['daily_day']=='2026-11-03' and meta['reserved_at'].startswith('2026-11-03T15:59:59')
   q=unpack(db.scalar(select(Record).where(Record.dedup==daily.key()+':day:2026-11-03')))
   assert q['used_total']==1
  assert data()['day']=='2026-11-04' and data()['ledger_initialized'] is False
 
 def test_initial_migration_seeds_verified_same_day_short_attempts(employee,timebox):
+ """Carry verified same-day short-window attempts into the first daily quota ledger."""
  from app import owner_push as push,demo_mvp as m,owner_push_daily as daily
  from app.models import Session,Record
  from app.service import unpack
@@ -238,6 +274,7 @@ def test_initial_migration_seeds_verified_same_day_short_attempts(employee,timeb
  with pytest.raises(push.Rejected,match='DAILY_LIMIT'):charge('employee')
 
 def test_daily_owner_cannot_switch_to_short_window_to_reset_limit(employee,timebox):
+ """Prevent switching a daily owner to short-window grants to reset spent allowance."""
  from app import owner_push as push,owner_push_daily as daily,owner_push_worker as worker
  path,p=standing(employee);charge('employee');sender,calls=adapter(employee)
  with pytest.raises(push.Rejected,match='OWNER_DAILY_MODE_REQUIRED'):grant(employee)
@@ -247,6 +284,7 @@ def test_daily_owner_cannot_switch_to_short_window_to_reset_limit(employee,timeb
 
 
 def test_upgrade_to_50_preserves_spend_and_shared_ceiling(employee,timebox):
+ """Require reapproval for a limit upgrade while preserving spend and the shared total ceiling."""
  timebox.value=datetime(2026,11,3,12,0,tzinfo=timezone.utc)
  from app import owner_push as push,owner_push_daily as daily
  path,p=standing(employee)

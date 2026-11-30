@@ -1,3 +1,6 @@
+"""Test the Windows release helper using temporary trees and SQLite databases.
+Subprocess calls exercise manifests, backups, copies, and retained assets; a local
+HTTP fake checks postverify hashes, redirects, and anonymous access without deployment."""
 import hashlib
 import importlib.util
 import json
@@ -15,18 +18,21 @@ spec.loader.exec_module(tool)
 
 
 def run(*args):
+    """Run the release helper locally and return its exit code and decoded JSON report."""
     result = subprocess.run([sys.executable, str(TOOL), *map(str, args)], capture_output=True,
                             text=True, encoding='utf-8')
     return result.returncode, json.loads(result.stdout)
 
 
 def test_manifest_and_verify_tree_exact_match(tmp_path):
+    """Tree verification detects extra, missing, and altered files with optional cache-bytecode exclusion."""
     root = tmp_path / 'app'
     root.mkdir()
     (root / 'a.py').write_text('x=1\n', encoding='utf-8')
     manifest = tmp_path / 'manifest.json'
     assert run('manifest', '--root', root, '--out', manifest)[0] == 0
     def verify(*extra):
+        """Verify the current temporary tree against its manifest with optional extra arguments."""
         return run('verify-tree', '--root', root, '--manifest', manifest, *extra)
     assert verify()[0] == 0
     (root / 'extra').write_bytes(b'e')
@@ -48,6 +54,7 @@ def test_manifest_and_verify_tree_exact_match(tmp_path):
 
 
 def test_ignore_pycache_keeps_root_pyc_extra(tmp_path):
+    """Ignoring cache directories must still flag executable bytecode at the tree root."""
     root = tmp_path / 'app'
     root.mkdir()
     manifest = tmp_path / 'manifest.json'
@@ -58,6 +65,7 @@ def test_ignore_pycache_keeps_root_pyc_extra(tmp_path):
 
 
 def test_manifest_only_excludes_pycache_bytecode(tmp_path):
+    """Manifest generation excludes only cache bytecode and honors explicitly required bytecode hashes."""
     (tmp_path / '__pycache__').mkdir()
     (tmp_path / '__pycache__/x.pyc').write_bytes(b'cache')
     (tmp_path / '__pycache__/keep.txt').write_bytes(b'not bytecode')
@@ -75,6 +83,7 @@ def test_manifest_only_excludes_pycache_bytecode(tmp_path):
 
 
 def test_manifest_refuses_existing_output(tmp_path):
+    """Manifest creation refuses to overwrite an existing output file."""
     root = tmp_path / 'app'
     root.mkdir()
     output = tmp_path / 'manifest.json'
@@ -84,6 +93,7 @@ def test_manifest_refuses_existing_output(tmp_path):
 
 
 def test_syntax_reports_broken_file(tmp_path):
+    """Syntax checking reports application errors, skips excluded trees, and writes no bytecode."""
     (tmp_path / 'bad.py').write_text('def broken(:', encoding='utf-8')
     (tmp_path / 'tests').mkdir()
     (tmp_path / 'tests/ignored.py').write_text('bad(', encoding='utf-8')
@@ -95,6 +105,7 @@ def test_syntax_reports_broken_file(tmp_path):
 
 
 def test_backup_state_snapshot_and_exclusions(tmp_path):
+    """State backup snapshots SQLite and required files while excluding transient data and refusing overwrite."""
     state = tmp_path / 'state'
     (state / 'data/database-owner').mkdir(parents=True)
     with sqlite3.connect(state / 'data/trial.sqlite3') as db:
@@ -126,6 +137,7 @@ def test_backup_state_snapshot_and_exclusions(tmp_path):
 
 
 def test_copy_verify_detects_corruption(tmp_path, monkeypatch):
+    """Copy verification removes a corrupted destination and refuses to overwrite an existing valid copy."""
     src = tmp_path / 'src'
     src.mkdir()
     (src / 'a').write_bytes(b'original')
@@ -134,6 +146,7 @@ def test_copy_verify_detects_corruption(tmp_path, monkeypatch):
     assert tool.hashes(normal) == tool.hashes(src)
     original_copy = tool.shutil.copy2
     def corrupt(source, destination):
+        """Copy a file and alter the destination bytes to simulate transfer corruption."""
         original_copy(source, destination)
         Path(destination).write_bytes(b'corrupted')
     monkeypatch.setattr(tool.shutil, 'copy2', corrupt)
@@ -147,6 +160,7 @@ def test_copy_verify_detects_corruption(tmp_path, monkeypatch):
 
 
 def test_invalid_arguments_exit_codes(tmp_path):
+    """Invalid commands and unsafe paths fail without writes and release IDs retain strict validation."""
     assert run('not-a-command')[0] == 2
     assert run('syntax')[0] == 2
     root = tmp_path / 'root'
@@ -165,11 +179,13 @@ def test_invalid_arguments_exit_codes(tmp_path):
 
 
 def test_backup_state_excludes_worker_stop_from_both_copies(tmp_path):
+    """Both backup copies exclude the worker stop marker while preserving neighboring configuration files."""
     state = tmp_path / 'state'
     (state / 'data').mkdir(parents=True)
     (state / 'config').mkdir()
     with sqlite3.connect(state / 'data/trial.sqlite3') as db:
         db.execute('create table records (id integer)')
+    # A restored stop marker would suppress the sender, so neither backup copy may retain it.
     marker = state / 'config/owner-push-worker.stop'
     marker.write_text('test-owner-token', encoding='utf-8')
     (state / 'config/keep.json').write_text('{}', encoding='utf-8')
@@ -189,6 +205,7 @@ def test_backup_state_excludes_worker_stop_from_both_copies(tmp_path):
 
 
 def test_retain_assets_and_extra_manifests(tmp_path):
+    """Retention copies only missing assets and verifies combined manifests without overwriting candidate files."""
     prev, candidate = tmp_path / 'prev', tmp_path / 'candidate'
     old = {'web/app/assets/old.js': b'old app',
            'web/admin/assets/old.css': b'old admin',
@@ -206,6 +223,7 @@ def test_retain_assets_and_extra_manifests(tmp_path):
     before = tool.hashes(prev)
     assert run('retain-assets', '--prev', prev, '--candidate', candidate, '--out', retained) == (0, {'files': 2})
     assert tool.hashes(prev) == before
+    # Open pages need old chunks, but a candidate's same-named asset must stay authoritative.
     assert (candidate / 'web/app/assets/shared.js').read_bytes() == b'new shared'
     assert not (candidate / 'web/app/index.html').exists()
     assert json.loads(retained.read_text()) == {
@@ -230,6 +248,7 @@ def test_retain_assets_and_extra_manifests(tmp_path):
 
 @pytest.mark.parametrize('fault', [None, 'asset-sha', 'redirect-query', 'anonymous-200'])
 def test_postverify_local_http(tmp_path, fault):
+    """Postverify detects hash, redirect-query, and anonymous-access faults using a local HTTP fake."""
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
     from threading import Thread
     from urllib.parse import urlsplit
@@ -251,10 +270,13 @@ def test_postverify_local_http(tmp_path, fault):
     seen = []
 
     class Handler(BaseHTTPRequestHandler):
+        """Serve candidate bytes and controlled HTTP faults for post-release verification tests."""
         def log_message(self, *args):
+            """Suppress request logging from the local verification server."""
             pass
 
         def do_GET(self):
+            """Serve fixture assets or legacy redirects while injecting the selected verification fault."""
             seen.append((self.path, self.headers.get('Host'), self.headers.get('X-Forwarded-Proto')))
             path = urlsplit(self.path).path
             body = b''

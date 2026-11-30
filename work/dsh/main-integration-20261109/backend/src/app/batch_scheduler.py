@@ -1,4 +1,7 @@
-"""Bounded armed-batch scheduler; no remote I/O, model, passwords or CLI here."""
+"""Advance bounded armed test batches through local discovery and import state.
+The application lifespan runs this scheduler; signed spool files delegate remote I/O.
+No remote calls, model calls, passwords or command-line execution occur here.
+Automatic confirmation requires all targets to validate in one transaction."""
 from datetime import datetime,timezone
 import hashlib
 from pathlib import Path
@@ -19,6 +22,7 @@ TERMINAL={'complete','stopped','expired','awaiting_human'}
 
 
 def stop(db,row,code,control=None):
+    """Stop or expire a batch and cancel its still-active child imports where possible."""
     value=unpack(row)
     for target in value['targets']:
         if target.get('import_id'):
@@ -37,6 +41,7 @@ def stop(db,row,code,control=None):
 
 
 def policy_cards(db,user,draft,target):
+    """Build a no-notification confirmation only for an exact approved target match."""
     from app.person_resolution import resolve
     value=unpack(draft)
     if value['state']!='draft' or value.get('provider_pagination_complete') is not True or value.get('transcript_completeness')!='full':raise BridgeError('AUTO_CONFIRM_INCOMPLETE')
@@ -55,6 +60,7 @@ def policy_cards(db,user,draft,target):
 
 
 def auto_confirm(db,row,cfg,control,user):
+    """Validate every draft and commit the authorized synthetic batch atomically."""
     db.execute(text('BEGIN IMMEDIATE'));db.refresh(row)
     value=unpack(row)
     if not cfg['test_auto_confirm']:
@@ -80,6 +86,7 @@ def auto_confirm(db,row,cfg,control,user):
 
 
 def publish_reserved(db,row,request,control):
+    """Publish an existing discovery attempt and record local publication failures."""
     try:publish(spool(settings.state_dir)/'batch-requests'/(request['attempt_id']+'.json'),signed(request,control['key']))
     except OSError:
         db.refresh(row);value=unpack(row)
@@ -89,9 +96,11 @@ def publish_reserved(db,row,request,control):
 
 
 def request_round(db,row,cfg,control):
+    """Reserve one deterministic discovery round within the six-round budget."""
     db.execute(text('BEGIN IMMEDIATE'));db.refresh(row);value=unpack(row)
     if value.get('pending_round') is not None:return db.commit()
     number=value['rounds_requested']
+    # Discovery retries consume a durable finite budget, including reserved rounds.
     if number>=6:return stop(db,row,'BATCH_TARGETS_NOT_FOUND',control)
     attempt=hashlib.sha256((row.id+':'+str(number)).encode()).hexdigest()[:32]
     request={'version':1,'instance_id':cfg['instance_id'],'generation':cfg['generation'],'binding_id':cfg['binding_id'],
@@ -103,6 +112,7 @@ def request_round(db,row,cfg,control):
 
 
 def collect_round(db,row,cfg,control):
+    """Reconcile a signed discovery result without accepting ambiguous or unapproved targets."""
     db.execute(text('BEGIN IMMEDIATE'));db.refresh(row);value=unpack(row);request=value['pending_round'];root=spool(settings.state_dir)
     path=root/'batch-results'/(request['attempt_id']+'.json')
     if not path.exists():
@@ -134,6 +144,7 @@ def collect_round(db,row,cfg,control):
 
 
 def tick():
+    """Advance one eligible batch step after checking binding, deadline and worker heartbeat."""
     from app.binding_lease import refresh
     refresh()
     with Session() as db:
@@ -188,6 +199,7 @@ def tick():
 
 
 def run(stopping):
+    """Run batch and ASR ticks until stopped, logging only bounded error-class diagnostics."""
     while not stopping.wait(0.5):
         try:
             tick()

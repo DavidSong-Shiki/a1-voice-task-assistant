@@ -1,4 +1,9 @@
-"""Incremental synthetic-only checkpoint/restart proof. No real providers."""
+"""Test model enable checkpoints and recording recovery across synthetic restarts.
+setup_live provides fake speech, model transport, keys and isolated budget state;
+worker and checkpoint hooks simulate queued work and process interruption.
+Saved results may resume later stages, but interrupted claims must stay unknown
+without repeating suppliers or resetting authorization and budget anchors.
+"""
 import asyncio,json
 from datetime import datetime,timedelta,timezone
 import pytest
@@ -7,12 +12,14 @@ from test_live_model_author import setup_live,speak,L
 from test_leader_console import recording,upload,ok
 
 def restart(pilot,lab):
+ """Recreate the analyzer with the original mock transport and install it on the pilot app."""
  from app.live_model import LiveAnalyzer
  a=LiveAnalyzer(lab['profile'],pilot.state,transport=lab['analyzer'].transport)
  pilot.app.state.recording_analyzer=a
  return a
 
 def save_flow(identifier,**fields):
+ """Persist selected workflow fields on an isolated recording with a versioned update."""
  from app.models import Session,Record
  from app import demo_mvp as m
  from app.service import unpack
@@ -20,6 +27,7 @@ def save_flow(identifier,**fields):
   row=db.get(Record,identifier);v=unpack(row);v['workflow'].update(fields);m._cas(db,row,row.version,v);db.commit()
 
 def test_enable_missing_invalid_and_immutable_without_budget_reset(pilot,tmp_path):
+ """Reject absent, invalid or overwritten checkpoints and preserve ledger state during price renewal."""
  from app import live_enable_checkpoint as e,live_model_budget as b
  from app.voice_model import ModelError
  lab=setup_live(pilot,tmp_path);a=lab['analyzer'];file=e.path(lab['cfg']);raw=file.read_bytes()
@@ -39,6 +47,7 @@ def test_enable_missing_invalid_and_immutable_without_budget_reset(pilot,tmp_pat
  assert not lab['calls'] and not lab['asr_calls']
 
 def test_config_uses_directory_freshness_and_price_failure(pilot,tmp_path):
+ """Expose price and directory gates in configuration without supplier calls."""
  from app.enterprise_directory import authorize_all
  lab=setup_live(pilot,tmp_path);c=lab['c']
  cfg=ok(c.get(L+'/config'));assert cfg['directory']['state']=='fresh' and cfg['directory']['simulation'] is False
@@ -50,6 +59,7 @@ def test_config_uses_directory_freshness_and_price_failure(pilot,tmp_path):
  assert not lab['calls'] and not lab['asr_calls']
 
 def test_old_draft_before_enable_rejected_new_record_restart_succeeds(pilot,tmp_path):
+ """Reject pre-enable recordings while allowing a new recording after analyzer restart."""
  from app.models import Session,Record
  lab=setup_live(pilot,tmp_path);old=recording(lab['c']);floor=lab['analyzer'].activation_after()
  with Session() as db:
@@ -61,14 +71,17 @@ def test_old_draft_before_enable_rejected_new_record_restart_succeeds(pilot,tmp_
  assert r['workflow']['state']=='succeeded' and len(lab['calls'])==len(lab['asr_calls'])==1
 
 def test_accepted_queue_survives_restart_and_task_created_once(pilot,tmp_path,monkeypatch):
+ """Recover an accepted queue once across repeated recovery calls and create one task."""
  from app import recording_workflow as w
  lab=setup_live(pilot,tmp_path)
  original=w.run_queued
+ # Leave queued work untouched to simulate a worker that has not started.
  async def pending(*args):pass
  monkeypatch.setattr(w,'run_queued',pending)
  r=recording(lab['c']);ok(upload(lab['c'],r));lab['texts'].append('请李晓峰完成合成检查，不设截止时间。')
  assert not lab['calls'] and not lab['asr_calls']
  restart(pilot,lab);monkeypatch.setattr(w,'run_queued',original)
+ # Repeated startup recovery must converge without repeating supplier work.
  asyncio.run(w.recover(pilot.app));asyncio.run(w.recover(pilot.app))
  assert ok(lab['c'].get(L+'/recordings/'+r['id']))['workflow']['state']=='succeeded'
  assert len(lab['calls'])==len(lab['asr_calls'])==1
@@ -76,14 +89,18 @@ def test_accepted_queue_survives_restart_and_task_created_once(pilot,tmp_path,mo
 
 @pytest.mark.parametrize('saved_field',['asr_result','model_result'])
 def test_durable_result_resumes_next_stage_without_repeating_supplier(pilot,tmp_path,monkeypatch,saved_field):
+ """Resume after a saved speech or model result without repeating that supplier."""
  from app import recording_workflow as w
  lab=setup_live(pilot,tmp_path);original_run=w.run_queued
+ # Leave queued work untouched to simulate a worker that has not started.
  async def pending(*args):pass
  monkeypatch.setattr(w,'run_queued',pending)
  r=recording(lab['c']);ok(upload(lab['c'],r));lab['texts'].append('请李晓峰完成合成检查，不设截止时间。')
+ # Represent process loss after a durable workflow checkpoint.
  class SyntheticPowerLoss(BaseException):pass
  original_checkpoint=w.checkpoint
  def interrupted(*args,**fields):
+  """Persist a checkpoint and simulate power loss immediately after the selected result is saved."""
   version=original_checkpoint(*args,**fields)
   if saved_field in fields:raise SyntheticPowerLoss()
   return version
@@ -99,11 +116,14 @@ def test_durable_result_resumes_next_stage_without_repeating_supplier(pilot,tmp_
 
 @pytest.mark.parametrize('phase',['asr','model'])
 def test_interrupted_claim_never_replayed_even_when_price_expired(pilot,tmp_path,monkeypatch,phase):
+ """Keep interrupted speech or model claims unknown without calls or budget changes after price expiry."""
  from app import recording_workflow as w,live_model_budget as b
  lab=setup_live(pilot,tmp_path)
+ # Leave queued work untouched to simulate a worker that has not started.
  async def pending(*args):pass
  original=w.run_queued;monkeypatch.setattr(w,'run_queued',pending)
  r=recording(lab['c']);ok(upload(lab['c'],r))
+ # A persisted claim without a result marks an uncertain supplier outcome, not unused work.
  fields={'phase':'transcribing','asr_claim':{'attempts':1}}
  if phase=='model':
   fields.update(phase='extracting',asr_result={'text':'合成','completeness':'full','evidence_kind':'local_asr','audio_sha256':'a'*64},model_claim={'attempts':1})

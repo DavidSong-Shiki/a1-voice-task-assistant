@@ -1,4 +1,7 @@
-"""Transparent bounded text rules for the local Demo; no model or network."""
+"""Conservative bounded text rules used to build local workflow draft actions.
+Input creation and deadline consumers call these deterministic parsers without a model
+or network. Resolve relative dates from a timezone-aware Shanghai anchor and leave
+ambiguous people, intent and times for explicit review."""
 import re
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
@@ -12,6 +15,7 @@ CLOCK = rf'(?:{CLOCK_PERIOD}?(?:\d{{1,2}}:[0-5]\d|[零〇一二两三四五六�
 
 
 def _anchor(value, tz):
+    """Validate the Shanghai timezone and convert an aware ISO input timestamp to it."""
     if tz != 'Asia/Shanghai' or not isinstance(value, str):
         raise ValueError('DEMO_INVALID_TIME_ANCHOR')
     try:
@@ -24,6 +28,7 @@ def _anchor(value, tz):
 
 
 def _number(value):
+    """Parse the supported Arabic and Chinese clock-number forms."""
     if value.isascii() and value.isdigit():
         return int(value)
     digits = {v: i for i, v in enumerate('零一二三四五六七八九')}
@@ -95,6 +100,7 @@ def parse_demo_due(text, *, entered_at, tz='Asia/Shanghai', include_past=False):
         due = datetime.combine(date, datetime.min.time(), TZ).replace(hour=hour, minute=minute)
     except (ValueError, OverflowError):
         return {'due_at': None, 'due_text': due_text, 'issues': ['时刻无效，请手工补填']}
+    # Relative deadlines use the supplied entry anchor, never the server's current clock.
     if due <= at and not include_past:
         return {'due_at': None, 'due_text': due_text, 'issues': ['期限不晚于录入时间，请重新确认']}
     issues.append(f'按Asia/Shanghai录入锚点{at.isoformat()}解释为{due.isoformat()}，待用户确认')
@@ -105,6 +111,7 @@ EXPLICIT_NO_DUE=re.compile(r'(?:不设置?|(?:无需|不需要|不用)(?:设置?
 
 
 def parse_demo_text(text, *, entered_at: str, tz='Asia/Shanghai') -> dict:
+    """Parse bounded instruction segments into reviewable actions and explicit missing fields."""
     _anchor(entered_at, tz)
     if not isinstance(text, str) or not text.strip() or len(text) > 10000:
         raise ValueError('DEMO_INVALID_TEXT')

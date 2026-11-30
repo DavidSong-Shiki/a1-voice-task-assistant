@@ -1,4 +1,8 @@
-"""Synthetic policy CLI with real offline owner admin subprocesses."""
+"""Test the Windows synthetic push-policy CLI with offline owner-admin subprocesses.
+The pilot fixture supplies temporary state and private configuration; policy_path
+cleans up the installed policy. Identity gates must refuse writes before admin runs.
+All configurations and secrets are synthetic, including relocated CLI probes.
+"""
 import json
 import os
 from pathlib import Path
@@ -14,6 +18,7 @@ TOOL = ROOT / 'deploy/windows/synthetic_push_policy.py'
 
 
 def cli(pilot, operation, *, state=None, private=None):
+    """Run the offline policy CLI and return its exit code and sanitized JSON response."""
     from app.models import engine
     # Hand the offline maintenance subprocess sole ownership of SQLite handles.
     # Closing idle pooled connections also checkpoints the parent's WAL first.
@@ -32,12 +37,14 @@ def cli(pilot, operation, *, state=None, private=None):
 
 @pytest.fixture
 def policy_path(pilot):
+    """Yield the pilot policy path and remove any installed file after the test."""
     path = pilot.state / 'config/owner-push-policy.json'
     yield path
     path.unlink(missing_ok=True)
 
 
 def test_install_enables_owner_daily_and_control(pilot, policy_path):
+    """Installing the policy must enable daily delivery, limits and worker control."""
     from app import owner_push as push, owner_push_daily as daily
     from app.models import Session
     assert cli(pilot, 'install')[0] == 0
@@ -53,6 +60,7 @@ def test_install_enables_owner_daily_and_control(pilot, policy_path):
 
 
 def test_second_install_preserves_existing_policy(pilot, policy_path):
+    """A second install must refuse replacement and leave policy bytes unchanged."""
     assert cli(pilot, 'install')[0] == 0
     before = policy_path.read_bytes()
     code, result = cli(pilot, 'install')
@@ -61,6 +69,7 @@ def test_second_install_preserves_existing_policy(pilot, policy_path):
 
 
 def test_remove_deletes_policy_and_disables_control(pilot, policy_path):
+    """Removing the owned policy must delete it and disable daily delivery control."""
     from app import owner_push as push, owner_push_daily as daily
     from app.models import Session
     assert cli(pilot, 'install')[0] == 0
@@ -74,6 +83,7 @@ def test_remove_deletes_policy_and_disables_control(pilot, policy_path):
 @pytest.mark.parametrize('operation', ['install', 'remove'])
 @pytest.mark.parametrize('gate', ['organization', 'restore-drill'])
 def test_synthetic_only_gates_before_state_access(pilot, tmp_path, operation, gate):
+    """Non-synthetic or restore-drill targets must be refused without touching state."""
     from app.bridge_protocol import publish
     from app.models import engine
     state = tmp_path / ('restore-drill-empty' if gate == 'restore-drill' else 'untouched-state')
@@ -92,6 +102,7 @@ def test_synthetic_only_gates_before_state_access(pilot, tmp_path, operation, ga
 
 
 def test_remove_preserves_foreign_policy(pilot, policy_path):
+    """Removing a foreign policy must be refused without disabling its control row."""
     from app.bridge_protocol import publish
     from app import owner_push_daily as daily
     from app.models import Session
@@ -111,6 +122,7 @@ def test_remove_preserves_foreign_policy(pilot, policy_path):
 @pytest.mark.parametrize('mismatch', ['configuration', 'scope', 'instance'])
 def test_unbound_state_has_no_writes_or_admin(pilot, tmp_path, monkeypatch, capsys,
                                              operation, mismatch):
+    """Configuration, scope or instance mismatches must block admin calls and all writes."""
     import importlib.util
     from app.bridge_protocol import publish
     from app.models import engine
@@ -128,6 +140,7 @@ def test_unbound_state_has_no_writes_or_admin(pilot, tmp_path, monkeypatch, caps
               for p in pilot.state.rglob('*') if p.is_file()}
     before_entries = {p.relative_to(pilot.state) for p in pilot.state.rglob('*')}
     config = pilot.state / 'config'
+    # Metadata snapshots also catch a rewrite that happens to preserve file contents.
     before_config = {(p.name, p.stat().st_size, p.stat().st_mtime_ns)
                      for p in config.iterdir() if p.is_file()}
     spec = importlib.util.spec_from_file_location('synthetic_policy_probe', TOOL)
@@ -136,6 +149,7 @@ def test_unbound_state_has_no_writes_or_admin(pilot, tmp_path, monkeypatch, caps
     calls = []
 
     def forbidden_admin(*args):
+        """Record and fail any admin call that should have been blocked by identity checks."""
         calls.append(args)
         raise AssertionError('admin must not be called')
 
@@ -155,6 +169,7 @@ def test_unbound_state_has_no_writes_or_admin(pilot, tmp_path, monkeypatch, caps
 
 @pytest.mark.parametrize('explicit_root', [True, False])
 def test_relocated_cli_imports_from_app_root(pilot, tmp_path, explicit_root):
+    """A relocated CLI must need an explicit app root and fail safely without one."""
     import os
     import shutil
     from app.models import engine
@@ -162,6 +177,7 @@ def test_relocated_cli_imports_from_app_root(pilot, tmp_path, explicit_root):
     relocated = tmp_path / 'standalone/deploy/synthetic_push_policy.py'
     relocated.parent.mkdir(parents=True)
     shutil.copyfile(TOOL, relocated)
+    # Remove inherited imports so only the explicit deployed app root can resolve the app.
     env = {k: v for k, v in os.environ.items() if k != 'PYTHONPATH'}
     args = [sys.executable, str(relocated), 'install', '--state-dir', str(pilot.state),
             '--private-config', str(pilot.private_config)]

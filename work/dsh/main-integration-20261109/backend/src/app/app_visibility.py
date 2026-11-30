@@ -1,16 +1,9 @@
-"""DingTalk micro-app visibility for owner + active 负责人 only.
-
-The enterprise micro-app scope is the only workspace-level gate: it decides who
-can see the app tile.  It is deliberately separate from login authorization,
-which is enforced by the personal session and the grant row.
-
-Safety invariants:
-- read before write; preserve deptVisibleScopes and isHidden exactly;
-- never write an empty user list and never drop the configured owner;
-- re-read and verify after every set;
-- serialize updates with a state-directory lock, and never call the provider
-  while the personal-authorization commit gate is held.
-"""
+"""DingTalk micro-app tile visibility for the owner and active delegates only.
+Admin grant flows and reconciliation call this module; login authorization remains
+separate, enforced by personal sessions and grant rows. Read before each write,
+preserve deptVisibleScopes and isHidden, keep the owner and a nonempty user list,
+and read back every update. Serialize with the state-directory lock; never call
+the provider while the personal-authorization commit gate is held."""
 from app import platform_fs as pfs
 import os
 import stat
@@ -40,7 +33,9 @@ MESSAGES = {
 
 
 class VisibilityError(Exception):
+    """Carry a sanitized visibility failure code, status, and optional stage details."""
     def __init__(self, code, status=502, details=None, message=None):
+        """Initialize the visibility failure with its public message and structured metadata."""
         self.code = code
         self.status = status
         self.details = details
@@ -49,10 +44,12 @@ class VisibilityError(Exception):
 
 
 def _fail(code, status=502, details=None, message=None):
+    """Raise a structured visibility error without exposing provider credentials."""
     raise VisibilityError(code, status, details, message)
 
 
 def _text(value, *, limit=256):
+    """Return a bounded identifier without whitespace, control characters, or commas."""
     if not isinstance(value, str):
         return None
     value = value.strip()
@@ -64,10 +61,12 @@ def _text(value, *, limit=256):
 
 
 def _native(value):
+    """Validate one native DingTalk user identifier."""
     return _text(value)
 
 
 def _users(value):
+    """Validate and deduplicate a provider user list while preserving order."""
     if not isinstance(value, list):
         _fail('DINGTALK_VISIBILITY_SYNC_FAILED', 502, {'stage': 'scope'})
     result = []
@@ -81,6 +80,7 @@ def _users(value):
 
 
 def _departments(value):
+    """Validate and deduplicate positive provider department identifiers."""
     if not isinstance(value, list):
         _fail('DINGTALK_VISIBILITY_SYNC_FAILED', 502, {'stage': 'scope'})
     result = []
@@ -98,6 +98,7 @@ def _client():
 
 
 def _body(response, stage):
+    """Decode a bounded successful JSON response or raise a stage-specific error."""
     if response.status_code != 200:
         _fail('DINGTALK_VISIBILITY_SYNC_FAILED', 502, {'stage': stage})
     if len(response.content) > MAX_BODY:
@@ -112,6 +113,7 @@ def _body(response, stage):
 
 
 def _token(cfg, client):
+    """Fetch and validate an access token using the private application credentials."""
     from app.personal_policy import PolicyError, secret
     try:
         app_secret = secret(cfg)
@@ -160,6 +162,7 @@ def configuration(cfg):
 
 
 def _scope(client, agent, token):
+    """Read and validate the current provider user, department, and hidden scopes."""
     try:
         response = client.post(VISIBLE_URL, params={'access_token': token},
                                json={'agentId': agent})
@@ -177,9 +180,11 @@ def _scope(client, agent, token):
 
 
 def _write(client, agent, token, scope, owner, expected_departments, expected_hidden):
+    """Write an owner-preserving scope and verify the provider read-back matches it."""
     users = list(scope['users'])
     if not users or owner not in users:
         _fail('DINGTALK_VISIBILITY_UNSAFE', 409, {'stage': 'guard'})
+    # User reconciliation must not silently widen department access or change tile hiding.
     if scope['departments'] != expected_departments or scope['is_hidden'] is not expected_hidden:
         _fail('DINGTALK_VISIBILITY_UNSAFE', 409, {'stage': 'preserve'})
     body = {
@@ -195,6 +200,7 @@ def _write(client, agent, token, scope, owner, expected_departments, expected_hi
     value = _body(response, 'write')
     if type(value.get('errcode')) is not int or value.get('errcode') != 0:
         _fail('DINGTALK_VISIBILITY_SYNC_FAILED', 502, {'stage': 'write'})
+    # A provider acknowledgement alone does not prove the desired visibility was applied.
     verified = _scope(client, agent, token)
     if set(verified['users']) != set(users) \
             or set(verified['departments']) != set(scope['departments']) \
@@ -223,10 +229,12 @@ def lock(state):
             _fail('DINGTALK_VISIBILITY_BUSY', 503)
         yield
     finally:
+        # Closing the descriptor releases the process lock on every exit path.
         os.close(fd)
 
 
 def _read_scope(cfg):
+    """Return the configured agent and current provider visibility scope."""
     agent = configuration(cfg)
     with _client() as client:
         token = _token(cfg, client)
@@ -309,10 +317,13 @@ def align(cfg, state, *, add_native=(), remove_actors=(), _locked=False):
 
 
 class _nullcontext:
+    """Provide a no-op context when the caller already holds the visibility lock."""
     def __enter__(self):
+        """Enter without acquiring another lock and return this context."""
         return self
 
     def __exit__(self, *exc):
+        """Leave the context without suppressing exceptions."""
         return False
 
 
@@ -329,6 +340,7 @@ def native_identifier(db, identifier, cfg=None):
         if value.get('synthetic') is True or not isinstance(person, dict) \
                 or person.get('availability') != 'present' or _native(native) is None:
             raise ValueError()
+        # Bind the native user to the requested stable ID before any provider write.
         if stable_id('user', directory_cfg['organization_id'], native) != identifier:
             raise ValueError()
         return native
@@ -371,6 +383,7 @@ def _plan(db, cfg):
 
 
 def status(db, cfg):
+    """Return reconciliation counts and alignment status without exposing native user IDs."""
     plan = _plan(db, cfg)
     current = plan['current']
     return {
@@ -389,6 +402,7 @@ def status(db, cfg):
 
 
 def _clear_pending(db, cfg, planned=None):
+    """Clear committed visibility retry markers that match the planned grant snapshots."""
     from app.delegate_grant import grants
     rows = [row for row in grants(db, cfg) if unpack(row).get('visibility_pending') is True]
     if planned is not None:
@@ -421,6 +435,7 @@ def _clear_pending(db, cfg, planned=None):
 
 
 def apply(db, cfg):
+    """Reconcile visibility under its lock and clear only successfully handled pending markers."""
     plan = _plan(db, cfg)
     if plan['unresolved']:
         _fail('DINGTALK_VISIBILITY_SYNC_FAILED', 502,

@@ -1,7 +1,13 @@
+/**
+ * Provide recording, person-selection, attachment, and review fixtures for browser checks.
+ * formal-contract.mjs and preview-server.mjs call the returned request handler.
+ * Keep changes in memory; enforce fixture CSRF, versions, and idempotency on mutations.
+ */
 import {createHash} from 'node:crypto';
 import assert from 'node:assert/strict';
 
-const sha=value=>createHash('sha256').update(value).digest('hex');
+const sha=/** Return the SHA-256 hex digest used to bind fixture content or receipts. */value=>createHash('sha256').update(value).digest('hex');
+/** Create an in-memory fixture handler for recordings, attachments, and person selection. */
 export function independentFixture({task,recId,stamp,expanded=false}) {
   const path='/api/v1/leader';
   const recordingPath=path+'/recordings/'+recId;
@@ -33,24 +39,26 @@ export function independentFixture({task,recId,stamp,expanded=false}) {
   const files=new Map(), memo=new Map();
   const capabilities={enabled:true,max_document_bytes:20*1024**2,max_photo_input_bytes:20*1024**2,max_files:9,max_total_input_bytes:50*1024**2,
     max_photo_output_bytes:2*1024**2,max_photo_edge:2048,max_photo_pixels:40000000,allowed_extensions:['.pdf','.jpg','.png','.docx'],heic_supported:false,staging_ttl_seconds:3600};
-  const download=(res,bytes,type,filename)=>{
+  const download=/** Send synthetic bytes with their media type and attachment filename. */(res,bytes,type,filename)=>{
     res.writeHead(200,{'Content-Type':type,'Content-Disposition':`attachment; filename="${filename}"`});res.end(bytes);
   };
   const baseAttachment=path+'/tasks/'+task.id+'/attachments/';
+  /** Store attachment bytes and metadata, then return the staged metadata. */
   function staged(dto,bytes){files.set(dto.id,{dto,bytes});return dto;}
   const sample=Buffer.from('%PDF-1.4\n% Synthetic independent fixture\n%%EOF');
   staged({id:'77777777-7777-4777-8777-777777777777',filename:'fixture.pdf',media_type:'application/pdf',kind:'document',
     byte_size:sample.length,original_byte_size:sample.length,sha256:sha(sample),uploaded_at:stamp,uploaded_by:{id:'contract-leader',role:'leader'},
     attached_at:stamp,event_id:'fixture-review',event_type:'review',download_url:baseAttachment+'77777777-7777-4777-8777-777777777777'},sample);
-  return ({req,res,url,raw,body,json})=>{
+  return /** Handle fixture recording, attachment, review, and selection routes; return false when unhandled. */({req,res,url,raw,body,json})=>{
     const p=url.pathname;
     if(!p.startsWith(path)&&!p.startsWith('/api/v1/demo-mvp/tasks/'))return false;
     if(req.method!=='GET')assert.equal(req.headers['x-csrf-token'],'local-contract');
+    // Replay the stored fixture result before applying any mutation a second time.
     if(body?.idempotency_key&&memo.has(body.idempotency_key)){json(res,200,memo.get(body.idempotency_key));return true;}
-    const ack=value=>{if(body?.idempotency_key)memo.set(body.idempotency_key,value);json(res,200,value);};
-    const reject=(code,status=409)=>json(res,status,{error:{code}});
+    const ack=/** Memoize keyed fixture results and send a successful JSON response. */value=>{if(body?.idempotency_key)memo.set(body.idempotency_key,value);json(res,200,value);};
+    const reject=/** Send the requested fixture error code and HTTP status. */(code,status=409)=>json(res,status,{error:{code}});
     if(p===path+'/attachments/capabilities')ack(capabilities);
-    else if(p===path+'/tasks/'+task.id)ack({...task,attachments:[...files.values()].map(x=>x.dto).filter(dto=>dto.attached_at)});
+    else if(p===path+'/tasks/'+task.id)ack({...task,attachments:[...files.values()].map(/** Extract staged attachment metadata from its stored bytes. */x=>x.dto).filter(/** Select only attachments already linked to a task event. */dto=>dto.attached_at)});
     else if(p.startsWith(baseAttachment)){
       const id=p.slice(baseAttachment.length),entry=files.get(id);
       if(req.method==='PUT'){
@@ -86,6 +94,7 @@ export function independentFixture({task,recId,stamp,expanded=false}) {
         record.deleted=true;record.version++;record.deleted_at=stamp;selection.state='cancelled';record.workflow.person_selection.state='cancelled';
         ack({items:[record],operation:'deleted',tasks_preserved:true,external_notifications_sent:false});
       }
+    // Restoration preserves tasks and requires manual review instead of resuming dispatch.
     }else if(p===recordingPath+'/restore'&&req.method==='POST'){
       if(!record.deleted||body.version!==record.version)reject('VERSION_CONFLICT');
       else {
@@ -95,7 +104,8 @@ export function independentFixture({task,recId,stamp,expanded=false}) {
     }else if(p===path+'/person-selections/'+recId&&req.method==='GET'){
       if(record.deleted)reject('NOT_FOUND',404);else ack({...selection,recording_version:record.version});
     }else if(p===path+'/person-selections/'+recId+'/select'&&req.method==='POST'){
-      const candidate=selection.candidates.find(person=>person.id===body.candidate_id);
+      const candidate=selection.candidates.find(/** Find the explicitly selected fixture candidate by identifier. */person=>person.id===body.candidate_id);
+      // Bind selection to the exact recording, roster, authorization, and action snapshot.
       if(!candidate||record.deleted||selection.state!=='pending'||body.recording_version!==record.version||body.selection_version!==selection.selection_version||
         body.roster_revision!==roster||body.authorization_revision!==2||body.action_id!==selection.action_id)reject('PERSON_SELECTION_CONFLICT');
       else {

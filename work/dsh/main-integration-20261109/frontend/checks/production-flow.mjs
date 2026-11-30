@@ -1,3 +1,8 @@
+/**
+ * Exercise workbench task acceptance, progress, submissions, and replies at a supplied base URL.
+ * Playwright uses caller-provided synthetic task IDs and a synthetic attachment.
+ * This check performs API writes; acknowledgement recovery must not send a second POST.
+ */
 import {chromium} from '/Users/shiki/.cache/codex-runtimes/codex-primary-runtime/dependencies/node/node_modules/playwright/index.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
@@ -6,12 +11,12 @@ const [base,task,report,confirmation,legacy]=process.argv.slice(2);
 const browser=process.env.A1_BROWSER_CDP?await chromium.connectOverCDP(process.env.A1_BROWSER_CDP):await chromium.launch({channel:'chrome',headless:true});
 const context=await browser.newContext({viewport:{width:390,height:844}});
 const page=await context.newPage();const errors=[];
-page.on('pageerror',e=>errors.push(e.message));
+page.on('pageerror',/** Collect page errors so the check fails on unexpected browser exceptions. */e=>errors.push(e.message));
 try{
  await page.goto(base+'/app/');
  await page.getByRole('heading',{name:'工作概览',exact:true}).waitFor();
  await page.goto(base+'/app/?task_id='+task);
- let ackPosts=0;await page.route('**/api/v1/employee/tasks/'+task+'/ack',async route=>{ackPosts++;await route.fetch();await route.abort('failed');});
+ let ackPosts=0;await page.route('**/api/v1/employee/tasks/'+task+'/ack',/** Commit the intercepted request and drop its response to exercise read-only recovery. */async route=>{ackPosts++;await route.fetch();await route.abort('failed');});
  await page.getByRole('button',{name:'接受任务',exact:true}).click();
  await page.getByRole('button',{name:'核对原提交',exact:true}).click();
  assert.equal(ackPosts,1);
@@ -58,7 +63,7 @@ try{
  await page.locator('.unified-profile').waitFor();
  await page.getByRole('navigation',{name:'主要导航',exact:true}).getByRole('link',{name:'任务',exact:true}).click();
  await page.getByRole('heading',{name:'所有任务',exact:true}).waitFor();
- for(const width of [320,390,640,1440]){await page.setViewportSize({width,height:844});const overflow=await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+1);assert.equal(overflow,false,'overflow '+width);}
+ for(const width of [320,390,640,1440]){await page.setViewportSize({width,height:844});const overflow=await page.evaluate(/** Return whether document width exceeds the viewport tolerance. */()=>document.documentElement.scrollWidth>innerWidth+1);assert.equal(overflow,false,'overflow '+width);}
 
  assert.deepEqual(errors,[]);
  await fs.mkdir(frontendEvidence(),{recursive:true});
@@ -70,4 +75,5 @@ try{
  await page.screenshot({path:frontendEvidence()+'/tasks-mobile.png',animations:'disabled'});
  console.log('Real backend isolated browser workflow passed');
 }catch(e){console.error('PAGE',await page.locator('body').innerText());console.error('ERRORS',errors);throw e;}finally{await context.close();await browser.close();}
+/** Return the configured evidence directory or the frontend default. */
 function frontendEvidence(){return process.env.A1_BROWSER_EVIDENCE||fileURLToPath(new URL('../evidence-production',import.meta.url));}

@@ -1,4 +1,6 @@
-"""Explicit installation-owner admin-center grant. No HTTP, no daemon, no secret output."""
+"""Grant or disable installation-owner access to the admin center.
+This explicit CLI validates personal state and scope before writing an audited grant.
+It provides no HTTP service or daemon and never prints secrets."""
 import argparse
 import json
 import os
@@ -10,12 +12,14 @@ sys.path[:0] = [str(ROOT), str(ROOT / 'src')]
 
 
 def configure(args):
+    """Validate state and owner binding, install the runtime environment and return scope metadata."""
     from tools.state_cli import validate_state, safe_path, validate_db
     from app.personal_policy import active, scope_hash
     from app.personal_backup import personal_scope
     state, manifest = validate_state(args.state_dir)
     private = safe_path(args.private_config)
     cfg, policy = active(state, private)
+    # Bind this maintenance process to the same installation before importing database models.
     if policy['instance_id'] != manifest['instance_id']:
         raise ValueError('INSTANCE_MISMATCH')
     if private.is_relative_to(state) or safe_path(cfg['app_secret_file']).is_relative_to(state):
@@ -26,6 +30,7 @@ def configure(args):
         raise ValueError('OWNER_SCOPE_MISMATCH')
     with personal_scope(private):
         validate_db(state / 'data/trial.sqlite3', instance_id=manifest['instance_id'])
+    # Prevent inherited runtime or proxy settings from redirecting this explicit operation.
     for key in list(os.environ):
         if key.startswith(('A1_', 'TRIAL_', 'DWS_', 'DEEPSEEK_', 'PILOT_')) or key.upper() in (
                 'HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY', 'PYTHONPATH', 'PYTHONHOME'):
@@ -38,6 +43,7 @@ def configure(args):
 
 
 def main():
+    """Report or update the owner admin grant with an audit record and a safe JSON result."""
     parser = argparse.ArgumentParser(description='One explicit admin-center access grant; never schedules work')
     parser.add_argument('operation', choices=['status', 'enable', 'disable', 'scope'])
     parser.add_argument('--state-dir', required=True)
@@ -58,6 +64,7 @@ def main():
         from app.demo_mvp import ORG, canonical
         kind = 'admin_access'
         with Session() as db:
+            # Serialize grant revisions and their audit records in the same write transaction.
             db.execute(text('BEGIN IMMEDIATE'))
             row = db.scalar(select(Record).where(
                 Record.organization_id == ORG, Record.kind == kind, Record.dedup == 'grant'))

@@ -1,6 +1,7 @@
-"""Offline purge must preserve real personal startup validation.
-
-Only synthetic app writes in pytest temporary state; no external delivery.
+"""Verify offline purges preserve real personal startup validation.
+Employee and personal-pilot fixtures complete tasks using synthetic app writes in temporary state.
+The real validator must accept apply results and still reject missing audit provenance.
+No external delivery is used.
 """
 import json
 import sqlite3
@@ -16,6 +17,7 @@ from tools import purge_people_tasks, state_cli
 
 
 def _apply_to_completed_task(employee):
+    """Complete a task, plan and apply its purge, and validate state before and after."""
     task = _complete_task(employee)
     pilot = employee['pilot']
     _validate_state(pilot)
@@ -43,15 +45,18 @@ def _apply_to_completed_task(employee):
     assert applied['apply']['committed'] is True
     with sqlite3.connect(database) as db:
         assert db.execute('SELECT id FROM records WHERE id=?', (task['id'],)).fetchone() is None
+    # Validate through the real startup contract after apply, beyond the purge tool reference checks.
     _validate_state(pilot)
     return pilot, applied
 
 
 def test_purge_apply_keeps_personal_state_startup_valid(employee):
+    """Apply a purge to a completed synthetic task and keep startup validation passing."""
     _apply_to_completed_task(employee)
 
 
 def test_startup_validation_catches_audit_without_provenance(employee):
+    """Prove real startup validation rejects a purge audit after provenance is removed."""
     from app import demo_mvp as m
     from app.personal_backup import personal_scope
 

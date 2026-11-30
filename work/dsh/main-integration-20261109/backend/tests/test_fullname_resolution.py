@@ -1,4 +1,9 @@
-"""New cases use full synthetic names; historical alias cases are retained."""
+"""Test full-name recipient resolution through draft and confirmation APIs.
+The setup fixture uses isolated trial accounts; fullnames assigns full synthetic
+names while preserving the historical alias cases in the wider suite.
+Only owned confirmed task context is trusted, and conflicting evidence must
+require resolution before a task or request can be created.
+"""
 import pytest
 from sqlalchemy import select
 
@@ -7,6 +12,7 @@ P='/api/v1/demo-mvp'
 
 @pytest.fixture
 def fullnames(setup):
+    """Rename isolated trial employees to full synthetic names and return a leader client."""
     from app.models import Session,Record
     from app.service import unpack,dump
     with Session() as db:
@@ -22,6 +28,7 @@ def fullnames(setup):
 
 
 def draft(client,text):
+    """Create a synthetic full-name input and return its successful draft response."""
     response=client.post(P+'/inputs',json={'text':text,'entered_at':'2026-10-26T14:00:00+08:00',
                          'source_id':'synthetic-fullname-test','idempotency_key':'synthetic-fullname-input'})
     assert response.status_code==200,response.json()
@@ -29,12 +36,14 @@ def draft(client,text):
 
 
 def confirm(client,value,person,category='execution',linked=None):
+    """Submit the selected person and optional linked task for draft confirmation."""
     return client.post(P+'/inputs/'+value['id']+'/confirm',json={'version':value['version'],'manual_text_usable':True,
         'idempotency_key':'synthetic-fullname-confirm','actions':[{'action_id':value['actions'][0]['action_id'],
         'category':category,'title':'合成全名交办事项','assignee_id':person,'no_due':category=='execution','linked_task_id':linked}]})
 
 
 def task(owner='leader'):
+    """Seed an open confirmed-context task for the requested synthetic leader."""
     from app import demo_mvp as m
     from app.models import Session
     with Session() as db:
@@ -44,6 +53,7 @@ def task(owner='leader'):
 
 
 def test_unique_full_name_is_rule_preselected_and_still_requires_confirm(fullnames):
+    """Preselect a unique full name without creating tasks until explicit confirmation."""
     value=draft(fullnames,'请李晓峰检查合成仓储测试设备')
     person=value['actions'][0]['person_resolution']
     assert person['status']=='unique' and person['selected_id']=='employee-c'
@@ -53,6 +63,7 @@ def test_unique_full_name_is_rule_preselected_and_still_requires_confirm(fullnam
 
 
 def test_explicit_department_resolves_homonym_without_dropping_object_department(fullnames):
+    """Use the recipient department to disambiguate while preserving the task object's department."""
     value=draft(fullnames,'请采购部的王志明核对安装部的合成设备清单')
     action=value['actions'][0]
     assert action['person_resolution']['selected_id']=='employee-b'
@@ -63,6 +74,7 @@ def test_explicit_department_resolves_homonym_without_dropping_object_department
 
 
 def test_insufficient_context_requires_candidate_choice(fullnames):
+    """Require an explicit choice between same-name candidates before task creation."""
     value=draft(fullnames,'请王志明检查合成测试设备')
     person=value['actions'][0]['person_resolution']
     assert person['status']=='ambiguous' and person['selected_id'] is None
@@ -75,6 +87,7 @@ def test_insufficient_context_requires_candidate_choice(fullnames):
 
 
 def test_confirmed_task_context_resolves_same_name(fullnames):
+    """Resolve a homonym using an owned referenced task and accept the matching report link."""
     ident=task()
     value=draft(fullnames,'请王志明就任务'+ident+'汇报合成检查进度')
     person=value['actions'][0]['person_resolution']
@@ -84,6 +97,7 @@ def test_confirmed_task_context_resolves_same_name(fullnames):
 
 
 def test_conflicting_department_and_context_is_not_guessed(fullnames):
+    """Reject confirmation when spoken department and confirmed task identity conflict."""
     ident=task()
     value=draft(fullnames,'请采购部的王志明就任务'+ident+'汇报合成检查进度')
     person=value['actions'][0]['person_resolution']
@@ -93,6 +107,8 @@ def test_conflicting_department_and_context_is_not_guessed(fullnames):
 
 
 def test_another_leaders_task_is_not_trusted_context(fullnames):
+    """Ignore another leader's task as identity evidence and keep the name ambiguous."""
+    # A task outside the caller's ownership cannot establish trusted recipient context.
     ident=task(owner='leader2')
     value=draft(fullnames,'请王志明就任务'+ident+'汇报合成检查进度')
     assert value['actions'][0]['person_resolution']['status']=='ambiguous'
@@ -100,6 +116,7 @@ def test_another_leaders_task_is_not_trusted_context(fullnames):
 
 
 def test_conflicting_department_mentions_stay_unresolved(fullnames):
+    """Keep conflicting recipient department mentions unresolved and reject confirmation."""
     value=draft(fullnames,'请安装部王志明和采购部王志明检查合成设备')
     assert value['actions'][0]['person_resolution']['status']=='conflict'
     assert value['actions'][0]['person_resolution']['selected_id'] is None
@@ -107,6 +124,7 @@ def test_conflicting_department_mentions_stay_unresolved(fullnames):
 
 
 def test_client_cannot_supply_verified_model_or_person(fullnames):
+    """Reject client-injected model verification and recipient-resolution fields."""
     response=fullnames.post(P+'/inputs',json={'text':'请王志明检查合成设备','entered_at':'2026-10-26T14:00:00+08:00',
         'source_id':'synthetic-person-spoof','idempotency_key':'synthetic-person-spoof',
         'person_resolution':{'status':'unique','selected_id':'employee-a'},'model_verified':True})
@@ -114,6 +132,8 @@ def test_client_cannot_supply_verified_model_or_person(fullnames):
 
 
 def test_explicit_task_id_cannot_redirect_to_another_same_persons_task(fullnames):
+    """Reject redirecting a report to a different task even when its assignee matches."""
+    # Matching assignees do not authorize replacing an explicitly referenced task ID.
     first=task();second=task()
     value=draft(fullnames,'请王志明就任务'+first+'汇报合成检查进度')
     response=confirm(fullnames,value,'employee-a','report',second)

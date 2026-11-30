@@ -1,4 +1,7 @@
-"""Private bounded file protocol. No networking, shell or credential discovery."""
+"""Private bounded file protocol shared by app schedulers and external workers.
+Validate private paths, strict JSON, signatures and generation-bound authorization.
+Exclusive atomic publication preserves attempt identity; revocation fences dominate
+replaceable control files. No networking, shell or credential discovery occurs here."""
 from app import platform_fs as pfs
 import hashlib
 import hmac
@@ -12,17 +15,22 @@ import time
 
 
 class BridgeError(Exception):
+    """Carry a stable bridge-protocol rejection code."""
     def __init__(self, code):
+        """Store the rejection code as both structured state and exception text."""
         self.code = code
         super().__init__(code)
 
 
 def canonical(value):
+    """Encode deterministic UTF-8 JSON for signatures and file-content comparisons."""
     return json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(',', ':'), allow_nan=False).encode()
 
 
 def decode(raw):
+    """Decode strict JSON, rejecting duplicate keys, nonfinite constants and malformed input."""
     def pairs(items):
+        """Build a JSON object while rejecting repeated keys."""
         result = {}
         for key, value in items:
             if key in result:
@@ -38,6 +46,7 @@ def decode(raw):
 
 
 def safe_path(path):
+    """Return an absolute path only when it and every parent are not symbolic links."""
     path = Path(path).absolute()
     if any(p.is_symlink() for p in (path, *path.parents)):
         raise BridgeError('UNSAFE_PATH')
@@ -45,6 +54,7 @@ def safe_path(path):
 
 
 def private_dir(path, create=False):
+    """Optionally create a directory and verify its ownership and private permissions."""
     path = safe_path(path)
     if create:
         path.mkdir(mode=0o700, parents=False, exist_ok=True)
@@ -55,6 +65,7 @@ def private_dir(path, create=False):
 
 
 def read_private(path, maximum=1100000):
+    """Read bounded strict JSON from an owned private regular file without following links."""
     path = safe_path(path)
     private_dir(path.parent)
     fd = os.open(path, os.O_RDONLY | pfs.NOFOLLOW)
@@ -75,6 +86,7 @@ def read_private(path, maximum=1100000):
 
 
 def publish(path, value, replace=False):
+    """Atomically publish private canonical JSON, rejecting conflicting existing content."""
     path = safe_path(path)
     parent = private_dir(path.parent)
     raw = canonical(value)
@@ -85,6 +97,7 @@ def publish(path, value, replace=False):
     try:
         with os.fdopen(fd, 'wb') as stream:
             stream.write(raw); stream.flush(); os.fsync(stream.fileno())
+        # Exclusive publication accepts identical replays but never replaces an attempt.
         if replace:
             if path.is_symlink():
                 raise BridgeError('UNSAFE_FILE')
@@ -102,10 +115,12 @@ def publish(path, value, replace=False):
 
 
 def signed(payload, key):
+    """Wrap a payload in its canonical-JSON HMAC using the hexadecimal shared key."""
     return {'payload': payload, 'mac': hmac.new(bytes.fromhex(key), canonical(payload), hashlib.sha256).hexdigest()}
 
 
 def verified(value, key):
+    """Verify a strict signed envelope in constant time and return its payload."""
     if type(value) is not dict or set(value) != {'payload', 'mac'} or type(value['mac']) is not str or not re.fullmatch('[a-f0-9]{64}', value['mac']):
         raise BridgeError('SIGNATURE_INVALID')
     wanted = signed(value['payload'], key)['mac']
@@ -118,6 +133,7 @@ CONTROL_KEYS = set('version enabled instance_id generation binding_id leader_id 
 
 
 def load_control(state, instance_id=None):
+    """Validate active bridge control, revocation fence, expiry, scope and optional instance."""
     value = read_private(Path(state) / 'config/dws-bridge.json', 65536)
     if type(value) is not dict or set(value) != CONTROL_KEYS or type(value['version']) is not int or value['version'] != 1 or value['enabled'] is not True:
         raise BridgeError('BRIDGE_DISABLED')
@@ -178,6 +194,7 @@ def revoke_control(state):
 
 
 def spool(state):
+    """Create and validate the private import and batch worker spool directories."""
     root = private_dir(Path(state) / 'import-bridge', create=True)
     for name in ('requests', 'results', 'claimed', 'cancel', 'progress','batch-requests','batch-results','batch-claimed'):
         private_dir(root / name, create=True)
@@ -188,6 +205,7 @@ REQUEST_KEYS = set('version instance_id generation binding_id leader_id resource
 
 
 def validate_request(value, control):
+    """Require an approved resource and current binding within the bounded read deadline."""
     if type(value) is not dict or set(value) != REQUEST_KEYS or type(value['version']) is not int or value['version'] != 1:
         raise BridgeError('INVALID_BRIDGE_REQUEST')
     for k in ('instance_id', 'generation', 'binding_id', 'leader_id'):

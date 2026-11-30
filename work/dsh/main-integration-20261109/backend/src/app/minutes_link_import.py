@@ -1,4 +1,7 @@
-"""Specified-link intake and application-side controlled DWS import routes."""
+"""Register specified-link intake and controlled application-side DWS import routes.
+Only exact supplied references enter the local import flow; preview performs no read.
+Source references alone prove neither provider identity nor content authorization.
+"""
 import hashlib
 import re
 
@@ -12,11 +15,13 @@ from app import demo_mvp as m
 
 
 class LinkRequest(m.Keyed):
+    """Validate a keyed request containing one bounded minutes link."""
     source_url: str = Field(min_length=1, max_length=512)
 
 
 def candidate_id(url):
     # Exact documented form only. No URL dereference, decoding or redirects.
+    """Extract an ID only from the exact supported DingTalk minutes URL shape."""
     match = re.fullmatch(
         r'https://shanji\.dingtalk\.com/app/transcribes/([A-Za-z0-9_-]{1,256})',
         url,
@@ -55,6 +60,7 @@ def persist_stop_status(db, row, *, expected_version, projection):
 
 
 def create_link_request(body,user,db):
+    """Create or reuse an actor/source-bound local request without fetching content."""
     m._leader(user)
     target = candidate_id(body.source_url)
     key, signature, replay = m._request(db, user, 'minutes-import', body)
@@ -68,6 +74,7 @@ def create_link_request(body,user,db):
         Record.kind == 'mvp_minutes_import',
         Record.dedup == source_key,
     ))
+    # Deduplicate the supplied source per actor without making any remote ownership claim.
     if row is None:
         row = m._new(db, 'mvp_minutes_import', {
             'source_url': body.source_url,
@@ -88,8 +95,10 @@ def create_link_request(body,user,db):
 
 
 def register(app, *, prefix, auth, dbdep):
+    """Register authenticated preview, read, cancel, status and listing routes for imports."""
     @app.get(prefix + '/minutes-imports/{identifier}/preview')
     def preview(identifier: str, user=Depends(auth), db=Depends(dbdep)):
+        """Describe bounded bridge commands without reading content or restarting a stopped import."""
         from app.dws_import import configuration
         m._leader(user)
         row = m._get(db, identifier, 'mvp_minutes_import', user, creator_only=True)
@@ -107,6 +116,7 @@ def register(app, *, prefix, auth, dbdep):
 
     @app.post(prefix + '/minutes-imports/{identifier}/fetch')
     def fetch(identifier: str, body: m.Keyed, user=Depends(auth), db=Depends(dbdep)):
+        """Start the explicit creator-owned import through the controlled signed bridge."""
         from app.dws_import import start
         m._leader(user)
         row = m._get(db, identifier, 'mvp_minutes_import', user, creator_only=True)
@@ -114,6 +124,7 @@ def register(app, *, prefix, auth, dbdep):
 
     @app.post(prefix + '/minutes-imports/{identifier}/cancel')
     def cancel(identifier: str, body: m.Keyed, user=Depends(auth), db=Depends(dbdep)):
+        """Cancel the creator-owned import without issuing another content read."""
         from app.dws_import import cancel as cancel_read
         m._leader(user)
         row = m._get(db, identifier, 'mvp_minutes_import', user, creator_only=True)
@@ -121,6 +132,7 @@ def register(app, *, prefix, auth, dbdep):
 
     @app.get(prefix + '/minutes-imports/{identifier}')
     def status(identifier: str, user=Depends(auth), db=Depends(dbdep)):
+        """Reconcile the creator-owned import with its signed bridge progress/result."""
         from app.dws_import import reconcile
         m._leader(user)
         row = m._get(db, identifier, 'mvp_minutes_import', user, creator_only=True)
@@ -128,10 +140,12 @@ def register(app, *, prefix, auth, dbdep):
 
     @app.post(prefix + '/minutes-imports')
     def request_import(body: LinkRequest, user=Depends(auth), db=Depends(dbdep)):
+        """Accept one specified link into the local authorization-required import flow."""
         return create_link_request(body,user,db)
 
     @app.get(prefix + '/minutes-imports')
     def list_imports(user=Depends(auth), db=Depends(dbdep)):
+        """Reconcile up to 50 recent creator-owned imports without broad source discovery."""
         from app.dws_import import reconcile
         m._leader(user)
         # Requests contain only the local actor and exact user-supplied reference.

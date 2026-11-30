@@ -1,11 +1,8 @@
 #!/usr/bin/env python3
-"""Archive old completed/cancelled tasks in batches (dry run by default).
-
-Reads `auto_archive_days` from the admin setting when --days is omitted; a
-stored null means auto-archive is off. Dry runs print JSON counts and write
-nothing. Writing requires --apply together with an explicit --database path;
-there is no default database.
-"""
+"""Archive old completed/cancelled tasks through app.archive_job in bounded batches.
+Use auto_archive_days when --days is omitted; stored null disables automatic archival.
+Dry runs print JSON counts without writes; --apply requires an explicit database path.
+There is no default database."""
 from __future__ import annotations
 
 import argparse
@@ -23,6 +20,7 @@ from sqlalchemy import create_engine  # noqa: E402
 from sqlalchemy.orm import sessionmaker  # noqa: E402
 
 def main(argv=None):
+    """Run archive_job against the explicit database, using read-only access unless apply is requested."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--database', required=True, help='SQLite database path (required)')
     parser.add_argument('--apply', action='store_true', help='write archives (default: dry run)')
@@ -37,6 +35,7 @@ def main(argv=None):
     batch_size = args.batch_size or archive_job.BATCH
     if args.apply:
         engine = create_engine('sqlite+pysqlite:///' + quote(str(path.resolve())))
+    # Dry runs use SQLite read-only mode as an additional guard against incidental writes.
     else:
         engine = create_engine(
             'sqlite+pysqlite:///file:' + quote(str(path.resolve())) + '?mode=ro&uri=true',

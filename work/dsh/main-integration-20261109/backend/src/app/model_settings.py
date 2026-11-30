@@ -1,4 +1,7 @@
-"""Private atomic model settings. Invalid existing settings never fall back."""
+"""Store private atomic model settings for admin controls and live request snapshots.
+Validate the full document and serialize versioned writes under a filesystem lock.
+Invalid existing settings never fall back to a legacy key or default provider.
+"""
 from app import platform_fs as pfs
 import hashlib
 import json
@@ -15,15 +18,18 @@ from app.voice_model import ModelError
 
 
 def settings_dir():
+    """Return the configured private settings directory, or None when unset."""
     value = os.environ.get('A1_MODEL_SETTINGS_DIR')
     return Path(value) if value else None
 
 
 def valid_key(value):
+    """Return whether a key is bounded printable ASCII without spaces."""
     return isinstance(value, str) and re.fullmatch('[!-~]{8,512}', value) is not None
 
 
 def _timestamp(value):
+    """Return whether the value is an ISO timestamp with an explicit timezone."""
     if not isinstance(value, str):
         return False
     try:
@@ -33,6 +39,7 @@ def _timestamp(value):
 
 
 def _validate_v1(value):
+    """Validate the legacy single-key-per-provider settings schema before conversion."""
     if not isinstance(value, dict) or set(value) != {'schema_version', 'version', 'active', 'keys', 'checked_at', 'status', 'audit'}:
         raise ValueError()
     if type(value['schema_version']) is not int or value['schema_version'] != 1 or type(value['version']) is not int or value['version'] < 1:
@@ -62,7 +69,9 @@ def _validate_v1(value):
 
 
 def _validate(value):
+    """Convert valid legacy data and validate the complete multi-key settings schema."""
     if isinstance(value, dict) and type(value.get('schema_version')) is int and value['schema_version'] == 1:
+        # Legacy keys gain stable IDs in memory; loading alone never rewrites the private file.
         _validate_v1(value)
         value = {**value, 'schema_version': 2,
                  'keys': [{'id': 'k_' + hashlib.sha256(provider.encode()).hexdigest()[:12],
@@ -115,6 +124,7 @@ def _validate(value):
 
 
 def _directory(folder):
+    """Require an absolute private directory with no symlink components."""
     if not folder.is_absolute() or any(p.is_symlink() for p in (folder, *folder.parents)):
         raise ValueError()
     info = folder.stat()
@@ -123,6 +133,7 @@ def _directory(folder):
 
 
 def load():
+    """Read bounded private settings, returning None only when unconfigured or missing."""
     folder = settings_dir()
     if folder is None:
         return None
@@ -145,6 +156,7 @@ def load():
 
 
 def save(value, *, expected_version=None):
+    """Validate and atomically replace settings under a lock with optional version checking."""
     folder = settings_dir()
     if folder is None:
         raise ModelError('MODEL_SETTINGS_NOT_CONFIGURED')
@@ -160,6 +172,7 @@ def save(value, *, expected_version=None):
             info = os.fstat(lock.fileno())
             if not stat.S_ISREG(info.st_mode) or not pfs.private_mode(info.st_mode, exact=True):
                 raise ValueError()
+            # Lock before reading the version so concurrent admin updates cannot overwrite each other.
             pfs.lock(lock.fileno(), blocking=True)
             current = load()
             if expected_version is not None and (current['version'] if current else 0) != expected_version:
@@ -170,6 +183,7 @@ def save(value, *, expected_version=None):
                 stream.write(raw)
                 stream.flush()
                 os.fsync(stream.fileno())
+            # Readers see complete old or new bytes, never a partial key document.
             os.replace(temporary, folder / 'settings.json')
             pfs.fsync_dir(folder, nofollow=True)
     except ModelError:
@@ -182,6 +196,7 @@ def save(value, *, expected_version=None):
 
 
 def legacy_key(file):
+    """Read a private legacy key and reject invalid or unavailable content."""
     try:
         key = private_bytes(file, 4096).decode().strip()
         if not valid_key(key):
@@ -192,6 +207,7 @@ def legacy_key(file):
 
 
 def snapshot(legacy_key_file):
+    """Capture the active provider, model, key and prices consistently for one request."""
     value = load()
     provider, model = (value['active']['provider'], value['active']['model']) if value else ('deepseek', 'deepseek-flash')
     entry = model_catalog.lookup(provider, model)

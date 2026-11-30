@@ -1,8 +1,8 @@
-"""Grant visibility metadata must stay inside the closed personal-state schema.
-
-The admin center writes visibility markers onto personal_leader_grant rows.  A
-personal database that went through a real sync/reconcile must still pass the
-startup/backup validator; unknown keys and malformed values must not.
+"""Test grant visibility metadata against the closed personal-state schema.
+The admin center writes markers onto personal_leader_grant rows; databases
+processed by visibility sync and reconciliation must pass startup/backup validation.
+Temporary SQLite schemas, pilot/admin fixtures and visibility_fake isolate I/O.
+Unknown keys and malformed metadata must remain invalid.
 """
 import importlib.util
 import json
@@ -34,12 +34,14 @@ AT = '2026-11-15T19:51:30.123456+00:00'
 
 
 def insert(db, kind, identifier, data, dedup=None):
+    """Insert a synthetic record with the validator's organization and timestamp."""
     db.execute('INSERT INTO records VALUES(?,?,?,?,?,?,?)',
                (identifier, s.ORG, kind, identifier if dedup is None else dedup,
                 json.dumps(data), 1, s.stamp()))
 
 
 def grant(**extra):
+    """Build a base leader grant with explicit test metadata overrides."""
     value = {'source_kind': 'demo_mvp', 'synthetic': True, 'enabled': False,
              'actor_id': ACTOR, 'name': '合成负责人',
              'review_ref': 'synthetic:grant-metadata'}
@@ -48,6 +50,7 @@ def grant(**extra):
 
 
 def database(tmp_path, value):
+    """Create a minimal personal SQLite database containing scope and grant records."""
     path = tmp_path / 'trial.sqlite3'
     with sqlite3.connect(path) as db:
         db.executescript(SCHEMA)
@@ -61,10 +64,12 @@ def database(tmp_path, value):
 
 @contextmanager
 def personal_scope():
+    """Bind validator owner scope for the context and restore its previous value on exit."""
     token = s._PERSONAL_SCOPE.set({'organization_id': s.ORG, 'owner_scope_sha256': HASH})
     try:
         yield
     finally:
+        # Restore context-local scope on errors too, preventing cross-test owner leakage.
         s._PERSONAL_SCOPE.reset(token)
 
 
@@ -80,6 +85,7 @@ def personal_scope():
     {'visibility_synced_at': AT, 'visibility_superseded_at': AT},
 ], ids=['synced', 'synced-z', 'pending', 'pending-code-only', 'superseded'])
 def test_app_written_grant_metadata_validates(tmp_path, metadata):
+    """Accept each supported application-written visibility metadata shape."""
     path = database(tmp_path, grant(**metadata))
     with personal_scope():
         counts, actors = s.validate_db(path)
@@ -88,12 +94,14 @@ def test_app_written_grant_metadata_validates(tmp_path, metadata):
 
 
 def test_grant_unknown_metadata_key_rejected(tmp_path):
+    """Reject a grant carrying an unknown visibility metadata key."""
     path = database(tmp_path, grant(visibility_unknown=True))
     with personal_scope(), pytest.raises(s.StateError, match='PERSONAL_LEADER_GRANT_INVALID'):
         s.validate_db(path)
 
 
 def test_grant_base_keys_stay_required(tmp_path):
+    """Reject grants missing required base fields even when metadata is otherwise valid."""
     value = grant()
     del value['review_ref']
     path = database(tmp_path, value)
@@ -122,12 +130,14 @@ def test_grant_base_keys_stay_required(tmp_path):
         'result-extra', 'result-missing', 'result-added-str', 'result-added-negative',
         'result-changed-int', 'result-list'])
 def test_malformed_grant_metadata_rejected(tmp_path, metadata):
+    """Reject invalid visibility types, timestamps, codes and result structures."""
     path = database(tmp_path, grant(**metadata))
     with personal_scope(), pytest.raises(s.StateError, match='PERSONAL_LEADER_GRANT_INVALID'):
         s.validate_db(path)
 
 
 def test_personal_backup_and_restore_preserve_visibility_metadata(tmp_path):
+    """Preserve pending and synced metadata through restore while disabling restored grants."""
     root = tmp_path / 'state'
     state = s.prepare(root)
     path = root / 'data/trial.sqlite3'
@@ -159,10 +169,12 @@ def test_personal_backup_and_restore_preserve_visibility_metadata(tmp_path):
     assert values['合成负责人']['visibility_pending'] is True
     assert values['合成负责人']['visibility_pending_code'] == 'DINGTALK_VISIBILITY_SYNC_PENDING'
     assert values['合成负责人乙']['visibility_result'] == {'changed': True, 'added': 1, 'removed': 0}
+    # Restored visibility history must not silently restore the authority of a grant.
     assert all(value['enabled'] is False for value in values.values())
 
 
 def test_database_written_by_visibility_sync_path_passes_personal_validation(admin, visibility_fake):
+    """Validate actual application writes across grant, revoke, pending sync and reconciliation."""
     pilot, client = admin
     from app.models import Session
     from app import app_visibility
@@ -170,6 +182,7 @@ def test_database_written_by_visibility_sync_path_passes_personal_validation(adm
     from test_admin_delegate_grant import enable, grant_rows, prepare_real_directory
 
     def body(version):
+        """Build a versioned delegation request with a fresh idempotency key."""
         return {'version': version, 'idempotency_key': uuid4().hex}
 
     ids = prepare_real_directory(pilot)

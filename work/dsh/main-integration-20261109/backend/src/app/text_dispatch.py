@@ -53,21 +53,25 @@ HIDDEN = ('model_claim', 'model_result', 'authorization_configuration_sha256',
 
 
 class TextCommandCreate(m.Keyed):
+    """Validate an idempotent keyboard command and its client-supplied entry time."""
     text: str = Field(min_length=1, max_length=10000)
     entered_at: str
 
 
 class TextCommandConfirm(m.Keyed):
+    """Validate versioned actions for manual command confirmation."""
     version: int = Field(ge=1)
     manual_text_usable: bool = False
     actions: list[m.Card] = Field(min_length=1, max_length=20)
 
 
 class TextCommandCancel(m.Keyed):
+    """Validate the version required for an idempotent cancellation."""
     version: int = Field(ge=1)
 
 
 class AssignmentCreate(m.Keyed):
+    """Validate an exact assignment with directory and authorization revisions."""
     title: str = Field(min_length=1, max_length=1000)
     assignee_id: str = Field(min_length=1, max_length=128)
     due_at: str | None = None
@@ -87,6 +91,7 @@ def entered_anchor(value):
 
 
 def directory_context(db):
+    """Capture validated directory revisions for guarded dispatch writes."""
     from app.enterprise_directory import row_control, current, version_guard
     from app.directory_provider import DirectoryError
     if row_control(db) is None:
@@ -103,6 +108,7 @@ def directory_context(db):
 
 
 def classify_state(code):
+    """Map processing errors to failed, unknown, blocked or review states."""
     if code in ('QUEUE_TIMEOUT', 'PROCESSING_DEADLINE_EXCEEDED'):
         return 'failed'
     if code in ('MODEL_PROVIDER_RESULT_UNKNOWN', 'MODEL_PROVIDER_REVISION_UNKNOWN',
@@ -170,6 +176,7 @@ def compile_text_entries(db, user, content, plan, entered_at):
 
 
 def create_dispatch_input(db, user, content, entered_at, prepared, *, source_id):
+    """Persist prepared text actions as a draft input with source and directory bindings."""
     key = hashlib.sha256(m.canonical([m.ORG, user['id'], 'manual_text', source_id]).encode()).hexdigest()
     row = m._new(db, 'input', {
         'text': content, 'entered_at': entered_at, 'source_type': 'manual_text',
@@ -190,6 +197,7 @@ def create_dispatch_input(db, user, content, entered_at, prepared, *, source_id)
 
 
 def resource_snapshot(db, user, results):
+    """Return current task snapshots for results still visible to the creator."""
     out = []
     for r in results or []:
         if r.get('resource_kind') not in ('task', 'task_request'):
@@ -210,6 +218,7 @@ def resource_snapshot(db, user, results):
 
 
 def _commit_dispatch(db, row, user, view, flow):
+    """Commit dispatch after policy, event and directory guards pass."""
     if m.settings.mode != 'personal_pilot':
         db.commit()
         return view
@@ -231,6 +240,7 @@ def _commit_dispatch(db, row, user, view, flow):
 
 
 def apply_text_command(db, user, row, content, plan, entered_at, *, commit=True):
+    """Compile and confirm a model plan, persist its resources and optionally commit."""
     from app.recording_workflow import card as recording_card
     prepared = compile_text_entries(db, user, content, plan, entered_at)
     input_row = create_dispatch_input(db, user, content, entered_at, prepared,
@@ -268,6 +278,7 @@ def apply_text_command(db, user, row, content, plan, entered_at, *, commit=True)
 
 
 def text_command_view(row, db=None, user=None):
+    """Return a public command view with private workflow fields removed."""
     value = m._view(row)
     value.update(deleted=bool(value.get('deleted')))
     flow = copy.deepcopy(value.get('workflow') or {})
@@ -289,6 +300,7 @@ def text_command_view(row, db=None, user=None):
 
 
 def assignment_view(row, db=None, user=None):
+    """Return assignment persistence status and workbench resource snapshots."""
     value = m._view(row)
     value.update(deleted=bool(value.get('deleted')))
     value['task_saved'] = value.get('resource_id') is not None
@@ -323,6 +335,7 @@ def block_revoked_command(identifier, user, expected, code):
 
 
 async def run_text_command(identifier, user, analyzer):
+    """Resume guarded processing without repeating an unresolved provider attempt."""
     from app.recording_workflow import checkpoint, assert_authorization, bind_delegated_workflow, ModelChanged
     with Session() as db:
         row = m._get(db, identifier, 'text_command', user, creator_only=True)
@@ -333,6 +346,7 @@ async def run_text_command(identifier, user, analyzer):
         db.info['directory_guard'] = value.get('directory_context')
         expected = row.version
         try:
+            # A durable claim without a result is uncertain; never issue the request again.
             if flow.get('model_claim') and not flow.get('model_result'):
                 flow.update(state='unknown', phase=None, code='MODEL_PROVIDER_RESULT_UNKNOWN')
                 value.update(workflow=flow, state='unknown')
@@ -355,6 +369,7 @@ async def run_text_command(identifier, user, analyzer):
             if not flow.get('model_result'):
                 if flow.get('model_claim'):
                     raise TimeoutError()
+                # Persist the attempt before contacting the provider so recovery cannot replay it.
                 expected = checkpoint(db, row, value, expected, phase='extracting',
                                       model_claim={'at': now(), 'attempts': 1})
                 model = await asyncio.wait_for(analyzer.analyze_text(
@@ -404,6 +419,7 @@ async def run_text_command(identifier, user, analyzer):
 
 
 async def recover_text(application):
+    """Resume commands only for owners, members and delegates still authorized."""
     if m.settings.mode != 'personal_pilot':
         return
     analyzer = getattr(application.state, 'recording_analyzer', None)
@@ -450,6 +466,7 @@ async def recover_text(application):
 
 
 def capability(analyzer):
+    """Describe model availability and exact assignment support for the workbench."""
     live = getattr(analyzer, 'evidence_kind', None) == 'live_model_transcript'
     budget_status = analyzer.status() if live else None
     enabled = bool(live and budget_status and budget_status.get('live_model_requests_enabled') is True)
@@ -466,9 +483,11 @@ def capability(analyzer):
 
 
 def register(app, *, auth):
+    """Register authenticated text command and exact assignment endpoints."""
     @app.post('/api/v1/leader/text-commands')
     def create_text_command(body: TextCommandCreate, background_tasks: BackgroundTasks,
                             user=Depends(auth), db=Depends(m.dbdep)):
+        """Persist an idempotent command and queue model work after preflight succeeds."""
         m._workspace(user)
         db.execute(text('BEGIN IMMEDIATE'))
         content = m.nonblank(body.text)
@@ -518,6 +537,7 @@ def register(app, *, auth):
             m._audit(db, 'text_command_blocked', user, row.id, details={'code': str(error)})
             return m._finish(db, key, signature, text_command_view(row, db, user))
         queued = time.time()
+        # Queue wait gets 30 seconds within a 150-second end-to-end processing window.
         deadline = queued + 150
         workflow = {'state': 'processing', 'phase': 'queued', 'code': None,
                     'evidence_kind': 'live_model_transcript',
@@ -543,6 +563,7 @@ def register(app, *, auth):
 
     @app.get('/api/v1/leader/text-commands')
     def list_text_commands(user=Depends(auth), db=Depends(m.dbdep)):
+        """Return command views belonging to the authorized workspace actor."""
         from app.leader_console import own_rows
         m._workspace(user)
         items = [text_command_view(r, db, user)
@@ -551,18 +572,21 @@ def register(app, *, auth):
 
     @app.get('/api/v1/leader/text-commands/{identifier}')
     def get_text_command(identifier: str, user=Depends(auth), db=Depends(m.dbdep)):
+        """Return one command owned by the authorized workspace actor."""
         m._workspace(user)
         return text_command_view(m._get(db, identifier, 'text_command', user, creator_only=True), db, user)
 
     @app.post('/api/v1/leader/text-commands/{identifier}/cancel')
     def cancel_text_command(identifier: str, body: TextCommandCancel,
                             user=Depends(auth), db=Depends(m.dbdep)):
+        """Cancel processing at the expected version before task resources exist."""
         m._workspace(user)
         db.execute(text('BEGIN IMMEDIATE'))
         row = m._get(db, identifier, 'text_command', user, creator_only=True)
         key, signature, replay = m._request(db, user, 'text-command-cancel:' + identifier, body)
         if replay is not None:
             return replay
+        # Fence cancellation against background work that has advanced the command.
         if row.version != body.version:
             m.fail('VERSION_CONFLICT', 409)
         value = unpack(row)
@@ -585,6 +609,7 @@ def register(app, *, auth):
 
     @app.post('/api/v1/leader/assignments')
     def create_assignment(body: AssignmentCreate, user=Depends(auth), db=Depends(m.dbdep)):
+        """Create an exact assignment and task using current recipient and policy guards."""
         m._workspace(user)
         db.execute(text('BEGIN IMMEDIATE'))
         key, signature, replay = m._request(db, user, 'assignment', body)
@@ -666,6 +691,7 @@ def register(app, *, auth):
 
     @app.get('/api/v1/leader/assignments')
     def list_assignments(user=Depends(auth), db=Depends(m.dbdep)):
+        """Return exact assignments belonging to the authorized workspace actor."""
         from app.leader_console import own_rows
         m._workspace(user)
         return {'items': [assignment_view(r, db, user)
@@ -674,5 +700,6 @@ def register(app, *, auth):
 
     @app.get('/api/v1/leader/assignments/{identifier}')
     def get_assignment(identifier: str, user=Depends(auth), db=Depends(m.dbdep)):
+        """Return one exact assignment owned by the authorized workspace actor."""
         m._workspace(user)
         return assignment_view(m._get(db, identifier, 'assignment', user, creator_only=True), db, user)

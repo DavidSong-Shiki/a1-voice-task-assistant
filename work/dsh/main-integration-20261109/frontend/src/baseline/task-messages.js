@@ -1,3 +1,8 @@
+/**
+ * Legacy task reminder and supplemental instruction actions hosted by task detail.
+ * Persists request identifiers before writes and queries receipts for uncertain outcomes.
+ * Platform acceptance is separate from verified delivery; preserve unresolved attempts.
+ */
 import {mountAttachmentPicker,attachmentIds,resetAttachmentDraft} from './attachments.js?v=attachment-heic-20261105';
 const activeStatuses = new Set(['open','in_progress','returned','awaiting_acceptance']);
 const kinds = [
@@ -6,9 +11,11 @@ const kinds = [
 ];
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
-export function mountTaskMessageActions({root,task,api,scope,isCurrent,toast,attachments,onEdit=()=>{},instructionRoot,onInstructionRequest,onInstructionClose,onInstructionComplete,onFeedback}) {
+/** Mount reminders and supplemental instructions with stored-request recovery. */
+export function mountTaskMessageActions({root,task,api,scope,isCurrent,toast,attachments,onEdit=/** Provide a no-op callback when the caller supplies no handler. */ ()=>{},instructionRoot,onInstructionRequest,onInstructionClose,onInstructionComplete,onFeedback}) {
  const active = activeStatuses.has(task.status);
  const doc=root.ownerDocument;
+ /** Create a DOM element with optional text and styling. */
  const node=(tag,text)=>{const el=doc.createElement(tag);if(text)el.textContent=text;return el;};
  const row=node('div');
  row.className='task-message-actions task-primary-actions';
@@ -38,7 +45,9 @@ export function mountTaskMessageActions({root,task,api,scope,isCurrent,toast,att
  const buttons=new Map();
  const attempts=new Map();
  const draftSlot='a1-v2-supplement-edit:'+scope+':'+task.id;
+ /** Build the account, task, and message-kind storage slot. */
  const slot=kind=>'a1-task-message.v1:'+scope+':'+task.id+':'+kind;
+ /** Publish task-action feedback through the caller or inline status element. */
  const say=text=>{if(onFeedback)onFeedback(text);else{feedback.textContent=text;feedback.hidden=!text;}};
  try {
   if (!scope || !/^[a-f0-9]{64}$/.test(scope)) throw Error();
@@ -52,7 +61,8 @@ export function mountTaskMessageActions({root,task,api,scope,isCurrent,toast,att
   }
  }catch{storageFailed=true;say('无法核对本机请求记录，暂不能发送。');}
 
- input.addEventListener('input',()=>{try{localStorage.setItem(draftSlot,input.value);}catch{storageFailed=true;}sync();});
+ input.addEventListener('input',/** Handle the registered browser event for mountTaskMessageActions. */ ()=>{try{localStorage.setItem(draftSlot,input.value);}catch{storageFailed=true;}sync();});
+ /** Synchronize task message controls with pending operations and attachment locks. */
  function sync() {
   onEdit({dirty:!!instructionRoot&&!!(input.value.trim()||attachments?.draft.entries.length),busy:!!instructionRoot&&(busy||attachmentBlocked),error:storageFailed});
   for(const [kind,label] of kinds) {
@@ -65,6 +75,7 @@ export function mountTaskMessageActions({root,task,api,scope,isCurrent,toast,att
   submit.disabled=busy||storageFailed||attachmentBlocked;
   if(attachments){attachments.draft.locked=busy||storageFailed||attempts.has('supplemental_instruction');}
  }
+ /** Persist a task message request before sending, or query its original receipt. */
  async function send(kind,content) {
   if(busy||storageFailed||!isCurrent())return;
   let body=attempts.get(kind);
@@ -105,7 +116,7 @@ export function mountTaskMessageActions({root,task,api,scope,isCurrent,toast,att
    say(push==='accepted'?'外部推送已由平台受理，送达待核验。':
     push==='unknown'?'外部推送结果待确认。':
     push==='pending'||push==='sending'?'站内消息已记录，外部推送等待处理。':'站内消息已记录。');
-   toast(kinds.find(([key])=>key===kind)[2]);
+   toast(kinds.find(/** Test the entry against the send selection condition. */ ([key])=>key===kind)[2]);
   }catch(error){
    if(!isCurrent())return;
    const definite=!querying&&error.status>=400&&error.status<500&&![408,429].includes(error.status);
@@ -126,7 +137,7 @@ export function mountTaskMessageActions({root,task,api,scope,isCurrent,toast,att
  for(const [kind,label] of kinds) {
   const button=node('button',label);button.className='adm-button '+(kind==='reminder'?'adm-button-primary':'adm-button-default');
   button.type='button';
-  button.onclick=()=>{
+  button.onclick=/** Run the selected operation using its existing request guards. */ ()=>{
    if(busy||!isCurrent()||(!active&&!attempts.has(kind)))return;
    if(kind==='reminder'||attempts.has(kind)){void send(kind);return;}
    onInstructionRequest?.();
@@ -134,12 +145,13 @@ export function mountTaskMessageActions({root,task,api,scope,isCurrent,toast,att
   buttons.set(kind,button);
   row.append(button);
  }
+ /** Mount instruction attachment controls and synchronize the form state. */
  function showInstruction(){
   modalFeedback.textContent='';
-  if(attachments&&!attachmentRoot.firstChild)mountAttachmentPicker({root:attachmentRoot,...attachments,isCurrent,onChange:blocked=>{attachmentBlocked=blocked;sync();}});
+  if(attachments&&!attachmentRoot.firstChild)mountAttachmentPicker({root:attachmentRoot,...attachments,isCurrent,/** Synchronize controls after the local state change. */ onChange:blocked=>{attachmentBlocked=blocked;sync();}});
   sync();
  }
- form.onsubmit=e=>{
+ form.onsubmit=/** Focus the selected control without navigating away. */ e=>{
   e.preventDefault();
   const content=input.value.trim();
   if(!content){modalFeedback.textContent='请输入补充指令。';input.focus();return;}

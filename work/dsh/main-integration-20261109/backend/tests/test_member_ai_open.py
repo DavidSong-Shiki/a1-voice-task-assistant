@@ -1,4 +1,7 @@
-"""Member AI paths use isolated directories and mock provider transport only."""
+"""Member AI paths use isolated directories and mock provider transport only.
+Exercise member text and recording workflows through the leader API.
+The member_ai fixture supplies isolated directory identities and mock model transport; authorization must be rechecked before task creation.
+"""
 import asyncio
 import json
 from uuid import uuid4
@@ -18,6 +21,7 @@ TEXT = '请李晓峰完成合成检查，不设截止时间。'
 
 @pytest.fixture
 def member_ai(pilot, tmp_path):
+    """Build a logged-in member client with stable directory IDs and a mock text planner."""
     from app.enterprise_directory import stable_id
     lab = setup_text(pilot, tmp_path, plan_factory=lambda t: text_plan(t, assignee='李晓峰'))
     lab['pilot'] = pilot
@@ -29,6 +33,7 @@ def member_ai(pilot, tmp_path):
 
 
 def test_member_ai_method_allowlist(member_ai):
+    """Accept only member-supported methods and UUID routes, and reject privileged surfaces."""
     from app.personal_auth import member_allowed
     ident = str(uuid4())
     routes = {
@@ -60,6 +65,7 @@ def test_member_ai_method_allowlist(member_ai):
 
 
 def test_member_natural_command_pipeline(member_ai):
+    """Create one task as the member while keeping internal authorization fields private."""
     lab = member_ai
     result = final_text(lab['c'],post_text(lab['c'],TEXT))
     assert result['state']=='succeeded', result
@@ -78,8 +84,10 @@ def test_member_natural_command_pipeline(member_ai):
 
 
 def test_member_recording_live_pipeline(member_ai):
+    """Dispatch a member recording through fake ASR and one mocked model request."""
     lab=member_ai
     async def asr(request):
+        """Return the synthetic transcript bound to the requested audio digest."""
         return {'text':TEXT,'completeness':'full','audio_sha256':request['audio_sha256'],'evidence_kind':'local_asr'}
     lab['pilot'].app.state.recording_transcriber=asr
     item=ok(upload(lab['c'],recording(lab['c'])))
@@ -92,6 +100,7 @@ def test_member_recording_live_pipeline(member_ai):
 
 
 def test_member_ai_creator_isolation(member_ai):
+    """Hide a member's recordings, commands, and inputs from all other identities."""
     lab=member_ai;c=lab['c'];pilot=lab['pilot']
     command=final_text(c,post_text(c,TEXT));rec=recording(c)
     from app import demo_mvp as m
@@ -115,18 +124,22 @@ def test_member_ai_creator_isolation(member_ai):
 @pytest.mark.parametrize('window', ['queued','result','commit'])
 @pytest.mark.parametrize('kind', ['text','recording'])
 def test_member_background_revoked(member_ai, monkeypatch, window, kind):
+    """Revoke permission at each background checkpoint and require no task to commit."""
     from app import personal_auth as auth, text_dispatch as td, recording_workflow as rw, task_events
     lab=member_ai;enabled=[True]
     original=auth.member_login_allowed
     monkeypatch.setattr(auth,'member_login_allowed',lambda db,identifier: enabled[0] and original(db,identifier))
     async def asr(request):
+        """Return the synthetic transcript bound to the requested audio digest."""
         return {'text':TEXT,'completeness':'full','audio_sha256':request['audio_sha256'],'evidence_kind':'local_asr'}
     lab['pilot'].app.state.recording_transcriber=asr
+    # Authorization can change after enqueue, after analysis, or while flushing events.
     if window=='queued':
         target=td if kind=='text' else rw
         name='run_text_command' if kind=='text' else 'run_queued'
         original_run=getattr(target,name)
         async def revoke(*args):
+            """Revoke member permission before invoking the original background runner."""
             enabled[0]=False
             await original_run(*args)
         monkeypatch.setattr(target,name,revoke)
@@ -135,16 +148,19 @@ def test_member_background_revoked(member_ai, monkeypatch, window, kind):
         if kind=='text':
             original_analyze=lab['analyzer'].analyze_text
             async def analyze(request):
+                """Return the original analysis after revoking permission to exercise result-time authorization."""
                 result=await original_analyze(request);enabled[0]=False;return result
             monkeypatch.setattr(lab['analyzer'],'analyze_text',analyze)
         else:
             cls=type(lab['analyzer']);original_analyze=cls.__call__
             async def analyze(self,request):
+                """Return the original analysis after revoking permission to exercise result-time authorization."""
                 result=await original_analyze(self,request);enabled[0]=False;return result
             monkeypatch.setattr(cls,'__call__',analyze)
     else:
         original_flush=task_events.flush
         def flush(db):
+            """Revoke permission after flushing pending task events to exercise commit-time authorization."""
             pending=bool(db.info.get('task_event_buffer'))
             original_flush(db)
             if pending:enabled[0]=False
@@ -160,24 +176,30 @@ def test_member_background_revoked(member_ai, monkeypatch, window, kind):
 
 @pytest.mark.parametrize('kind,checkpoint', [(k,c) for k in ('text','recording') for c in ('queued','result','claim','revoked','unauthorized')] + [('recording','asr')])
 def test_member_recovery_no_replay(member_ai, monkeypatch, kind, checkpoint):
+    """Recover stored checkpoints without replaying a claimed or unauthorized model attempt."""
     from app import text_dispatch as td, recording_workflow as rw
     from app.models import Session,Record
     from app.service import unpack,dump
     lab=member_ai
     async def asr(request):
+        """Return the synthetic transcript bound to the requested audio digest."""
         return {'text':TEXT,'completeness':'full','audio_sha256':request['audio_sha256'],'evidence_kind':'local_asr'}
     lab['pilot'].app.state.recording_transcriber=asr
     target=td if kind=='text' else rw
     name='run_text_command' if kind=='text' else 'run_queued'
     original=getattr(target,name)
-    async def pause(*args):pass
+    async def pause(*args):
+     """Leave the queued workflow untouched so recovery can be exercised explicitly."""
+     pass
     monkeypatch.setattr(target,name,pause)
     item=post_text(lab['c'],TEXT) if kind=='text' else ok(upload(lab['c'],recording(lab['c'])))
     with Session() as db:
         row=db.get(Record,item['id']);value=unpack(row);flow=value['workflow']
+        # Persist checkpoints directly to model restart states without replaying providers.
         if kind=='recording' and checkpoint in ('result','claim','asr'):
             flow['asr_claim']={'attempts':1};flow['asr_result']={'text':TEXT,'completeness':'full','audio_sha256':value['sha256'],'evidence_kind':'local_asr'}
         if checkpoint in ('result','claim'):flow['model_claim']={'attempts':1}
+        # A missing authorization checkpoint must never inherit permission from the current session.
         if checkpoint=='unauthorized':flow.pop('member_live_authorized')
         if checkpoint=='result':flow['model_result']={'plan':text_plan(TEXT,assignee='李晓峰'),'evidence_kind':'live_model_transcript'}
         row.data=dump(value);db.commit()
@@ -199,6 +221,7 @@ def test_member_recovery_no_replay(member_ai, monkeypatch, kind, checkpoint):
 
 
 def test_delegate_unchanged(member_ai):
+    """Preserve delegated dispatch and creator identity after enabling ordinary member workflows."""
     from app import demo_mvp as m
     from app.delegate_grant import key,actor_for_employee
     from app.models import Session
@@ -206,7 +229,9 @@ def test_delegate_unchanged(member_ai):
     from test_text_dispatch import TextDirectory
     from app.enterprise_directory import sync
     class Directory(TextDirectory):
+        """Extend the fake text directory with the configured owner's identity."""
         async def members(self,department,cursor):
+            """Return the base directory page with the owner added to the installation department."""
             result=await super().members(department,cursor)
             if department=='2':result['list'].append({'userid':pilot.cfg['owner_user_id'],'name':'合成所有者'})
             return result
@@ -221,6 +246,7 @@ def test_delegate_unchanged(member_ai):
     original=lab['analyzer'].transport
     import httpx
     def provider(request):
+        """Record the mock request and return the owner-assignment plan with synthetic usage."""
         lab['calls'].append(request)
         return httpx.Response(200,json={'model':'deepseek-flash','usage':{'prompt_tokens':100,'completion_tokens':200,'total_tokens':300},'choices':[{'finish_reason':'stop','message':{'content':json.dumps(plan,ensure_ascii=False)}}]})
     lab['analyzer'].transport=httpx.MockTransport(provider)
@@ -238,16 +264,19 @@ def test_delegate_unchanged(member_ai):
 @pytest.mark.parametrize('unavailable', ['preflight_error', 'non_live'])
 @pytest.mark.parametrize('revoked', [False, True])
 def test_member_recording_manual_fallback_when_model_unavailable(member_ai, monkeypatch, unavailable, revoked):
+    """Keep authorized ASR for manual review when no live model is available, but stop revoked members."""
     from app import personal_auth as auth, recording_workflow as rw
     from app.models import Session, Record
     from app.service import unpack
     lab=member_ai;asr_calls=[];preflight_calls=[]
     async def asr(request):
+        """Return the synthetic transcript bound to the requested audio digest."""
         asr_calls.append(request)
         return {'text':TEXT,'completeness':'full','audio_sha256':request['audio_sha256'],'evidence_kind':'local_asr'}
     lab['pilot'].app.state.recording_transcriber=asr
     if unavailable=='preflight_error':
         def preflight(*args):
+            """Record the preflight attempt and simulate an unconfigured model key."""
             preflight_calls.append(args)
             raise rw.ModelError('MODEL_KEY_NOT_CONFIGURED')
         monkeypatch.setattr(lab['analyzer'],'preflight',preflight)
@@ -256,6 +285,7 @@ def test_member_recording_manual_fallback_when_model_unavailable(member_ai, monk
     if revoked:
         original_run=rw.run_queued
         async def revoke(*args):
+            """Revoke member permission before invoking the original background runner."""
             monkeypatch.setattr(auth,'member_login_allowed',lambda db,identifier:False)
             await original_run(*args)
         monkeypatch.setattr(rw,'run_queued',revoke)

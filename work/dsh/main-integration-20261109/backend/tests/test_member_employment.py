@@ -1,4 +1,7 @@
-"""Employment admin contract and business gates, synthetic temporary state only."""
+"""Employment admin contract and business gates, synthetic temporary state only.
+Test member_employment admin commands and their login and assignment gates.
+Temporary synthetic admin and directory fixtures exercise replay, custody, return confirmation, and offline state validation.
+"""
 from datetime import datetime, timedelta, timezone
 import pytest
 from test_admin_center import admin, A, member  # noqa: F401
@@ -7,11 +10,13 @@ from test_leader_console import ok
 
 
 def command(client, suffix='', version=0, key='employment-key-01', member_id='employee-a', **extra):
+    """Post a member employment command with explicit version and idempotency fields."""
     return client.post(A + '/members/' + member_id + suffix, json={
         'version': version, 'idempotency_key': key, **extra})
 
 
 def test_confirm_replay_conflict_owner_and_gates(admin):
+    """Protect the owner, replay matching commands, and block departed members until return confirmation."""
     _, client = admin
     owner = next(item for item in ok(client.get(A + '/members'))['items'] if item['is_owner'])
     assert command(client, '/departure', member_id=owner['id']).json()['error']['code'] == 'OWNER_DEPARTURE_FORBIDDEN'
@@ -30,6 +35,7 @@ def test_confirm_replay_conflict_owner_and_gates(admin):
         assert not login_allowed(db, 'employee-a')
         assert not assignable(db, 'employee-a')
         assert not assignable_map(db, ['employee-a'])['employee-a']
+    # Directory reappearance alone is insufficient; explicit return confirmation restores employment.
     assert not data['member']['login_enabled']
     returned = ok(command(client, '/return-confirm', version=1, key='returned-key-01'))
     assert returned['member']['employment']['status'] == 'active'
@@ -39,16 +45,19 @@ def test_confirm_replay_conflict_owner_and_gates(admin):
 
 @pytest.mark.parametrize('reason', [201 * 'x', 5, {}])
 def test_invalid_reason(admin, reason):
+    """Reject oversized or non-string departure reasons with the contract error."""
     _, client = admin
     response = command(client, '/departure', reason=reason)
     assert response.status_code == 400 and response.json()['error']['code'] == 'DEPARTURE_REASON_INVALID'
 
 
 def test_absent_and_suggestion(admin, monkeypatch):
+    """Suggest departure after seven absent days and clear the suggestion on confirmation."""
     _, client = admin
     from app import admin_center as a
     original = a._candidates
     def candidates(db, cfg):
+        """Mark one synthetic candidate as missing for just over seven days."""
         result = original(db, cfg)
         for item in result:
             if item['id'] == 'employee-a':
@@ -67,6 +76,7 @@ def test_absent_and_suggestion(admin, monkeypatch):
 
 
 def test_custodian_validation_and_version(admin):
+    """Require an active valid custodian and preserve versioned command replay."""
     _, client = admin
     data = ok(command(client, '/departure'))
     ok(client.patch(A + '/members/employee-b', json={'version': 0, 'enabled': False}))
@@ -83,6 +93,7 @@ def test_custodian_validation_and_version(admin):
 
 
 def test_validator_new_kinds(admin):
+    """Validate app-written employment records and reject malformed employment fields."""
     pilot, client = admin
     ok(command(client, '/departure'))
     from app.models import Session
@@ -105,6 +116,7 @@ from test_member_full_open import members, login, attempt, set_policy  # noqa: E
 
 
 def test_directory_member_login_and_existing_session_are_rejected(members):
+    """Block new and existing departed-member sessions and restore access after confirmed return."""
     from test_admin_center import grant
     lab = members
     identifier = lab['ids']['MEMBER-A']
@@ -128,6 +140,7 @@ def test_directory_member_login_and_existing_session_are_rejected(members):
 
 
 def test_delegate_departure_blocks_permission_gates(admin):
+    """Apply departure cases, archival, and permission gates to delegated creator identities."""
     pilot, client = admin
     from test_admin_policy_gate import prepare_directory
     from app.delegate_grant import KIND, key, actor_id

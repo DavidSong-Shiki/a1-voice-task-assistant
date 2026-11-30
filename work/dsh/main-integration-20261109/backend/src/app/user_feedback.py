@@ -1,4 +1,6 @@
-"""Private feedback staging, submission and administrator review."""
+"""Private feedback staging, submission and administrator review.
+Workbench routes reuse task attachment validators; admin routes review linked media.
+Files remain owner-scoped, and unlinking follows committed expiration."""
 from app import platform_fs as pfs
 import asyncio
 import hashlib
@@ -33,6 +35,7 @@ VIDEOS = {'mp4': 'video/mp4', 'mov': 'video/quicktime',
 
 
 def capabilities():
+    """Return feedback limits and extensions supported by available photo decoders."""
     photos = attachments.PHOTOS.keys()
     if not attachments.heic_decoder_available():
         photos = photos - attachments.HEIF_EXTENSIONS
@@ -44,6 +47,7 @@ def capabilities():
 
 
 def folder():
+    """Return the private feedback directory, rejecting symlinks and unsafe permissions."""
     path = m.settings.state_dir / 'feedback'
     path.mkdir(mode=0o700, exist_ok=True)
     if path.is_symlink() or not path.is_dir() or not pfs.private_mode(path.stat().st_mode):
@@ -52,12 +56,14 @@ def folder():
 
 
 def records(db, kind):
+    """Select organization feedback records in descending creation and ID order."""
     return db.scalars(select(Record).where(Record.organization_id == m.ORG,
                                           Record.kind == kind).order_by(
                                               Record.created_at.desc(), Record.id.desc()))
 
 
 def scoped(db, identifier, kind):
+    """Load feedback only within the current organization and owner scope."""
     row = db.get(Record, identifier)
     if (row is None or row.organization_id != m.ORG or row.kind != kind
             or unpack(row).get('owner_scope_sha256') != context()[2]):
@@ -66,6 +72,7 @@ def scoped(db, identifier, kind):
 
 
 def file_view(row, full=False):
+    """Return public file fields, optionally including media type and staging state."""
     value = unpack(row)
     fields = ('filename', 'kind', 'media_type', 'byte_size', 'state') if full else (
         'filename', 'kind', 'byte_size')
@@ -100,6 +107,7 @@ def cleanup_feedback(db=None):
 
 
 async def feedback_sweep():
+    """Expire staging periodically and log cleanup failures for the next cycle."""
     from sqlalchemy.exc import OperationalError
     while True:
         try:
@@ -110,6 +118,7 @@ async def feedback_sweep():
 
 
 def register(app, auth):
+    """Register authenticated staging, submission and personal feedback history routes."""
     if not hasattr(app.state, 'attachment_processing'):
         app.state.attachment_processing = asyncio.Semaphore(2)
     processing = app.state.attachment_processing
@@ -117,6 +126,7 @@ def register(app, auth):
 
     @app.middleware('http')
     async def private_responses(req, call_next):
+        """Prevent caching of feedback responses, including private administrator file reads."""
         response = await call_next(req)
         if req.url.path == prefix or req.url.path.startswith(prefix + '/') or req.url.path.startswith('/api/v1/admin/feedback'):
             response.headers['Cache-Control'] = ('private, no-store' if '/files/' in req.url.path
@@ -125,10 +135,12 @@ def register(app, auth):
 
     @app.get(prefix + '/capabilities')
     def config(user=Depends(auth)):
+        """Return feedback upload capabilities to an authenticated actor."""
         return capabilities()
 
     @app.put(prefix + '/files/{file_id}')
     async def upload(file_id: str, req: Request, user=Depends(auth), db=Depends(m.dbdep)):
+        """Reserve capacity and stage validated media with matching retry support."""
         global _reserved
         if not re.fullmatch(attachments.UUID, file_id):
             m.fail('FEEDBACK_FILE_INVALID', 400)
@@ -204,6 +216,7 @@ def register(app, auth):
             db.rollback()
             db.execute(text('BEGIN IMMEDIATE'))
             db.info['employee_commit_guard']()
+            # Validate retries after reacquiring the write lock; another upload may have committed.
             existing = db.get(Record, file_id)
             if existing:
                 row = scoped(db, file_id, FILE_KIND)
@@ -245,11 +258,13 @@ def register(app, auth):
                 if target is not None and not committed:
                     target.unlink(missing_ok=True)
             finally:
+                # Release capacity even when temporary-file cleanup itself fails.
                 _reserved -= reservation
                 RECEIVING.release()
 
     @app.delete(prefix + '/files/{file_id}')
     def remove(file_id: str, user=Depends(auth), db=Depends(m.dbdep)):
+        """Discard an actor-owned staged file and unlink it after guarded commit."""
         db.execute(text('BEGIN IMMEDIATE'))
         row = scoped(db, file_id, FILE_KIND)
         value = unpack(row)
@@ -267,6 +282,7 @@ def register(app, auth):
 
     @app.post(prefix)
     def submit(body: dict, user=Depends(auth), db=Depends(m.dbdep)):
+        """Persist an idempotent submission and atomically link its staged files."""
         key, content, ids = body.get('idempotency_key'), body.get('text', ''), body.get('file_ids', [])
         supplied_context = body.get('context', {})
         if (not isinstance(key, str) or not 8 <= len(key) <= 80 or not isinstance(content, str)
@@ -284,6 +300,7 @@ def register(app, auth):
             if not isinstance(value, str) or len(value) > maximum:
                 m.fail('FEEDBACK_FILE_INVALID', 400)
             ctx[field] = value
+        # Bind retries to both content and context within this actor and owner scope.
         signature = hashlib.sha256(m.canonical([content, ids, ctx]).encode()).hexdigest()
         dedup = hashlib.sha256(m.canonical([context()[2], user['id'], key]).encode()).hexdigest()
         db.execute(text('BEGIN IMMEDIATE'))
@@ -311,6 +328,7 @@ def register(app, auth):
         result = {'id': row.id, 'status': 'open', 'submitted_at': value['submitted_at'], 'files': [file_view(f) for f in files]}
         value['response'] = result
         row.data = m.canonical(value)
+        # File links and the cached idempotent response belong to the same commit.
         for file, data in zip(files, values):
             data.update(state='linked', feedback_id=row.id)
             m._cas(db, file, file.version, data)
@@ -321,6 +339,7 @@ def register(app, auth):
 
     @app.get(prefix + '/mine')
     def mine(cursor: str = '', user=Depends(auth), db=Depends(m.dbdep)):
+        """Return a scoped page of the current actor feedback with file summaries."""
         rows = [r for r in records(db, KIND) if (v := unpack(r))['submitted_by']['id'] == user['id']
                 and v['owner_scope_sha256'] == context()[2]]
         page, following = page_rows(rows, cursor)
@@ -334,6 +353,7 @@ def register(app, auth):
 
 
 def page_rows(rows, cursor):
+    """Return up to twenty rows after a known cursor and the next cursor when needed."""
     if cursor:
         index = next((i for i, row in enumerate(rows) if row.id == cursor), None)
         if index is None:
@@ -343,6 +363,7 @@ def page_rows(rows, cursor):
 
 
 def detail(db, row):
+    """Build administrator feedback details including attachment availability."""
     value = unpack(row)
     files = []
     for identifier in value['files']:
@@ -357,15 +378,18 @@ def detail(db, row):
 
 
 def register_admin(app, auth):
+    """Register review and file routes protected by administrator authentication."""
     prefix = '/api/v1/admin/feedback'
 
     @app.get(prefix + '/summary')
     def summary(user=Depends(auth), db=Depends(m.dbdep)):
+        """Count open feedback records within the current owner scope."""
         return {'open_count': sum(unpack(r)['status'] == 'open' for r in records(db, KIND)
                                   if unpack(r)['owner_scope_sha256'] == context()[2])}
 
     @app.get(prefix)
     def listing(status: str = 'open', q: str = '', cursor: str = '', user=Depends(auth), db=Depends(m.dbdep)):
+        """Return a filtered review page with attachment counts and the open total."""
         if status not in ('open', 'resolved', 'all'):
             m.fail('FEEDBACK_STATUS_INVALID', 400)
         rows = [r for r in records(db, KIND) if unpack(r)['owner_scope_sha256'] == context()[2]]
@@ -386,10 +410,12 @@ def register_admin(app, auth):
 
     @app.get(prefix + '/{identifier}')
     def get_detail(identifier: str, user=Depends(auth), db=Depends(m.dbdep)):
+        """Return feedback after organization and owner-scope validation."""
         return detail(db, scoped(db, identifier, KIND))
 
     @app.get(prefix + '/{identifier}/files/{file_id}')
     def download(identifier: str, file_id: str, user=Depends(auth), db=Depends(m.dbdep)):
+        """Serve a file only when linked to the requested scoped feedback record."""
         feedback = unpack(scoped(db, identifier, KIND))
         row = scoped(db, file_id, FILE_KIND)
         value = unpack(row)
@@ -409,6 +435,7 @@ def register_admin(app, auth):
 
     @app.post(prefix + '/{identifier}/status')
     def change_status(identifier: str, body: dict, user=Depends(auth), db=Depends(m.dbdep)):
+        """Update review status at the expected version and audit the administrator action."""
         status, note = body.get('status'), body.get('note')
         if status not in ('open', 'resolved') or note is not None and (not isinstance(note, str) or len(note) > 500):
             m.fail('FEEDBACK_STATUS_INVALID', 400)

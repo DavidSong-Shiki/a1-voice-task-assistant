@@ -1,4 +1,7 @@
-"""Bounded operator refresh; never replays commands or changes grants."""
+"""Operator refresh policy used by the directory refresh runner.
+Avoid unnecessary scans while a complete snapshot is fresh, retain manual review gates
+and retire interrupted sync attempts under authorization protection. Never replay
+commands or change delegate grants as part of directory refresh."""
 from datetime import datetime, timezone, timedelta
 from sqlalchemy import text
 from app import enterprise_directory as d
@@ -8,6 +11,7 @@ from app.directory_provider import DirectoryError
 from app.personal_policy import authorization_commit
 
 async def refresh(reader):
+    """Recover expired scans and refresh only when enabled, authorized and sufficiently stale."""
     with Session() as db:
         db.execute(text('BEGIN IMMEDIATE'))
         cfg, policy, user, ctl, cv = d.control(db)
@@ -41,6 +45,7 @@ async def refresh(reader):
         if snapshot and av.get('state') != 'failed':
             _, _, _, value = d.current(db, require_fresh=False)
             remaining = (d.effective_expiry(cv, value) - datetime.now(timezone.utc)).total_seconds()
+            # Refresh in the second half of freshness to retain time for a bounded scan.
             if remaining > cv['max_age_seconds'] / 2:
                 return {'state': 'fresh', 'refreshed': False}
     # sync rechecks authorization and serializes concurrent scans itself.

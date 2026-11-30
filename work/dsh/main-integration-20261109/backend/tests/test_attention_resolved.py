@@ -1,4 +1,7 @@
-"""Isolated wrap-up records; no providers or external writes."""
+"""Exercise the leader recording attention-resolved endpoint and its allowlists.
+Temporary pilot/member identities and synthetic wrap-up records isolate persistence.
+Resolution must link existing owned tasks without creating tasks or sending notices;
+rejected requests and idempotent replays must leave stored state unchanged."""
 from uuid import uuid4
 import pytest
 from sqlalchemy import select
@@ -9,6 +12,7 @@ from test_leader_console import recording, ok, L
 
 
 def seed(c, state='needs_attention', code='MULTI_ACTION_REVIEW_REQUIRED', deleted=False):
+    """Seed a recording attention workflow and existing owned tasks for resolution."""
     from app import demo_mvp as m
     from app.models import Session, Record
     from app.service import unpack, dump
@@ -26,6 +30,7 @@ def seed(c, state='needs_attention', code='MULTI_ACTION_REVIEW_REQUIRED', delete
 
 
 def snapshot():
+    """Snapshot relevant stored rows so rejected requests and replays can be checked for writes."""
     from app.models import Session, Record
     with Session() as db:
         return {r.id:(r.kind,r.version,r.data) for r in db.scalars(select(Record))
@@ -33,11 +38,13 @@ def snapshot():
 
 
 def resolve(c,item,ids,**overrides):
+    """Post a versioned attention resolution with fresh idempotency unless overridden."""
     return c.post(L+'/recordings/'+item['id']+'/attention-resolved',json={
         'version':item['version'],'idempotency_key':uuid4().hex,'task_ids':ids,**overrides})
 
 
 def test_success_replay_cancel(pilot):
+    """Resolve attention once, preserve tasks and reject subsequent dispatch cancellation."""
     from app.models import Session, Record
     from app.service import unpack
     c=pilot.login()[0];item,ids=seed(c);before=snapshot();key=uuid4().hex
@@ -49,6 +56,7 @@ def test_success_replay_cancel(pilot):
     assert row['workflow']['attention']==item['workflow']['attention']
     assert row['dispatch']=={'state':'dispatched_by_items','scope':'workbench_only',
                              'resource_ids':ids,'revision':0,'notifications_sent':False}
+    # Resolution may change recording/audit state, but must not rewrite existing tasks.
     after=snapshot()
     assert {k:v for k,v in before.items() if v[0]=='task'}=={k:v for k,v in after.items() if v[0]=='task'}
     with Session() as db:
@@ -67,6 +75,7 @@ def test_success_replay_cancel(pilot):
     ('needs_attention','OTHER',False,{},'RECORDING_NOT_AWAITING_ATTENTION'),
     ('needs_attention','MULTI_ACTION_REVIEW_REQUIRED',True,{},'RECORDING_DELETED')])
 def test_state_unchanged(pilot,flow_state,code,deleted,override,expected):
+    """Reject stale, deleted or non-attention recording states without changing storage."""
     c=pilot.login()[0];item,ids=seed(c,flow_state,code,deleted);before=snapshot()
     response=resolve(c,item,ids,**override)
     assert response.status_code==409 and response.json()['error']['code']==expected
@@ -75,6 +84,7 @@ def test_state_unchanged(pilot,flow_state,code,deleted,override,expected):
 
 @pytest.mark.parametrize('invalid',['excess','duplicate','empty','over20','missing','foreign'])
 def test_invalid_tasks_unchanged(pilot,invalid):
+    """Reject invalid task lists or foreign resources without changing storage."""
     from app.models import Session, Record
     from app.service import unpack, dump
     c=pilot.login()[0];item,ids=seed(c)
@@ -91,6 +101,7 @@ def test_invalid_tasks_unchanged(pilot,invalid):
 
 
 def test_member_allowlists(member_ai):
+    """Allow resolution only through the documented POST routes for each member scope."""
     from app.personal_auth import member_allowed, delegate_allowed, allowed
     c=member_ai['c'];item,ids=seed(c,code='MODEL_ATTENTION_REQUIRED')
     path=L+'/recordings/'+item['id']+'/attention-resolved'
@@ -100,6 +111,7 @@ def test_member_allowlists(member_ai):
 
 
 def test_anonymous(pilot):
+    """Reject unauthenticated resolution without changing any relevant records."""
     c=pilot.login()[0];item,ids=seed(c);before=snapshot()
     assert resolve(pilot.client(),item,ids).status_code in (401,403)
     assert snapshot()==before

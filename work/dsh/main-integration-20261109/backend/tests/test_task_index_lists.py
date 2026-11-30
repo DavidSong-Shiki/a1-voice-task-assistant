@@ -1,11 +1,9 @@
-"""Leader, employee and admin lists select candidates through task_index (items 5-6).
-
-task_index only narrows candidates: the existing Python checks in
-leader_console.own_rows, employee_api.owned and admin_center._task_records keep
-the final say.  These tests compare both paths byte for byte on mixed synthetic
-data, cover the delegate-grant employee, the missing-table and empty-index
-fallbacks, the query count, and the exact admin audit totals above 5000 rows.
-All data is synthetic and lives in the shared temporary personal state.
+"""Test indexed candidate selection for leader, employee and admin lists (items 5-6).
+The employee/admin fixtures seed mixed synthetic data in temporary personal state.
+The index only narrows candidates: leader_console.own_rows, employee_api.owned
+and admin_center._task_records retain final permission checks, including grants.
+Both paths must match byte for byte, with missing/empty-index fallbacks and fixed
+query counts; admin audit totals must remain exact above 5000 rows.
 """
 import json
 from datetime import datetime, timedelta, timezone
@@ -26,6 +24,7 @@ A = '/api/v1/admin'
 
 
 def _canon(value):
+    """Serialize responses deterministically for exact comparison."""
     return json.dumps(value, sort_keys=True, ensure_ascii=False)
 
 
@@ -40,6 +39,7 @@ def _traffic(engine, call):
     statements = []
 
     def record(conn, cursor, statement, parameters, context, executemany):
+        """Capture normalized SQL statements emitted during the measured call."""
         statements.append(' '.join(statement.split()))
 
     event.listen(engine, 'before_cursor_execute', record)
@@ -53,6 +53,7 @@ def _parity(client, path, monkeypatch):
     """Assert both paths return the same JSON, and prove that each one ran."""
     from app.models import engine
 
+    # Response equality alone cannot prove the optimized path ran; inspect SQL for each branch.
     _switch(monkeypatch, True)
     indexed, statements = _traffic(engine, lambda: ok(client.get(path)))
     _switch(monkeypatch, False)
@@ -113,6 +114,7 @@ def _seed_mixed(lab):
 
 
 def test_leader_and_employee_lists_are_identical_on_both_paths(employee, monkeypatch):
+    """Mixed task/request lists must preserve role visibility on indexed and legacy paths."""
     from app import demo_mvp as m, task_index
     from app.models import Session
 
@@ -146,6 +148,7 @@ def test_leader_and_employee_lists_are_identical_on_both_paths(employee, monkeyp
 
 
 def test_delegate_grant_employee_keeps_the_python_permission_check(employee, monkeypatch):
+    """Revoked delegate context must lose visibility even when the index still returns a candidate."""
     from app import demo_mvp as m, employee_api, task_index
     from app.delegate_grant import actor_id
     from app.models import Session
@@ -159,9 +162,11 @@ def test_delegate_grant_employee_keeps_the_python_permission_check(employee, mon
     user = {'id': lab['own'], 'name': '合成员工', 'role': 'employee',
             'identity_organization_id': organization,
             'access_scope': 'delegated_owner_recipient', 'leader_actor': delegate}
+    # Keep the assignee unchanged while changing the live grant context to isolate authorization.
     revoked = {**user, 'leader_actor': actor_id(organization, 'ANOTHER-SYNTHETIC-USER')}
 
     def listing(db, who):
+        """Return canonical task views permitted for the supplied employee context."""
         return [_canon(employee_api.view(row)) for row in employee_api.tasks(db, who)]
 
     with Session() as db:
@@ -177,6 +182,7 @@ def test_delegate_grant_employee_keeps_the_python_permission_check(employee, mon
 
 
 def test_admin_task_list_is_identical_on_both_paths(admin, monkeypatch):
+    """Admin task filters and summaries must match between indexed and legacy reads."""
     from app import demo_mvp as m, task_index
     from app.models import Session
 
@@ -208,7 +214,9 @@ def test_admin_task_list_is_identical_on_both_paths(admin, monkeypatch):
 
 
 def test_audit_totals_stay_exact_above_five_thousand_rows(admin):
-    """Item 6: /audit used to cut at 5000 rows without reporting it."""
+    """Audit totals/pages must include row 5001; exports must report the limit explicitly.
+    Item 6: /audit used to cut at 5000 rows without reporting it.
+    """
     from app import demo_mvp as m
     from app.admin_center import AUDIT, ORG
     from app.models import Record, Session, engine, uid
@@ -246,6 +254,7 @@ def test_audit_totals_stay_exact_above_five_thousand_rows(admin):
 
 
 def test_missing_task_index_table_falls_back_to_the_python_path(employee):
+    """Dropping the index table must preserve list results through the Python fallback."""
     from app import demo_mvp as m, task_index
     from app.models import Session, engine
 
@@ -267,6 +276,7 @@ def test_missing_task_index_table_falls_back_to_the_python_path(employee):
 
 
 def test_installed_but_empty_index_keeps_the_python_path(employee):
+    """An empty index must use the legacy path rather than hiding existing records."""
     from app import demo_mvp as m, task_index
     from app.models import Session, engine
 
@@ -283,6 +293,7 @@ def test_installed_but_empty_index_keeps_the_python_path(employee):
 
 
 def test_query_count_does_not_grow_with_the_task_count(employee):
+    """Increasing task count must not add per-task SQL queries to employee lists."""
     from app import demo_mvp as m, task_index
     from app.models import Session, engine
 
@@ -303,6 +314,7 @@ def test_query_count_does_not_grow_with_the_task_count(employee):
 
 
 def test_shadow_check_still_detects_index_drift(employee):
+    """Removing one index row must produce a shadow mismatch identifying the missing task."""
     from app import task_index
     from app.models import Session
     from sqlalchemy import text

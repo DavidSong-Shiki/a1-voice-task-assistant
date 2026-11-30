@@ -1,4 +1,7 @@
-"""Isolated departure decisions; no real messages or providers."""
+"""Exercise isolated departure decisions through leader/task HTTP endpoints.
+Synthetic member identities, admin grants and seeded tasks/requests cover
+cancellation, archival, reassignment and custodian access without real providers.
+Version checks and idempotency must preserve ownership, progress and case history."""
 from uuid import uuid4
 import pytest
 from sqlalchemy import select
@@ -10,6 +13,7 @@ from test_member_employment import command
 
 @pytest.fixture
 def lab(members):
+    """Provide an authenticated owner and enabled member policies for departure cases."""
     owner = login(members, members['pilot'].cfg['owner_user_id'])
     grant(members['pilot'])
     for identifier in members['ids'].values():
@@ -18,6 +22,7 @@ def lab(members):
 
 
 def seed(lab, *, creator='pilot-owner', receiver=None, kind='task', status='awaiting_acceptance'):
+    """Seed a task or request with preserved progress, acknowledgement and attachments."""
     from app import demo_mvp as m, enterprise_directory as directory
     with m.Session() as db:
         assignee = directory.assignment_member(db, receiver or lab['ids']['MEMBER-A'])
@@ -31,14 +36,17 @@ def seed(lab, *, creator='pilot-owner', receiver=None, kind='task', status='awai
 
 
 def depart(lab, identifier=None):
+    """Confirm departure for the selected synthetic member and return its result."""
     return ok(command(lab['client'], '/departure', member_id=identifier or lab['ids']['MEMBER-A']))
 
 
 def path(task):
+    """Return the leader departure-resolution endpoint for a task."""
     return '/api/v1/leader/tasks/' + task['id'] + '/departure-resolution'
 
 
 def payload(client, task, action='cancel_archive', **extra):
+    """Build a resolution request from the current case and task versions."""
     result = ok(client.get(path(task)))
     return {'case_id': result['case']['id'], 'version': result['task_version'],
             'idempotency_key': uuid4().hex, 'action': action, **extra}
@@ -46,6 +54,7 @@ def payload(client, task, action='cancel_archive', **extra):
 
 @pytest.mark.parametrize('kind', ['task', 'task_request'])
 def test_cancel_archive_replay_and_resolved(lab, kind):
+    """Cancel and archive once, replay idempotently and reject later resolution actions."""
     client = lab['client']; task = seed(lab, kind=kind); depart(lab)
     view = ok(client.get(path(task)))
     assert view['case']['status'] == 'pending' and len(view['actions']) == 2
@@ -65,6 +74,7 @@ def test_cancel_archive_replay_and_resolved(lab, kind):
 
 @pytest.mark.parametrize('kind', ['task', 'task_request'])
 def test_reassign_preserves_and_new_receiver_gets_assignment(lab, kind):
+    """Reassign while preserving history and notifying the eligible new receiver."""
     from app import demo_mvp as m
     from app.models import Record
     from app.service import unpack
@@ -72,6 +82,7 @@ def test_reassign_preserves_and_new_receiver_gets_assignment(lab, kind):
     client = lab['client']; target = lab['ids']['MEMBER-B']
     body = payload(client, task, 'reassign', target_id=target)
     result = ok(client.post(path(task), json=body))
+    # Replay the original command before inspecting reset acknowledgement and preserved history.
     assert ok(client.post(path(task), json=body)) == result
     value = result['task']
     assert value['assignee']['id'] == target and value['status'] == ('pending_reply' if kind == 'task_request' else 'open')
@@ -92,6 +103,7 @@ def test_reassign_preserves_and_new_receiver_gets_assignment(lab, kind):
 
 
 def test_errors_visibility_and_revoked(lab):
+    """Enforce visibility, version, target eligibility and departure revocation boundaries."""
     task = seed(lab, receiver=lab['ids']['MEMBER-B']); depart(lab, lab['ids']['MEMBER-B'])
     client = lab['client']; body = payload(client, task)
     for native in ('MEMBER-A', 'MEMBER-C'):
@@ -124,6 +136,7 @@ def test_errors_visibility_and_revoked(lab):
 
 
 def test_custodian_member_can_see_and_resolve(lab):
+    """Allow the designated custodian to resolve without replacing the original creator."""
     task = seed(lab, creator=lab['ids']['MEMBER-A'], receiver=lab['ids']['MEMBER-B']); depart(lab)
     assert lab['client'].get(path(task)).status_code == 404
     ok(command(lab['client'], '/custodian', member_id=lab['ids']['MEMBER-A'], version=1,
@@ -137,6 +150,7 @@ def test_custodian_member_can_see_and_resolve(lab):
 
 
 def test_allowlists_exact_methods():
+    """Allow only GET and POST on the exact departure-resolution route."""
     from app import personal_auth as auth
     url = '/api/v1/leader/tasks/' + str(uuid4()) + '/departure-resolution'
     for allowed in (auth.allowed, auth.delegate_allowed, auth.member_allowed):
@@ -145,6 +159,7 @@ def test_allowlists_exact_methods():
 
 
 def test_delegate_alias_maps_case_inbox_and_actions(lab, monkeypatch):
+    """Map a delegate employee identity to case access, inbox and resolution actor."""
     import sys
     import delegate_admin
     from app.delegate_grant import actor_for_employee

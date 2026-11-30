@@ -1,7 +1,7 @@
-"""Server-anchored single-action people selection; providers are never retried.
-
-Stored in the original recording workflow. No new login or external operation.
-"""
+"""Server-anchored single-action person selection for recording workflows.
+Workbench routes revalidate roster, authorization and source checkpoints before applying a choice.
+Selection remains stored in the original recording; providers are never retried here.
+This module adds no login or external operation."""
 import copy,hashlib,json,tempfile,time,re
 from pathlib import Path
 from datetime import datetime,timezone
@@ -14,18 +14,23 @@ from app.service import unpack
 from app.local_roster import load,RosterError
 from app.person_evidence_gate import TrustAnchor,PlanAnchor,ActionEvidence,resolve_verified
 
-def digest(value):return hashlib.sha256(m.canonical(value).encode()).hexdigest()
+def digest(value):
+    """Return the SHA-256 digest of the application's canonical JSON representation."""
+    return hashlib.sha256(m.canonical(value).encode()).hexdigest()
 def roster():
+    """Load the local roster only in personal mode, translating roster errors into API failures."""
     if m.settings.mode!='personal_pilot':m.fail('FEATURE_DISABLED',403)
     try:return load()
     except RosterError as error:m.fail(str(error),409)
 
 def binding(db,user,row):
+    """Return the recording's current input and resource version anchors."""
     from app.recording_workflow import instruction
     current=instruction(db,user,unpack(row))
     return {'input_id':current['input_id'] if current else None,'input_version':current['version'] if current else None,'resource_versions':{v['resource_id']:v['version'] for v in current['resources']} if current else {}}
 
 def prepare(db,user,row):
+    """Rebuild verified selection evidence from stored checkpoints and the active directory."""
     from app.recording_workflow import compile_model,assert_authorization
     from app.enterprise_directory import row_control
     if row_control(db) is not None:
@@ -68,12 +73,14 @@ def prepare(db,user,row):
     return directory,entries,resolution,checkpoint
 
 def apply_resolution(entries,resolution,selected):
+    """Copy prepared entries and attach the chosen identity and its evidence to the action."""
     prepared=copy.deepcopy(entries);entry=prepared[0]
     entry['person_resolution']={'status':'unique','selected_id':selected,'matched_name':resolution['mention'] if any(p['id']==selected and p['name']==resolution['mention'] for p in resolution['candidates']) else None,'candidates':[p for p in resolution['candidates'] if p['id']==selected],'basis':resolution.get('basis',[]),'provider':resolution.get('provider','explicit_local_roster_v3')}
     entry['assignee_id']=selected;entry['person_binding_evidence']={**resolution,'selected_id':selected}
     return prepared
 
 def prepare_automatic(db,user,row):
+    """Apply unique evidence or persist a pending selection checkpoint for manual resolution."""
     from app.recording_workflow import checkpoint
     directory,entries,resolution,anchor=prepare(db,user,row)
     value=unpack(row);flow=value['workflow']
@@ -96,18 +103,21 @@ def prepare_automatic(db,user,row):
     return None
 
 def public(row):
+    """Return safe selection fields for a nondeleted recording, or None if absent."""
     value=unpack(row);group=value.get('workflow',{}).get('person_selection')
     if not group or value.get('deleted'):return None
     state=group['state']
     return {'id':row.id,'recording_id':row.id,'recording_version':row.version,'selection_version':group['version'],'state':state,'original_text':group['original_text'],'mention':group['mention'],'roster_revision':group['roster_revision'],'action_id':group['action_id'],'candidates':group['resolution']['candidates'],'scope':'workbench_only','blocked_code':group.get('blocked_code'),'synthetic':group.get('synthetic',True),'authorization_revision':group.get('authorization_revision'),'formal_directory':group.get('formal_directory',False),'dispatched':state=='applied'}
 
 def visible(item,directory):
+    """Mark changed roster or authorization revisions stale and hide unavailable candidates."""
     item['stale']=item['roster_revision']!=directory['revision'] or item.get('formal_directory',False) and item.get('authorization_revision')!=directory.get('authorization_revision')
     allowed={p['id'] for p in directory['people'] if p['active'] and p['authorized']}
     item['candidates']=[] if item['stale'] else [p for p in item['candidates'] if p['id'] in allowed]
     return item
 
 def active_roster(db):
+    """Return the formal directory roster when configured, otherwise the local roster."""
     from app.enterprise_directory import row_control
     if row_control(db) is not None:
         from app.directory_recipients import current_roster
@@ -115,7 +125,9 @@ def active_roster(db):
     return roster()
 
 class Select(m.Keyed):
+    """Validate a version-bound, idempotent person-selection request."""
     def model_dump(self,*args,**kwargs):
+        """Serialize the request while omitting an absent authorization revision."""
         value=super().model_dump(*args,**kwargs)
         if value.get('authorization_revision') is None:value.pop('authorization_revision',None)
         return value
@@ -127,8 +139,10 @@ class Select(m.Keyed):
     candidate_id:str=Field(min_length=1,max_length=128)
 
 def register(app,*,auth):
+    """Install authenticated workbench routes for pending person selections and explicit choices."""
     @app.get('/api/v1/leader/person-selections')
     def unresolved(user=Depends(auth),db=Depends(m.dbdep)):
+        """List the caller's pending selections filtered against the current roster."""
         m._workspace(user)
         from app.leader_console import own_rows
         directory=active_roster(db);items=[]
@@ -140,6 +154,7 @@ def register(app,*,auth):
 
     @app.get('/api/v1/leader/person-selections/{identifier}')
     def detail(identifier:str,user=Depends(auth),db=Depends(m.dbdep)):
+        """Return one caller-owned selection with stale and unauthorized candidates filtered."""
         m._workspace(user)
         directory=active_roster(db);row=m._get(db,identifier,'leader_recording',user,creator_only=True);item=public(row)
         if not item:m.fail('NOT_FOUND',404)
@@ -147,6 +162,7 @@ def register(app,*,auth):
 
     @app.post('/api/v1/leader/person-selections/{identifier}/select')
     def select_person(identifier:str,body:Select,req:Request,user=Depends(auth),db=Depends(m.dbdep)):
+        """Revalidate versions and source anchors, then apply an authorized choice atomically."""
         m._workspace(user)
         from app.recording_workflow import assert_authorization,apply_instruction,Instruction
         db.execute(text('BEGIN IMMEDIATE'));directory=active_roster(db);row=m._get(db,identifier,'leader_recording',user,creator_only=True);value=unpack(row);flow=value.get('workflow',{});group=flow.get('person_selection')
@@ -156,15 +172,18 @@ def register(app,*,auth):
         if body.candidate_id not in allowed:m.fail('NOT_FOUND',404)
         if body.roster_revision!=directory['revision'] or group['roster_revision']!=directory['revision']:m.fail('DIRECTORY_VERSION_CHANGED' if directory.get('formal_directory') else 'ROSTER_REVISION_CHANGED',409)
         if directory.get('formal_directory') and (body.authorization_revision!=directory['authorization_revision'] or group.get('authorization_revision')!=directory['authorization_revision']):m.fail('DIRECTORY_VERSION_CHANGED',409)
+        # Recheck current permission before returning an idempotent result for an old request.
         key,signature,replay=m._request(db,user,'person-selection:'+identifier,body)
         if replay:return replay
         if row.version!=body.recording_version or group['version']!=body.selection_version or group['state']!='pending':m.fail('VERSION_CONFLICT',409)
         if body.action_id!=group['action_id'] or body.candidate_id not in {p['id'] for p in group['resolution']['candidates']}:m.fail('PERSON_SELECTION_CONFLICT',409)
+        # A choice is valid only for the exact saved transcript, plan and resource versions.
         if digest(flow.get('model_result'))!=group['plan_sha256'] or digest(flow.get('asr_result'))!=group['asr_checkpoint_sha256'] or binding(db,user,row)!={k:group['anchor'][k] for k in ('input_id','input_version','resource_versions')}:m.fail('PEOPLE_CHECKPOINT_CHANGED',409)
         _,entries,resolution,_=prepare(db,user,row)
         if body.candidate_id not in {p['id'] for p in resolution['candidates']}:m.fail('PERSON_SELECTION_CONFLICT',409)
         if directory.get('formal_directory') and digest(value.get('recipient_selection'))!=group['anchor'].get('recipient_sha256'):m.fail('PEOPLE_CHECKPOINT_CHANGED',409)
         if entries[0].get('selection_blocked_code'):m.fail(entries[0]['selection_blocked_code'],409)
+        # Selection and task application settle atomically; no provider stage is repeated.
         group.update(state='applying',version=group['version']+1,selected_id=body.candidate_id,selected_at=now());flow['deadline_epoch']=time.time()+30
         if not directory.get('formal_directory'):flow['person_roster_revision']=directory['revision']
         m._cas(db,row,row.version,value)

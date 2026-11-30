@@ -1,3 +1,8 @@
+"""Test offline trial-state validation, online backup, restore, and legacy import.
+Temporary WAL databases contain synthetic records and credential sentinels; writer threads
+and filesystem races exercise snapshot consistency and destination protection.
+Scrub sessions, retain business IDs, and validate actor mappings against the actual snapshot.
+"""
 import os
 import importlib.util
 import json
@@ -12,9 +17,11 @@ SCHEMA='''CREATE TABLE records(id TEXT PRIMARY KEY,organization_id TEXT,kind TEX
 CREATE TABLE executions(id TEXT PRIMARY KEY,organization_id TEXT,input_id TEXT,state TEXT,payload TEXT,lease_owner TEXT,lease_expires TEXT,send_started BOOLEAN,attempts INTEGER,result TEXT);'''
 
 def add(db,kind,identifier,data=None):
+ """Insert a synthetic record with supplied data or default provenance and actors."""
  db.execute('INSERT INTO records VALUES(?,?,?,?,?,?,?)',(identifier,s.ORG,kind,identifier,json.dumps(data or {'source_kind':'demo_mvp','synthetic':True,'created_by':{'id':'leader'},'assignee':{'id':'employee-a'}}),1,s.stamp()))
 
 def source(tmp):
+ """Prepare temporary WAL trial state with business records and private identity sentinels."""
  root=tmp/'source';state=s.prepare(root);db=sqlite3.connect(root/'data/trial.sqlite3')
  db.executescript(SCHEMA);db.execute('PRAGMA journal_mode=WAL');db.execute('PRAGMA user_version=1')
  add(db,'trial_instance','instance',{'instance_id':state['instance_id']})
@@ -25,6 +32,7 @@ def source(tmp):
 
 
 def test_wal_online_backup_session_scrub_and_restore_new_identity(tmp_path):
+ """Snapshot committed WAL, scrub credentials, and restore stable business IDs into a new instance."""
  root,db=source(tmp_path)
  # The original connection stays open with committed WAL frames.
  add(db,'mvp_receipt','receipt-latest');db.commit()
@@ -50,19 +58,23 @@ def test_wal_online_backup_session_scrub_and_restore_new_identity(tmp_path):
 
 
 def test_concurrent_transactions_snapshot_consistent(tmp_path):
+ """Snapshot complete input/task pairs consistently during concurrent writer transactions."""
  root,db=source(tmp_path);db.close();started=threading.Event()
  def writer():
+  """Commit input/task pairs atomically during the online snapshot."""
   with sqlite3.connect(root/'data/trial.sqlite3') as connection:
    for i in range(30):
     connection.execute('BEGIN IMMEDIATE');add(connection,'input','pair-input-'+str(i));add(connection,'task','pair-task-'+str(i));connection.commit();started.set()
  thread=threading.Thread(target=writer);thread.start();started.wait(2)
  meta=s.backup(root,tmp_path/'backup');thread.join()
+ # Each input/task pair commits together, so an online snapshot must never contain only half a pair.
  assert meta['counts']['input']==meta['counts']['task']
  s.validate_backup(tmp_path/'backup')
  assert {x.name for x in (tmp_path/'backup').iterdir()}=={'business.sqlite3','backup.json'}
 
 
 def test_link_request_survives_validation_backup_and_restore(tmp_path):
+ """Preserve a minutes-link request through validation, backup, and restore."""
  root,db=source(tmp_path)
  request={'source_kind':'demo_mvp','synthetic':True,'created_by':{'id':'leader'},
           'state':'authorization_required','source_url':'https://shanji.dingtalk.com/app/transcribes/synthetic-001',
@@ -81,6 +93,7 @@ def test_link_request_survives_validation_backup_and_restore(tmp_path):
 
 @pytest.mark.parametrize('change',['hash','version','unknown_kind','nonempty_execution'])
 def test_invalid_state_or_backup_rejected_without_destination(tmp_path,change):
+ """Reject invalid state or backup metadata before leaving a destination behind."""
  root,db=source(tmp_path)
  if change=='unknown_kind':add(db,'alien_record','alien');db.commit()
  if change=='nonempty_execution':db.execute("INSERT INTO executions(id) VALUES('not-empty')");db.commit()
@@ -97,6 +110,7 @@ def test_invalid_state_or_backup_rejected_without_destination(tmp_path,change):
 
 
 def test_overwrite_symlink_and_race_destination_never_replaced(tmp_path,monkeypatch):
+ """Preserve occupied or competing destinations and reject symlink state."""
  root,db=source(tmp_path);out=tmp_path/'exists';out.mkdir();(out/'keep').write_text('preserve')
  with pytest.raises(s.StateError):s.backup(root,out)
  assert (out/'keep').read_text()=='preserve'
@@ -104,6 +118,7 @@ def test_overwrite_symlink_and_race_destination_never_replaced(tmp_path,monkeypa
  with pytest.raises(s.StateError):s.validate_state(link)
  target=tmp_path/'race';original=Path.mkdir
  def race(self,*args,**kw):
+  """Create a competing destination just before the original directory creation."""
   if self==target and not self.exists():
    original(self);(self/'other-owner').write_text('preserve')
   return original(self,*args,**kw)
@@ -116,6 +131,7 @@ def test_overwrite_symlink_and_race_destination_never_replaced(tmp_path,monkeypa
 
 
 def test_legacy_import_requires_actual_snapshot_actor_mapping(tmp_path,monkeypatch):
+ """Validate actor mapping against the actual snapshot after a concurrent actor is added."""
  root,db=source(tmp_path);state=json.loads((root/'state.json').read_text());db.close()
  legacy=tmp_path/'legacy';legacy.mkdir()
  s.copy_online(root/'data/trial.sqlite3',legacy/'demo-mvp.db')
@@ -126,14 +142,17 @@ def test_legacy_import_requires_actual_snapshot_actor_mapping(tmp_path,monkeypat
  mapping=tmp_path/'map.json';mapping.write_text(json.dumps({'format_version':1,'actor_map':{'leader':'leader','employee-a':'employee-a'}}))
  original=s.copy_online
  def concurrent_actor(source,dest,timeout=10):
+  """Add an unmapped actor before copying to exercise snapshot-based mapping checks."""
   with sqlite3.connect(source) as con:add(con,'task','new-owner',{'source_kind':'demo_mvp','synthetic':True,'assignee':{'id':'employee-new'}});con.commit()
   return original(source,dest,timeout)
+ # Inject a new actor at snapshot time to reject mappings validated only against an earlier source view.
  monkeypatch.setattr(s,'copy_online',concurrent_actor)
  with pytest.raises(s.StateError,match='SNAPSHOT_ACTOR_MAPPING_MISMATCH'):s.import_demo(legacy,tmp_path/'out',mapping)
  assert not (tmp_path/'out').exists()
 
 
 def test_legacy_import_identity_mapping_and_source_preservation(tmp_path):
+ """Import mapped legacy records without modifying the source database."""
  root,db=source(tmp_path);state=json.loads((root/'state.json').read_text());db.close()
  legacy=tmp_path/'legacy';legacy.mkdir();s.copy_online(root/'data/trial.sqlite3',legacy/'demo-mvp.db')
  with sqlite3.connect(legacy/'demo-mvp.db') as con:

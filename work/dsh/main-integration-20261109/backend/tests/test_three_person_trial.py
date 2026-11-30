@@ -1,4 +1,9 @@
-"""Three-person grant paths with synthetic directory, audio and model transport."""
+"""Test three-person grant paths through the paired personal task APIs.
+The pilot fixture and setup_live helper fake directory, audio and model transport.
+Synthetic owner/delegate clients exercise cross-person routing and stale drafts.
+Directory re-review must preserve input identity, avoid dispatching, and refuse
+recordings whose dispatch outcome is unknown.
+"""
 import asyncio
 from uuid import uuid4
 
@@ -8,6 +13,7 @@ from test_personal_pilot import pilot
 
 
 def test_three_people_only_tasks_model_and_stale_draft_review(pilot,tmp_path):
+    """Three actors must route tasks correctly, reject outsiders and safely re-review stale drafts."""
     from app import demo_mvp as m, enterprise_directory as directory
     from app.delegate_grant import actor_id, key
     from app.personal_policy import scope_hash
@@ -45,14 +51,17 @@ def test_three_people_only_tasks_model_and_stale_draft_review(pilot,tmp_path):
     assert unknown.post('/api/v1/auth/dingtalk',json={'code':'synthetic-fourth','login_nonce':boot['login_nonce']}).status_code==403
 
     def draft(client,text):
+        """Return a successfully created synthetic draft for the supplied client and text."""
         return ok(pilot.draft(client,text=text)[0])
 
     def confirmation(item,employee):
+        """Build a versioned execution confirmation addressed to one synthetic employee."""
         return {'idempotency_key':uuid4().hex,'version':item['version'],'manual_text_usable':True,
                 'actions':[{'action_id':item['actions'][0]['action_id'],'category':'execution',
                 'title':'合成复核','assignee_id':employee,'no_due':True,'notify':False}]}
 
     def issue(client,item,recipient):
+        """Submit a draft confirmation from the chosen client to the chosen recipient."""
         return client.post('/api/v1/demo-mvp/inputs/'+item['id']+'/confirm',json=confirmation(item,recipient))
 
     for i,sender in enumerate(clients):
@@ -63,6 +72,7 @@ def test_three_people_only_tasks_model_and_stale_draft_review(pilot,tmp_path):
             assert issue(sender,item,ids[i]).status_code==422
             task=ok(issue(sender,item,ids[j]))['results'][0]['task_id']
             assert ok(receiver.get('/api/v1/employee/tasks/'+task))['created_by']['id']==actors[i]
+            # With distinct indices in a three-client list, 3-i-j identifies the uninvolved third actor.
             assert clients[3-i-j].get('/api/v1/employee/tasks/'+task).status_code==404
             with m.Session() as db:
                 value=unpack(db.get(Record,task))

@@ -1,3 +1,8 @@
+/**
+ * Defines command, assignment, directory, and capability contracts used by dispatch views.
+ * The contract originated in the isolated text-dispatch backend and is consumed by the typed client.
+ * Carry unknown workflow fields through and display unresolved codes without guessing.
+ */
 // Text dispatch contract types — mirror of work/dsh/text-dispatch-20261109/backend/src/app/text_dispatch.py.
 // READ-ONLY backend contract snapshot, provisional until Main reconciles. Frontend must not invent
 // fields; unknown fields are carried through untouched so the UI degrades without guessing.
@@ -143,7 +148,7 @@ export interface DirectoryEmployee {
 /** Best-effort display label from the real departments array (falls back to legacy alias). */
 export function departmentLabel(person: DirectoryEmployee): string {
   const deps = Array.isArray(person.departments) ? person.departments : [];
-  if (deps.length) return deps.map(d => d.name).join(' · ');
+  if (deps.length) return deps.map(/** Transform this item into the corresponding view or data value. */ d => d.name).join(' · ');
   return typeof person.department === 'string' ? person.department : '';
 }
 
@@ -167,6 +172,7 @@ export const REVIEW_REASONS: Record<string, string> = {
   INPUT_TIME_OR_INSTRUCTION_REQUIRES_REVIEW: '录入时间或指令需核对',
 };
 
+/** Return a known review explanation or preserve an unknown backend code. */
 export function reasonLabel(code?: string | null): string {
   if (!code) return '需要人工核对处理结果';
   return REVIEW_REASONS[code] ?? code;

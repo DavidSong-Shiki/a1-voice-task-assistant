@@ -1,14 +1,19 @@
-"""Read-only quality aggregation, using synthetic rows only."""
+"""Test read-only admin dispatch-quality code buckets and daily success rates.
+Synthetic outcome rows and the shared state fixture exercise aggregation helpers.
+Processing and cancellation must not distort terminal-outcome metrics.
+"""
 import pytest
 
 pytestmark = pytest.mark.usefixtures('state')
 
 
 def row(outcome, code=None, **extra):
+    """Build a synthetic quality outcome with default notification and task-count fields."""
     return dict(outcome=outcome, code=code, notification='none', multi_task=False, **extra)
 
 
 def test_quality_by_code_counts_non_direct_terminal_only():
+    """Verify code buckets and success rates exclude processing, cancelled, and unsupported outcomes."""
     from app.admin_center import _quality_metrics
     metrics = _quality_metrics([
         row('direct', 'ASR_ERROR'), row('supplemented', 'DEADLINE_UNRESOLVED'),
@@ -22,6 +27,7 @@ def test_quality_by_code_counts_non_direct_terminal_only():
         {'code': 'CUSTOM_CODE', 'label': 'CUSTOM_CODE', 'count': 1},
         {'code': 'UNKNOWN', 'label': 'UNKNOWN', 'count': 1},
     ]
+    # Pending and supplemented cases count toward the denominator; processing and cancelled do not.
     assert (metrics['denominator'], metrics['direct'], metrics['supplemented'], metrics['rate']) == (6, 1, 1, 16.7)
     assert metrics['processing'] == metrics['cancelled'] == 1
 
@@ -34,11 +40,13 @@ def test_quality_by_code_counts_non_direct_terminal_only():
     ('ASR_TIMEOUT', '转写失败'), ('UNRECOGNIZED', 'UNRECOGNIZED'),
 ])
 def test_quality_by_code_labels(code, label):
+    """Verify known codes have display labels and unknown codes keep their original text."""
     from app.admin_center import _quality_metrics
     assert _quality_metrics([row('failed', code)])['by_code'] == [dict(code=code, label=label, count=1)]
 
 
 def test_quality_empty_and_direct_only():
+    """Verify empty results have no rate and direct-only results have no error buckets."""
     from app.admin_center import _quality_metrics
     assert _quality_metrics([])['by_code'] == []
     assert _quality_metrics([])['rate'] is None
@@ -47,6 +55,7 @@ def test_quality_empty_and_direct_only():
 
 
 def test_quality_trend_preserves_daily_rate_and_exclusions():
+    """Verify daily rates exclude processing and cancellation while empty days retain an unset rate."""
     from app.admin_center import _quality_trend, _now_day
     today = _now_day().isoformat()
     trend = _quality_trend([row('direct', date=today), row('failed', date=today),

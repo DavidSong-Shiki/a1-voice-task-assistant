@@ -1,4 +1,7 @@
-"""Natural recording instructions through the mocked formal-directory workflow."""
+"""Test natural instructions through the mocked formal-directory recording workflow.
+Personal-pilot and setup_live fixtures supply synthetic ASR text, plans, and recipients.
+Preserve grounded titles and deadlines, hold uncertain batches atomically, and avoid replay duplicates.
+"""
 import pytest
 
 from test_employee_lifecycle_events import outboxes
@@ -8,20 +11,24 @@ from test_personal_pilot import pilot
 
 
 def action(title, evidence, *, person='李晓峰', due=None):
+    """Build a grounded synthetic action with optional recipient and deadline wording."""
     return {'category': 'execution', 'speech_act': 'direct', 'task_text': title,
             'assignee_mention': person, 'department_mention': None, 'due_text': due,
             'no_due': False, 'target_task_hint': None, 'missing_fields': [], 'evidence': [evidence]}
 
 
 def plan(*actions, attention=False):
+    """Wrap actions in the workbench schema with a selected attention flag."""
     return {'schema_version': 'workbench.1', 'needs_attention': attention, 'actions': list(actions)}
 
 
 def tasks(lab, item):
+    """Fetch dispatched task views in recording resource order."""
     return [ok(lab['c'].get(f'{L}/tasks/{identifier}')) for identifier in item['dispatch']['resource_ids']]
 
 
 def test_merges_grounded_deliverable_despite_broad_attention_flag(pilot, tmp_path):
+    """Merge grounded work and its deliverable into one located task despite broad attention."""
     due = '明天下午3点'
     source = f'李晓峰{due}到东区检查设备电源并提交记录。'
     lab = setup_live(pilot, tmp_path, plan_factory=lambda text: plan(
@@ -35,6 +42,7 @@ def test_merges_grounded_deliverable_despite_broad_attention_flag(pilot, tmp_pat
 
 
 def test_independent_commands_are_atomic_and_upload_replay_does_not_duplicate(pilot, tmp_path):
+    """Create independent commands atomically and reuse their result on upload replay."""
     first = '请李晓峰检查设备电源'
     second = '请李晓峰清点备用物料'
     source = f'{first}；{second}。'
@@ -51,11 +59,13 @@ def test_independent_commands_are_atomic_and_upload_replay_does_not_duplicate(pi
     assert all(task['due_at'] is None and task['no_due'] for task in created)
     ok(upload(c, original, key='multi-action-upload'))
     assert len(ok(c.get('/api/v1/demo-mvp/tasks'))['items']) == 2
+    # Upload replay must reuse durable processing results instead of invoking either provider again.
     assert len(lab['calls']) == len(lab['asr_calls']) == 1
     assert outboxes() == []
 
 
 def test_ambiguous_second_person_holds_the_complete_batch(pilot, tmp_path):
+    """Hold the complete batch when its second recipient needs selection."""
     first = '请李晓峰检查设备电源'
     second = '请王志明清点备用物料'
     lab = setup_live(pilot, tmp_path, plan_factory=lambda _: plan(
@@ -77,6 +87,7 @@ def test_ambiguous_second_person_holds_the_complete_batch(pilot, tmp_path):
     ('检查设备电源。', '检查设备电源', None, False, 'PERSON_RESOLUTION_REQUIRED'),
 ])
 def test_uncertain_commands_remain_visible_for_review(pilot, tmp_path, source, title, person, attention, code):
+    """Keep uncertain instructions visible for review without dispatching resources."""
     lab = setup_live(pilot, tmp_path, plan_factory=lambda text: plan(action(title, text, person=person), attention=attention))
     item = speak(lab, source)
     assert item['workflow']['state'] == 'needs_attention'
@@ -85,6 +96,7 @@ def test_uncertain_commands_remain_visible_for_review(pilot, tmp_path, source, t
 
 
 def test_unique_strict_homophone_with_no_spoken_due_is_automatic(pilot, tmp_path):
+    """Resolve a unique strict homophone automatically without inventing a deadline."""
     lab = setup_live(pilot, tmp_path, plan_factory=lambda text: plan(action('检查设备电源', text, person='李晓锋')))
     item = speak(lab, '请李晓锋检查设备电源。')
     assert item['workflow']['state'] == 'succeeded', item['workflow']
@@ -95,6 +107,7 @@ def test_unique_strict_homophone_with_no_spoken_due_is_automatic(pilot, tmp_path
 
 
 def test_duplicate_commands_in_same_recording_require_review(pilot, tmp_path):
+    """Require review for duplicate commands in one recording."""
     clause = '请李晓峰检查设备电源'
     lab = setup_live(pilot, tmp_path, plan_factory=lambda _: plan(
         action('检查设备电源', clause), action('检查设备电源', clause)))
@@ -104,6 +117,7 @@ def test_duplicate_commands_in_same_recording_require_review(pilot, tmp_path):
 
 
 def test_no_deadline_merge_preserves_deliverable_and_original_location(pilot, tmp_path):
+    """Merge a deliverable without losing location or inventing a deadline."""
     lab = setup_live(pilot, tmp_path, plan_factory=lambda text: plan(
         action('检查设备电源', text), action('提交记录', text, person=None)))
     item = speak(lab, '李晓峰到东区检查设备电源并提交记录。')
@@ -115,6 +129,7 @@ def test_no_deadline_merge_preserves_deliverable_and_original_location(pilot, tm
 
 @pytest.mark.parametrize('full_title', [True, False])
 def test_direct_reminder_to_complete_specific_task_can_have_no_deadline(pilot, tmp_path, full_title):
+    """Dispatch a specific direct reminder without requiring an unspoken deadline."""
     source = '提醒李晓锋完成锁屏测试'
     lab = setup_live(pilot, tmp_path, plan_factory=lambda text: plan(
         action(text if full_title else '完成锁屏测试', text, person='李晓锋')))
@@ -138,6 +153,7 @@ def test_direct_reminder_to_complete_specific_task_can_have_no_deadline(pilot, t
     ('提醒李晓峰完成任务', '李晓峰', None),
 ])
 def test_reminder_does_not_bypass_review(pilot, tmp_path, source, person, due):
+    """Keep vague, ambiguous, indirect, or negated reminders in review without tasks or outboxes."""
     lab = setup_live(pilot, tmp_path, plan_factory=lambda text: plan(action(text, text, person=person, due=due)))
     item = speak(lab, source)
     assert item['workflow']['state'] == 'needs_attention'
@@ -160,6 +176,7 @@ def test_reminder_does_not_bypass_review(pilot, tmp_path, source, person, due):
     ('叫李晓峰检查电源；通知李晓峰清点物料', [('检查电源', '李晓峰'), ('清点物料', '李晓峰')], ['检查电源', '清点物料']),
 ])
 def test_grounded_colloquial_commands_share_the_no_deadline_rule(pilot, tmp_path, source, specs, titles):
+    """Apply no-deadline rules to grounded colloquial commands and preserve their titles."""
     evidence = source.split('；') if '；' in source else [source] * len(specs)
     lab = setup_live(pilot, tmp_path, plan_factory=lambda _: plan(*[
         action(title, text, person=person) for (title, person), text in zip(specs, evidence)]))
@@ -180,6 +197,7 @@ def test_grounded_colloquial_commands_share_the_no_deadline_rule(pilot, tmp_path
     ('让他检查电源', '检查电源', None, 'PERSON_RESOLUTION_REQUIRED'),
 ])
 def test_colloquial_wrappers_cannot_fill_missing_business_facts(pilot, tmp_path, source, title, person, code):
+    """Keep missing business facts unresolved despite colloquial command wrappers."""
     lab = setup_live(pilot, tmp_path, plan_factory=lambda text: plan(action(title, text, person=person)))
     item = speak(lab, source)
     assert item['workflow']['state'] == 'needs_attention'
@@ -189,6 +207,7 @@ def test_colloquial_wrappers_cannot_fill_missing_business_facts(pilot, tmp_path,
 
 
 def test_grounded_no_deadline_does_not_require_model_deadline_field(pilot, tmp_path):
+    """Allow grounded no-deadline work despite a model-reported missing deadline."""
     lab = setup_live(pilot, tmp_path, plan_factory=lambda text: plan(
         {**action('检查电源', text), 'missing_fields': ['due_text']}, attention=True))
     item = speak(lab, '帮我通知李晓峰检查电源')
@@ -198,6 +217,7 @@ def test_grounded_no_deadline_does_not_require_model_deadline_field(pilot, tmp_p
 
 
 def test_preselected_employee_can_supply_an_omitted_subject(pilot):
+    """Use an explicitly preselected employee when the source omits its subject."""
     from test_directory_recipient_author import directory_client, flow, selected
 
     client, people = directory_client(pilot)
@@ -220,6 +240,7 @@ def test_preselected_employee_can_supply_an_omitted_subject(pilot):
     ('让李晓峰明天下午3点开始检查电源', '检查电源', 'direct', '明天下午3点', 'RECORDING_SCHEDULE_UNSUPPORTED'),
 ])
 def test_combined_intent_and_time_boundaries(pilot, tmp_path, source, title, speech, due, result):
+    """Enforce intent and scheduling boundaries while preserving valid soft timing and corrections."""
     lab = setup_live(pilot, tmp_path, plan_factory=lambda text: plan(
         {**action(title, text, due=due), 'speech_act': speech}))
     item = speak(lab, source)
@@ -236,6 +257,7 @@ def test_combined_intent_and_time_boundaries(pilot, tmp_path, source, title, spe
 
 
 def test_comma_separated_distinct_employees_keep_their_tasks(pilot, tmp_path):
+    """Bind comma-separated tasks to their distinct employees."""
     first, second = '叫李晓峰检查电源', '请安装部王志明清点物料'
     lab = setup_live(pilot, tmp_path, plan_factory=lambda _: plan(
         action('检查电源', first),
@@ -252,6 +274,7 @@ def test_comma_separated_distinct_employees_keep_their_tasks(pilot, tmp_path):
     ('明天下午3点', '，不设截止时间', 'DUE_CONFLICT'),
 ])
 def test_deadline_review_reports_past_or_conflicting_time(pilot, tmp_path, due, suffix, code):
+    """Report past or conflicting deadlines without dispatching tasks."""
     lab = setup_live(pilot, tmp_path, plan_factory=lambda text: plan(action('检查电源', text, due=due)))
     item = speak(lab, f'请李晓峰{due}检查电源{suffix}')
     assert item['workflow']['code'] == code, item['workflow']
@@ -260,6 +283,7 @@ def test_deadline_review_reports_past_or_conflicting_time(pilot, tmp_path, due, 
 
 @pytest.mark.parametrize('model_echo', [None, '不设截止时间'])
 def test_spoken_post_name_politeness_and_no_due(pilot, tmp_path, model_echo):
+    """Remove post-name politeness while preserving explicit no-deadline semantics."""
     lab = setup_live(pilot, tmp_path, plan_factory=lambda text: plan(
         {**action('检查设备电源并提交记录', text, due=model_echo), 'no_due':True}))
     item = speak(lab, '李晓峰，麻烦你检查设备电源并提交记录，不设截止时间。')
@@ -269,6 +293,7 @@ def test_spoken_post_name_politeness_and_no_due(pilot, tmp_path, model_echo):
 
 
 def test_deadline_correction_keeps_action_and_creates_one_task(pilot, tmp_path):
+    """Apply an explicit deadline correction to one task without losing its action title."""
     due='后天下午三点前'
     lab = setup_live(pilot,tmp_path,plan_factory=lambda text:plan(
         {**action('检查设备电源，后天下午三点前完成',text,due=due),'speech_act':'correction'}))
@@ -280,6 +305,7 @@ def test_deadline_correction_keeps_action_and_creates_one_task(pilot, tmp_path):
 
 
 def test_asr_joined_negation_and_correction_cannot_create_task(pilot,tmp_path):
+    """Block joined negation and correction rather than creating a task."""
     lab=setup_live(pilot,tmp_path,plan_factory=lambda text:plan(
         action('检查设备电源',text),{**action('修改期限',text,due='后天下午三点前'),'category':'update'}))
     item=speak(lab,'李晓峰，检查设备电源，明天上午不改成后天下午三点前。')
@@ -288,6 +314,7 @@ def test_asr_joined_negation_and_correction_cannot_create_task(pilot,tmp_path):
 
 
 def test_model_evidence_diagnostics_keep_public_code_and_hide_values(caplog):
+    """Expose safe evidence diagnostics without logging ungrounded field values."""
     from app.voice_model import ModelError,validate
     import json
 
@@ -306,6 +333,7 @@ def test_model_evidence_diagnostics_keep_public_code_and_hide_values(caplog):
     (['会议名称','会议地点或形式'], 'needs_attention'),
 ])
 def test_named_meeting_assignment_separates_execution_details(pilot,tmp_path,missing,expected):
+    """Allow delegated meeting details while retaining essential identity and task checks."""
     source='李晓峰，安排项目协调会并发会议安排，明天上午，不，改成后天下午三点前。'
     lab=setup_live(pilot,tmp_path,plan_factory=lambda text:plan({
         **action('安排项目协调会并发会议安排，改成后天下午三点前',text,due='后天下午三点前'),
@@ -324,6 +352,7 @@ def test_named_meeting_assignment_separates_execution_details(pilot,tmp_path,mis
 
 @pytest.mark.parametrize('person,success',[('王志明',False),('李晓峰',True)])
 def test_shared_no_deadline_marker_preserves_atomic_batch(pilot,tmp_path,person,success):
+    """Apply a shared no-deadline marker atomically and hold ambiguous-recipient batches."""
     first='李晓峰负责检查设备电源'
     second=person+'清点备用物料'
     lab=setup_live(pilot,tmp_path,plan_factory=lambda _:plan(
@@ -341,6 +370,7 @@ def test_shared_no_deadline_marker_preserves_atomic_batch(pilot,tmp_path,person,
 
 
 def test_fixed_period_still_requires_same_name_selection(pilot,tmp_path):
+    """Require same-name selection before dispatching a fixed-period deadline at 17:00."""
     source='王志明明天下午检查设备电源。'
     candidate=action('检查设备电源',source,person='王志明',due='明天下午')
     candidate['missing_fields']=['due_text']
@@ -368,6 +398,7 @@ def test_fixed_period_still_requires_same_name_selection(pilot,tmp_path):
  ('李晓峰负责跟进空调维修并反馈结果。','负责跟进空调维修并反馈结果',[]),
 ])
 def test_bounded_delegated_details_do_not_block_grounded_assignment(pilot,tmp_path,source,title,missing):
+    """Allow bounded delegated details without blocking grounded no-deadline work."""
     candidate=action(title,source);candidate['missing_fields']=missing
     lab=setup_live(pilot,tmp_path,plan_factory=lambda _:plan(candidate,attention=bool(missing)))
     item=speak(lab,source)
@@ -385,6 +416,7 @@ def test_bounded_delegated_details_do_not_block_grounded_assignment(pilot,tmp_pa
 ])
 def test_result_followup_links_to_unique_preceding_task_and_replay_is_atomic(
         pilot,tmp_path,separator,followup,missing):
+    """Persist a follow-up link to its unique preceding task without duplicate work on replay."""
     first='李晓峰负责检查设备电源'
     second='陈宇'+followup
     source=f'{first}{separator}{second}都不设期限。'
@@ -403,6 +435,7 @@ def test_result_followup_links_to_unique_preceding_task_and_replay_is_atomic(
     from app.service import unpack
     with Session() as db:
         persisted=unpack(db.get(Record,item['instruction']['input_id']))['actions']
+    # Assert persisted antecedent provenance so later replay cannot silently rebind the follow-up task.
     context=persisted[1]['result_context']
     assert context['antecedent_action_index']==1
     assert context['antecedent_title']==persisted[0]['title']
@@ -422,6 +455,7 @@ def test_result_followup_links_to_unique_preceding_task_and_replay_is_atomic(
 ])
 def test_result_followup_refuses_missing_or_conflicting_context(
         pilot,tmp_path,first_title,second_title,missing,person,code):
+    """Reject follow-ups with missing, conflicting, or unresolved antecedent context."""
     second=person+second_title
     later={**action(second_title,second,person=person),'missing_fields':missing}
     first='李晓峰负责'+first_title if first_title else None

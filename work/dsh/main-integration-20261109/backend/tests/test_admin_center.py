@@ -20,6 +20,7 @@ P = '/api/v1/demo-mvp'
 
 
 def grant(pilot, *, enabled=True):
+    """Create or update the synthetic admin grant bound to the current owner, instance, and scope."""
     from app.models import Record, Session, now
     from app.demo_mvp import ORG, canonical
     from app.personal_auth import policy
@@ -44,6 +45,7 @@ def grant(pilot, *, enabled=True):
 
 @pytest.fixture
 def admin(pilot):
+    """Return the pilot and its logged-in client with an enabled synthetic admin grant."""
     client, _ = pilot.login()
     grant(pilot)
     return pilot, client
@@ -51,6 +53,7 @@ def admin(pilot):
 
 def make_task(pilot, client, assignee='employee-a', title='合成本人设备检查'):
     # Task lifecycle tests explicitly authorize their synthetic recipients.
+    """Authorize synthetic recipients, confirm a draft, and return the resulting task identifier."""
     from app.admin_center import _policy_row
     from app.models import Session
     for identifier in ('employee-a', 'employee-b', 'employee-c'):
@@ -70,10 +73,12 @@ def make_task(pilot, client, assignee='employee-a', title='合成本人设备检
 
 
 def member(items, identifier):
+    """Return the member projection with the requested identifier."""
     return next(item for item in items if item['id'] == identifier)
 
 
 def test_admin_session_requires_grant_and_owner(pilot):
+    """Verify admin access requires a logged-in owner and a valid enabled admin grant."""
     from app.admin_center import Problem, _admin
     from app.models import Session
     client = pilot.client()
@@ -95,6 +100,7 @@ def test_admin_session_requires_grant_and_owner(pilot):
 
 
 def test_members_policy_blocks_assignment_and_supports_keep(admin):
+    """Verify disabling needs a handover choice and keep mode preserves tasks while blocking new assignment."""
     pilot, client = admin
     task_id = make_task(pilot, client)
     listing = ok(client.get(A + '/members'))
@@ -132,6 +138,7 @@ def test_members_policy_blocks_assignment_and_supports_keep(admin):
 
 
 def test_handover_reassigns_only_open_tasks(admin):
+    """Verify disabling with reassignment moves the open task to the selected enabled member."""
     pilot, client = admin
     task_id = make_task(pilot, client)
     listing = ok(client.get(A + '/members'))
@@ -148,6 +155,7 @@ def test_handover_reassigns_only_open_tasks(admin):
 
 
 def test_member_viewer_is_not_assignable_and_bulk_is_atomic(admin):
+    """Verify viewer restrictions, bulk disabling, and protection of the owner's policy."""
     pilot, client = admin
     listing = ok(client.get(A + '/members'))
     item = member(listing['items'], 'employee-b')
@@ -167,6 +175,7 @@ def test_member_viewer_is_not_assignable_and_bulk_is_atomic(admin):
 
 
 def test_tasks_are_scoped_and_read_only(admin):
+    """Verify admin task projections are read-only and hide another organization's tasks."""
     pilot, client = admin
     task_id = make_task(pilot, client)
     listing = ok(client.get(A + '/tasks?days=7&status=open&query=设备'))
@@ -188,11 +197,13 @@ def test_tasks_are_scoped_and_read_only(admin):
 
 
 def test_dispatch_quality_first_outcome_and_notification_are_independent(admin):
+    """Verify outcome metrics exclude unsuitable rows and count notification failure separately."""
     pilot, client = admin
     from app.models import Record, Session, now
     from app.demo_mvp import ORG, canonical
     with Session() as db:
         def add(kind, data, dedup=None):
+            """Insert and flush a synthetic record with the business source marker, returning the row."""
             row = Record(organization_id=ORG, kind=kind, dedup=dedup, version=1,
                          created_at=now(), data=canonical({'source_kind': 'demo_mvp', **data}))
             db.add(row); db.flush(); return row
@@ -240,6 +251,7 @@ def test_dispatch_quality_first_outcome_and_notification_are_independent(admin):
 
 
 def test_storage_cleanup_protects_linked_and_audio(admin):
+    """Verify revision-checked cleanup removes expired temporary files while preserving linked files and audio."""
     pilot, client = admin
     from app.models import Record, Session, now
     from app.demo_mvp import ORG, canonical
@@ -254,10 +266,12 @@ def test_storage_cleanup_protects_linked_and_audio(admin):
     for name in (linked_name, staged_name, audio_name):
         (folder / name).write_bytes(b'x' * 32)
     orphan.write_bytes(b'y' * 16)
+    # Age the orphan beyond one day so it qualifies for cleanup rather than remaining protected.
     old = time.time() - 90000
     os.utime(orphan, (old, old))
     with Session() as db:
         def add(kind, data, dedup=None):
+            """Insert and flush a synthetic record with the business source marker, returning the row."""
             row = Record(organization_id=ORG, kind=kind, dedup=dedup, version=1,
                          created_at=now(), data=canonical({'source_kind': 'demo_mvp', **data}))
             db.add(row); db.flush(); return row
@@ -284,6 +298,7 @@ def test_storage_cleanup_protects_linked_and_audio(admin):
     assert any(item['state'] == 'staged' for item in eligible)
     staged = next(item for item in value['items'] if item['state'] == 'staged')
     revision = value['cleanup']['revision']
+    # Cleanup must reject an obsolete inventory revision before deleting any candidate.
     wrong = client.post(A + '/storage/cleanup', json={'ids': [staged['id']], 'revision': '0' * 64})
     assert wrong.status_code == 409 and wrong.json()['error']['code'] == 'ADMIN_STORAGE_CHANGED'
     result = ok(client.post(A + '/storage/cleanup', json={
@@ -298,6 +313,7 @@ def test_storage_cleanup_protects_linked_and_audio(admin):
 
 
 def test_storage_recheck_rejects_concurrent_link(admin):
+    """Verify linking an attachment after cleanup planning invalidates deletion and preserves its file."""
     pilot, client = admin
     from app.models import Record, Session, now
     from app.demo_mvp import ORG, canonical
@@ -317,6 +333,7 @@ def test_storage_recheck_rejects_concurrent_link(admin):
     revision = value['cleanup']['revision']
     with Session() as db:
         row = db.get(Record, identifier)
+        # Simulate linking between preview and apply; cleanup must recheck current state.
         item = json.loads(row.data); item['state'] = 'linked'
         row.data = canonical(item); row.version += 1; db.commit()
     response = client.post(A + '/storage/cleanup', json={'ids': [identifier], 'revision': revision})
@@ -325,6 +342,7 @@ def test_storage_recheck_rejects_concurrent_link(admin):
 
 
 def test_admin_records_pass_personal_state_validation(admin):
+    """Verify admin grants, policies, settings, and audit records pass the real state validator."""
     pilot, client = admin
     make_task(pilot, client)
     listing = ok(client.get(A + '/members'))
@@ -345,6 +363,7 @@ def test_admin_records_pass_personal_state_validation(admin):
 
 
 def test_settings_audit_and_csv(admin):
+    """Verify versioned settings enforce approval, emit audit, and retain member CSV export."""
     pilot, client = admin
     value = ok(client.get(A + '/settings'))
     assert value['version'] == 0 and value['editable']['notifications'] is False

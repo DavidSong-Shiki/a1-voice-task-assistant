@@ -1,5 +1,6 @@
-"""Opt-in browser bridge: real local FastAPI/SQLite, synthetic login and model.
-
+"""Opt-in employee workbench preview using local FastAPI and SQLite.
+Synthetic employee fixtures seed tasks, directory members, and editable drafts.
+Login and model behavior remain synthetic.
 Run explicitly with pytest -s; stop through POST /__stop. Never production.
 External HTTP transports are disabled by the personal-pilot fixture.
 """
@@ -16,6 +17,7 @@ from test_employee_owner import employee
 
 
 def test_browser_bridge(employee, tmp_path):
+    """Seed employee tasks and drafts, then serve an opt-in synthetic workbench preview."""
     pilot=employee['pilot']
     from app import demo_mvp as m
     from app.models import Record, Session
@@ -41,11 +43,14 @@ def test_browser_bridge(employee, tmp_path):
     from app.admin_center import _save_policy, _cfg_scope
     names=['陈晓','林悦','周宁','许安','沈禾','陆川','苏晴','程远','顾言','江月','叶舟','唐可','方旭','温岚','韩星']
     class PreviewDirectory:
+        """Supply synthetic preview members while reporting the directory evidence used by the app."""
         evidence_kind='dingtalk_readonly'
         organization_id=pilot.cfg['organization_id']
         async def children(self,parent):
+            """Return the single preview department beneath the root."""
             return [{'dept_id':2,'parent_id':1,'name':'演示团队'}] if parent=='1' else []
         async def members(self,department,cursor):
+            """Return the owner, peer, and named preview employees in one complete page."""
             return {'list':[{'userid':pilot.cfg['owner_user_id'],'name':'合成本人'},{'userid':'OTHER-SYNTHETIC-USER','name':'其他合成员工'}]+[{'userid':f'PREVIEW-EMPLOYEE-{i:02d}','name':name} for i,name in enumerate(names)],'has_more':False}
     asyncio.run(directory.sync(PreviewDirectory()))
     now=datetime.now(timezone.utc)
@@ -90,10 +95,13 @@ def test_browser_bridge(employee, tmp_path):
     events = []
 
     class Handler(BaseHTTPRequestHandler):
+        """Serve built preview assets and forward requests to the isolated test application."""
         def log_message(self, *_):
+            """Suppress the HTTP server access log for this synthetic preview."""
             pass
 
         def respond(self, status, body, content_type='application/json'):
+            """Write a complete uncached response with the supplied body and headers."""
             self.send_response(status)
             self.send_header('Content-Type', content_type)
             self.send_header('Content-Length', str(len(body)))
@@ -102,6 +110,7 @@ def test_browser_bridge(employee, tmp_path):
             self.wfile.write(body)
 
         def do_GET(self):
+            """Serve preview assets, evidence, or an API response according to the request path."""
             path = urlsplit(self.path).path
             if path == '/__evidence':
                 self.respond(200, json.dumps({'requests': events, 'model_calls': len(lab['calls']),
@@ -112,6 +121,7 @@ def test_browser_bridge(employee, tmp_path):
                 return
             relative = unquote(path).removeprefix('/leader/').removeprefix('/employee/').lstrip('/')
             target = (root / relative).resolve()
+            # Resolve before containment checking so encoded traversal cannot escape the build root.
             if not target.is_relative_to(root.resolve()):
                 self.respond(403, b'{}')
                 return
@@ -125,22 +135,28 @@ def test_browser_bridge(employee, tmp_path):
             self.respond(200, content, mimetypes.guess_type(target.name)[0] or 'application/octet-stream')
 
         def do_POST(self):
+            """Handle preview controls or forward a POST request to the test application."""
             if self.path == '/__stop':
                 self.respond(200, b'{"stopped":true}')
+                # Shutdown must run outside the serving thread to avoid waiting on itself.
                 threading.Thread(target=server.shutdown, daemon=True).start()
                 return
             self.api()
 
         def do_PUT(self):
+            """Forward a PUT request to the isolated test application."""
             self.api()
 
         def do_PATCH(self):
+            """Forward a PATCH request to the isolated test application."""
             self.api()
 
         def do_DELETE(self):
+            """Forward a DELETE request to the isolated test application."""
             self.api()
 
         def api(self):
+            """Forward an API request under the shared client lock and record its response status."""
             if not self.path.startswith('/api/'):
                 self.respond(404, b'{}')
                 return
@@ -148,6 +164,7 @@ def test_browser_bridge(employee, tmp_path):
             headers = {'Content-Type': self.headers.get('Content-Type', 'application/json')}
             if self.headers.get('X-A1-Filename'):
                 headers['X-A1-Filename']=self.headers['X-A1-Filename']
+            # Serialize preview session renewal with the request that uses the refreshed cookies.
             with lock:
                 # Renew only the isolated synthetic preview session before it expires.
                 if client.get('/api/v1/auth/session').status_code==401:

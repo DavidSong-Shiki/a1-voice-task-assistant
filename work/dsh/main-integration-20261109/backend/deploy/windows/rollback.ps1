@@ -1,3 +1,9 @@
+<#
+.SYNOPSIS
+    Restore a verified previous application tree.
+.DESCRIPTION
+    Uses release-lib.ps1 and release_tool.py with the release audit manifest. Drain the sender before swapping directories and preserve current business state and original task settings.
+#>
 param([Parameter(Mandatory=$true)][ValidatePattern('^[a-z0-9-]{3,40}$')][string]$ReleaseId)
 . (Join-Path $PSScriptRoot 'release-lib.ps1')
 $stamp=(Get-Date).ToString('yyyyMMddTHHmmssfff')+'-'+[Guid]::NewGuid().ToString('N').Substring(0,8)
@@ -37,6 +43,7 @@ try {
     $stage='gate'
     Remove-EmptyGate $c
     $stage='swap'; $exitCode=3
+    # Preserve the current code tree for compensation before activating the retained previous tree.
     [IO.Directory]::Move($c.app_root,$moved); $currentMoved=$true
     [IO.Directory]::Move($prev,$c.app_root); $previousMoved=$true
     Invoke-Tool -Arguments @('verify-tree','--root',$c.app_root,'--manifest',$manifest,'--ignore-pycache') | Out-Null
@@ -55,6 +62,7 @@ try {
     $failureStage=$stage
     Write-Status ('MANUAL_ROLLBACK_FAILED: ' + (Get-SafeReason $_)) -Recovery
     try {
+        # If rollback itself fails after moving code, restore the pre-rollback tree by whole-directory renames.
         if ($currentMoved) {
             $recoveryStage='drain'
             Wait-WorkerStopped $c

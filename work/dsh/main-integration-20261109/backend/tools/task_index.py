@@ -1,14 +1,9 @@
 #!/usr/bin/env python3
-"""Check or rebuild task_index against task/task_request records.
-
-check (default) is read-only and prints JSON counts only: records scanned,
-index rows, missing rows, extra rows and mismatched rows per column.  It exits 1
-on drift and 2 when the index is not installed or the database is unusable.
-
-rebuild --apply installs task_index/triggers when needed and repopulates it in
-500-row BEGIN IMMEDIATE batches.  Rebuild is idempotent: rows already equal are
-not rewritten.  Without --apply it only reports what would be written/removed.
-"""
+"""Check or rebuild task_index against task/task_request records using app.task_index.
+Check defaults to read-only JSON counts: scanned/index rows, missing, extra and column mismatches.
+Exit 1 on drift and 2 for a missing index or unusable database.
+Rebuild --apply installs missing index/triggers and repopulates in 500-row BEGIN IMMEDIATE batches.
+Equal rows are not rewritten; without --apply report planned writes and removals only."""
 from __future__ import annotations
 
 import argparse
@@ -58,6 +53,7 @@ class RecordDataError(Exception):
 
 
 def parse_data(data):
+    """Decode a task data object or raise a dedicated record-data error."""
     try:
         value = json.loads(data)
     except (TypeError, ValueError) as exc:
@@ -68,12 +64,14 @@ def parse_data(data):
 
 
 def index_installed(conn):
+    """Return whether the database contains the task_index table."""
     return conn.execute(
         "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'task_index'"
     ).fetchone() is not None
 
 
 def iter_records(conn, batch_size):
+    """Yield task record batches in primary-key order."""
     after = ''
     while True:
         rows = conn.execute(_SELECT_RECORDS, (after, batch_size)).fetchall()
@@ -84,17 +82,20 @@ def iter_records(conn, batch_size):
 
 
 def load_index(conn):
+    """Return indexed task rows keyed by record ID."""
     rows = conn.execute(f'SELECT {_COLUMN_LIST} FROM task_index').fetchall()
     return {row[0]: dict(zip(COLUMNS, row)) for row in rows}
 
 
 def marks_installed(conn):
+    """Return whether the database contains per-user archive marks."""
     return conn.execute(
         "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'task_archive_marks'"
     ).fetchone() is not None
 
 
 def load_marks(conn):
+    """Return archive timestamps keyed by record and user, or None if the table is absent."""
     if not marks_installed(conn):
         return None
     rows = conn.execute(
@@ -163,6 +164,7 @@ def inspect_drift(conn, batch_size):
 
 
 def check(conn, batch_size):
+    """Return drift counts and the appropriate success, drift or missing-schema exit status."""
     if not index_installed(conn):
         return {'installed': False, 'ok': False, 'error': 'task_index is not installed'}, 2
     report = {'installed': True, **inspect_drift(conn, batch_size)}
@@ -173,12 +175,14 @@ def check(conn, batch_size):
 
 
 def count_records(conn):
+    """Count task and task-request source records."""
     return conn.execute(
         "SELECT COUNT(*) FROM records WHERE kind IN ('task', 'task_request')"
     ).fetchone()[0]
 
 
 def rebuild_dry_run(conn, batch_size):
+    """Report planned index and archive-mark changes without writing."""
     if not index_installed(conn):
         records = count_records(conn)
         return {'installed': False, 'records': records,
@@ -209,6 +213,7 @@ def apply_batches(conn, batch_size):
             existing_rows = conn.execute(
                 _SELECT_EXISTING.format(', '.join('?' for _ in ids)), ids
             ).fetchall()
+            # Compare full stored tuples so repeated rebuilds leave already-correct rows untouched.
             existing = {row[0]: row for row in existing_rows}
             updates = []
             for record_id, org, kind, data, created_at in rows:
@@ -226,6 +231,7 @@ def apply_batches(conn, batch_size):
         written += len(updates)
         batches += 1
         after = rows[-1][0]
+    # Remove orphaned index rows in a separate short write transaction after the batched upserts.
     conn.execute('BEGIN IMMEDIATE')
     try:
         removed = conn.execute(_DELETE_ORPHANS).rowcount
@@ -237,6 +243,7 @@ def apply_batches(conn, batch_size):
 
 
 def rebuild(conn, batch_size, apply):
+    """Preview rebuilding or apply bounded index repairs and archive-mark synchronization."""
     if not apply:
         return {'mode': 'rebuild-dry-run', **rebuild_dry_run(conn, batch_size)}, 0
     ensure_task_index(conn)
@@ -258,6 +265,7 @@ def rebuild(conn, batch_size, apply):
 
 
 def main(argv=None):
+    """Open the explicit database in the selected access mode and report check or rebuild results."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('command', nargs='?', default='check',
                         choices=('check', 'rebuild'),

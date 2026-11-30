@@ -1,4 +1,8 @@
-"""Synthetic SQLite/media acceptance for the offline purge; no HTTP or delivery."""
+"""Test offline people-task purging with linked synthetic SQLite records and media.
+Temporary schemas, selected/unrelated graphs, and injected failures exercise plan and apply.
+Refused operations must preserve source bytes; successful purges retain audit evidence.
+No HTTP or external delivery is used.
+"""
 import hashlib
 import importlib.util
 import json
@@ -18,16 +22,19 @@ spec.loader.exec_module(purge)
 
 
 def sha(path):
+    """Return the file SHA-256 digest for preservation comparisons."""
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
 def add(db, identifier, kind, value, org='org'):
+    """Insert a synthetic record with stable version and timestamp."""
     db.execute('INSERT INTO records VALUES (?,?,?,?,?,?,?)',
                (identifier, org, kind, None, json.dumps(value), 1, '2026-11-30T00:00:00+00:00'))
 
 
 @pytest.fixture
 def fixture(tmp_path, state):
+    """Build selected and unrelated graphs with indexes, executions, and media."""
     from app.models import Base
     database = tmp_path / 'app.sqlite'
     engine = create_engine('sqlite:///' + str(database))
@@ -82,6 +89,7 @@ def fixture(tmp_path, state):
 
 
 def run(fixture, *extra, apply=False, out_name='plan.json'):
+    """Invoke purge with fixture paths and return its exit code and optional JSON plan."""
     database, state = fixture
     out = state / out_name
     args = ['--database', str(database), '--state-dir', str(state), '--person-id', 'person', '--out', str(out)]
@@ -92,11 +100,13 @@ def run(fixture, *extra, apply=False, out_name='plan.json'):
 
 
 def content(database):
+    """Return raw database rows keyed by record ID for exact comparisons."""
     with sqlite3.connect(database) as db:
         return {row[0]: row for row in db.execute('SELECT * FROM records')}
 
 
 def unchanged(fixture, action):
+    """Run a refused operation and assert unchanged database and media bytes."""
     before = sha(fixture[0])
     files = {p.name: p.read_bytes() for p in (fixture[1] / 'media').iterdir()}
     code, plan = action()
@@ -109,6 +119,7 @@ def unchanged(fixture, action):
 
 @pytest.mark.parametrize('missing_media', [False, True])
 def test_apply_purges_all_linked(fixture, missing_media):
+    """Purge the selected linked graph and indexes while preserving unrelated rows and media."""
     if missing_media:
         (fixture[1] / 'media' / 'selected.bin').unlink()
     code, plan = run(fixture, apply=True)
@@ -129,6 +140,7 @@ def test_apply_purges_all_linked(fixture, missing_media):
 
 
 def test_audit_kept_and_written(fixture):
+    """Retain the original audit and append a purge audit tied to the plan digest."""
     old = content(fixture[0])['audit-original-1']
     code, plan = run(fixture, apply=True)
     assert code == 0
@@ -144,6 +156,7 @@ def test_audit_kept_and_written(fixture):
 
 
 def test_audit_passes_startup_provenance(fixture):
+    """Write audit provenance and actor details accepted by the startup provenance rule."""
     assert run(fixture, apply=True)[0] == 0
     data = next(json.loads(r[4]) for r in content(fixture[0]).values()
                 if r[2] == 'audit' and r[0] != 'audit-original-1')
@@ -160,6 +173,7 @@ def test_audit_passes_startup_provenance(fixture):
 
 @pytest.mark.parametrize('reverse_link', [False, True])
 def test_source_ref_only_recording_purged(fixture, reverse_link):
+    """Purge source_ref-linked recording media with or without a reverse link."""
     with sqlite3.connect(fixture[0]) as db:
         db.execute("UPDATE records SET data=? WHERE id='input-selected-1'",
                    (json.dumps({'source_ref': 'local-recording:recording-selected-1'}),))
@@ -177,6 +191,7 @@ def test_source_ref_only_recording_purged(fixture, reverse_link):
 
 
 def test_recording_link_conflict_blocks(fixture):
+    """Reject conflicting recording links without changing database or media."""
     with sqlite3.connect(fixture[0]) as db:
         add(db, 'recording-conflict-1', 'leader_recording', {})
         db.execute("UPDATE records SET data=? WHERE id='input-selected-1'",
@@ -187,6 +202,7 @@ def test_recording_link_conflict_blocks(fixture):
 
 
 def test_minutes_policy_reservation_purged(fixture):
+    """Purge linked minutes, policy events, and reservations while preserving unrelated policies."""
     linked = [
         ('minutes-selected-1', 'mvp_minutes_import', {'input_id': 'input-selected-1'}),
         ('policy-selected-1', 'mvp_policy_event', {'input_id': 'input-selected-1'}),
@@ -214,6 +230,7 @@ def test_minutes_policy_reservation_purged(fixture):
 
 
 def test_unrelated_task_untouched(fixture):
+    """Preserve unrelated records and media during an applied purge."""
     before = content(fixture[0])
     assert run(fixture, apply=True)[0] == 0
     after = content(fixture[0])
@@ -224,6 +241,7 @@ def test_unrelated_task_untouched(fixture):
 
 
 def test_dry_run_writes_nothing(fixture):
+    """Keep dry-run source bytes unchanged, including direct CLI use from another directory."""
     before = sha(fixture[0])
     files = list((fixture[1] / 'media').iterdir())
     code, plan = run(fixture)
@@ -239,6 +257,7 @@ def test_dry_run_writes_nothing(fixture):
 
 
 def test_expect_mismatch_aborts(fixture):
+    """Reject absent or mismatched expected counts without changes."""
     for suffix, extra in [('wrong', ['--expect-tasks', '3']), ('missing', [])]:
         if suffix == 'wrong':
             plan = unchanged(fixture, lambda: run(fixture, *extra, apply=True, out_name=suffix + '.json'))
@@ -248,6 +267,7 @@ def test_expect_mismatch_aborts(fixture):
 
 
 def test_mixed_input_aborts(fixture):
+    """Reject an input shared with an unselected task in plan and apply modes."""
     with sqlite3.connect(fixture[0]) as db:
         add(db, 'task-mixed-1', 'task', {'created_by': {'id': 'other'}, 'input_id': 'input-selected-1'})
     assert any(b.startswith('MIXED_INPUT') for b in run(fixture)[1]['blockers'])
@@ -255,6 +275,7 @@ def test_mixed_input_aborts(fixture):
 
 
 def test_sending_notice_aborts(fixture):
+    """Reject a selected notice currently sending in plan and apply modes."""
     with sqlite3.connect(fixture[0]) as db:
         db.execute("UPDATE records SET data=? WHERE id='notice-selected-1'", (json.dumps({'task_id': 'task-selected-1', 'state': 'sending'}),))
     assert any(b.startswith('NOTICE_SENDING') for b in run(fixture)[1]['blockers'])
@@ -262,21 +283,26 @@ def test_sending_notice_aborts(fixture):
 
 
 def test_locked_db_aborts(fixture):
+    """Reject a locked database without modifying records or media."""
     with sqlite3.connect(fixture[0]) as lock:
+        # Hold the SQLite write reservation so apply must refuse without partially purging records.
         lock.execute('BEGIN IMMEDIATE')
         plan = unchanged(fixture, lambda: run(fixture, apply=True))
         assert 'OperationalError' in plan['blockers']
 
 
 def test_media_delete_failure_reported(fixture, monkeypatch):
+    """Report media deletion failure separately after committing the database purge."""
     original = Path.unlink
     def fail(path, *args, **kwargs):
+        """Fail deletion of selected.bin only and delegate other unlink calls."""
         if path.name == 'selected.bin':
             raise PermissionError('synthetic')
         return original(path, *args, **kwargs)
     monkeypatch.setattr(Path, 'unlink', fail)
     code, plan = run(fixture, apply=True)
     assert code == 3
+    # File cleanup can fail after commit; report that failure without implying the rows were restored.
     assert plan['apply']['committed']
     assert 'task-selected-1' not in content(fixture[0])
     assert next(f for f in plan['files'] if f['path'].endswith('/selected.bin'))['status'] == 'failed'
@@ -284,6 +310,7 @@ def test_media_delete_failure_reported(fixture, monkeypatch):
 
 
 def test_out_exists_refused(fixture):
+    """Refuse an occupied output path without overwriting it or modifying the database."""
     out = fixture[1] / 'plan.json'
     out.write_text('DO NOT OVERWRITE')
     before = sha(fixture[0])
@@ -294,15 +321,18 @@ def test_out_exists_refused(fixture):
 
 
 def run_existing(fixture):
+    """Attempt apply with an already occupied plan output path."""
     return purge.main(['--database', str(fixture[0]), '--state-dir', str(fixture[1]), '--person-id', 'person', '--out', str(fixture[1] / 'plan.json'), '--apply', '--expect-tasks', '2', '--expect-requests', '1']), None
 
 
 def test_unknown_person_refused(fixture):
+    """Reject a person with no matching tasks without modifying source state."""
     plan = unchanged(fixture, lambda: run_unknown(fixture))
     assert 'NO_MATCHING_TASKS' in plan['blockers']
 
 
 def run_unknown(fixture):
+    """Run a dry plan for an unmatched person and return exit code and JSON."""
     out = fixture[1] / 'unknown.json'
     code = purge.main(['--database', str(fixture[0]), '--state-dir', str(fixture[1]), '--person-id', 'unknown', '--out', str(out)])
     return code, json.loads(out.read_text())

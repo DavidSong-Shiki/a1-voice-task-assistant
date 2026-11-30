@@ -1,4 +1,7 @@
-"""Persistent local accounts and revocable sessions; no identity provider access."""
+"""Persistent local accounts and revocable sessions used by trial authentication.
+Password login and optional loopback demo login share rate limits and session checks.
+No identity-provider access occurs here; current account versions, instance binding
+and CSRF checks determine whether a saved session remains usable."""
 from app import platform_fs as pfs
 import hashlib
 import json
@@ -21,17 +24,26 @@ DEFAULT_ACTORS=[{'subject_id':'leader','role':'leader','name':'林总','departme
  {'subject_id':'employee-b','role':'employee','name':'小王','department':'采购部'},
  {'subject_id':'employee-c','role':'employee','name':'小李','department':'仓储部'}]
 
-def sha(value):return hashlib.sha256(value.encode()).hexdigest()
-def data(row):return json.loads(row.data)
-def fail(code,status=401):raise HTTPException(status,code)
+def sha(value):
+    """Return the SHA-256 digest of a UTF-8 string for stored lookup keys."""
+    return hashlib.sha256(value.encode()).hexdigest()
+def data(row):
+    """Decode a record's JSON payload."""
+    return json.loads(row.data)
+def fail(code,status=401):
+    """Raise an authentication HTTP error with the supplied code and status."""
+    raise HTTPException(status,code)
 def new(db,kind,value,dedup=None):
+    """Insert and flush a local-auth record without committing the caller's transaction."""
     row=Record(organization_id=ORG,kind=kind,data=json.dumps(value,ensure_ascii=False),dedup=dedup);db.add(row);db.flush();return row
 
 def public_account(account):
+    """Project account identity without password or session secrets."""
     return {'id':account['subject_id'],'name':account['name'],'role':account['role'],
             'department':account.get('department'),'organization_id':ORG,'identity_kind':'local_trial_account'}
 
 def current_account(db,identifier):
+    """Return an enabled, structurally valid local account record or None."""
     row=db.get(Record,identifier)
     if not row or row.organization_id!=ORG or row.kind!='trial_account':return None
     value=data(row)
@@ -40,6 +52,7 @@ def current_account(db,identifier):
     return row
 
 def member(db,subject,*,member_scope=False):
+    """Resolve an assignable recipient through applicable delegate and directory restrictions."""
     from app.delegate_grant import assignee, check_assignee
     from app.admin_center import assignable
     # Full open: an ordinary member may assign any present, enabled directory
@@ -73,6 +86,7 @@ def member(db,subject,*,member_scope=False):
     fail('MEMBER_SELECTION_REQUIRED',422)
 
 def members(db):
+    """List available employees from the active grant, directory, roster or trial accounts."""
     from app.delegate_grant import assignee
     from app.admin_center import assignable
     allowed=assignee(db)
@@ -95,18 +109,21 @@ FAILURE_LIMIT=5
 PEER_FAILURE_LIMIT=30
 
 def _limit(db,key,at):
+    """Load a login counter, resetting its in-memory window when expired."""
     row=db.scalar(select(Record).where(Record.organization_id==ORG,Record.kind=='trial_login_limit',Record.dedup==key))
     value=data(row) if row else {'window_start':at,'failures':0}
     if at-value['window_start']>=WINDOW_SECONDS:value={'window_start':at,'failures':0}
     return row,value
 
 def _save_limit(db,row,value,key):
+    """Persist a counter with version protection or create its first record."""
     if row:
         changed=db.execute(update(Record).where(Record.id==row.id,Record.version==row.version).values(data=json.dumps(value),version=Record.version+1)).rowcount
         if not changed:db.rollback();fail('LOGIN_FAILED')
     else:new(db,'trial_login_limit',value,key)
 
 def issue_session(db,row,instance_id,*,prior_token=None,method='password',demo=None):
+    """Rotate any prior session and commit a new hashed-token session and audit."""
     account=data(row)
     if prior_token:
         old=db.scalar(select(Record).where(Record.organization_id==ORG,Record.kind=='trial_session',Record.dedup==sha(prior_token)))
@@ -122,6 +139,8 @@ def issue_session(db,row,instance_id,*,prior_token=None,method='password',demo=N
     return public_account(account),token,csrf
 
 def login(db,*,login_name,password,client_host,instance_id,prior_token=None):
+    """Authenticate a password under serialized account and network-peer rate limits."""
+    # Serialize counter reads and writes so concurrent logins cannot bypass throttling.
     db.execute(text('BEGIN IMMEDIATE'))
     normalized=username(login_name)
     identity_hash=sha(normalized or 'invalid')
@@ -156,6 +175,7 @@ def demo_configuration():
             info=os.fstat(stream.fileno())
             if not stat.S_ISREG(info.st_mode) or not pfs.private_mode(info.st_mode) or info.st_size>65536:return None
             def pairs(items):
+                """Reject duplicate JSON keys while decoding the private demo-login configuration."""
                 result={}
                 for key,value in items:
                     if key in result:raise ValueError()
@@ -177,15 +197,18 @@ def demo_configuration():
     except (OSError,ValueError,TypeError,KeyError):return None
 
 def demo_config_for_request(request):
+    """Require enabled demo configuration and an explicitly allowed request host."""
     config=demo_configuration()
     if not config or request.headers.get('host') not in {urlsplit(x).netloc for x in settings.allowed_origins}:fail('DEMO_LOGIN_DISABLED',404)
     return config
 
 def demo_account(db,identifier):
+    """Return an active account only when its identity is explicitly local-trial."""
     row=current_account(db,identifier)
     return row if row and data(row).get('identity_kind')=='local_trial' else None
 
 def demo_options(db,request):
+    """Expose display fields for configured demo options whose accounts remain active."""
     config=demo_config_for_request(request);options=[]
     for item in config['options']:
         row=demo_account(db,item['account_id'])
@@ -195,6 +218,7 @@ def demo_options(db,request):
     return options
 
 def demo_login(db,request,option_id,instance_id):
+    """Issue a rate-limited session for a configured demo option and generation."""
     config=demo_config_for_request(request)
     db.execute(text('BEGIN IMMEDIATE'))
     key='demo_peer:'+sha(request.client.host if request.client else 'unknown')
@@ -208,6 +232,7 @@ def demo_login(db,request,option_id,instance_id):
     return issue_session(db,row,instance_id,prior_token=request.cookies.get('a1_trial_session'),method='demo_quick',demo=(config['generation'],option_id))
 
 def authenticate(db,request,instance_id):
+    """Validate session revocation, expiry, account version, instance and write CSRF."""
     row=db.scalar(select(Record).where(Record.organization_id==ORG,Record.kind=='trial_session',Record.dedup==sha(request.cookies.get('a1_trial_session',''))))
     if not row:fail('AUTH_REQUIRED')
     session=data(row)
@@ -215,6 +240,7 @@ def authenticate(db,request,instance_id):
     account_row=current_account(db,session.get('account_id'))
     if not account_row:fail('AUTH_REQUIRED')
     account=data(account_row)
+    # Account changes invalidate saved sessions without requiring token enumeration.
     if account.get('auth_version')!=session.get('auth_version'):fail('AUTH_REQUIRED')
     if session.get('method')=='demo_quick':
         config=demo_configuration()
@@ -223,6 +249,7 @@ def authenticate(db,request,instance_id):
     return public_account(account)
 
 def logout(db,request):
+    """Revoke the matching saved session and commit the revocation."""
     row=db.scalar(select(Record).where(Record.organization_id==ORG,Record.kind=='trial_session',Record.dedup==sha(request.cookies.get('a1_trial_session',''))))
     if row:
         value=data(row);value['revoked']=True;row.data=json.dumps(value);row.version+=1

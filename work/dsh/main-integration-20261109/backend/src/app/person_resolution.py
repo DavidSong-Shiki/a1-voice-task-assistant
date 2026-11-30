@@ -1,7 +1,6 @@
-"""Transparent full-name evidence rules over the already-authorized local roster.
-
-No enterprise lookup or model. Suggestions never confer identity/permission.
-"""
+"""Transparent full-name evidence rules over an already-authorized local roster.
+Used by instruction compilation, selection validation and source-policy confirmation.
+No enterprise lookup or model call occurs here; suggestions never confer identity or permission."""
 import re
 from sqlalchemy import select
 from app.models import Record
@@ -9,12 +8,14 @@ from app.service import unpack
 from app import auth
 
 def department_names(person):
+    """Return department names from structured memberships or the legacy single department."""
     values=person.get('departments')
     if isinstance(values,list):return [d['name'] for d in values if isinstance(d,dict) and isinstance(d.get('name'),str)]
     return [person['department']] if isinstance(person.get('department'),str) and person['department'] else []
 
 
 def resolve(db, user, evidence, selected_task=None):
+    """Resolve source evidence and enforce delegated-recipient scope before returning candidates."""
     from app.delegate_grant import assignee
     allowed=assignee(db)
     if not allowed:
@@ -34,6 +35,7 @@ def resolve(db, user, evidence, selected_task=None):
     if result['status']=='unique' and result['selected_id'] in allowed and result['selected_id'] in scoped:
         result['candidates']=[scoped[result['selected_id']]]
         return result
+    # Do not manufacture a unique match by hiding identities outside the delegate scope.
     outside=result['status']=='unique'
     result.update(status='conflict',matched_name=None,selected_id=None,candidates=[],
                   basis=['原文指定人员超出双方授权范围' if outside else '原文人员未能唯一核验为本次授权的接收人'])
@@ -42,6 +44,7 @@ def resolve(db, user, evidence, selected_task=None):
 
 
 def resolve_people(db,user,evidence,people,selected_task):
+    """Combine exact names, attached departments and stable task references without guessing."""
     names = sorted({p['name'] for p in people if p['name'] not in ('小王','小李')}, key=lambda v:(-len(v),v))
     found = [name for name in names if name in evidence]
     result = {'provider':'local_rules_directory', 'status':'not_matched', 'matched_name':None,
@@ -104,6 +107,7 @@ def resolve_people(db,user,evidence,people,selected_task):
 
 
 def enrich(db, user, actions):
+    """Attach person resolution to action copies and remove only a matched leading actor phrase."""
     result=[]
     for original in actions:
         item=dict(original)
@@ -126,9 +130,11 @@ def enrich(db, user, actions):
 
 
 def validate_selection(db,user,action,assignee_id,selected_task=None):
+    """Revalidate evidence against the chosen assignee and return the confirmation basis."""
     from app.demo_mvp import fail
     evidence='\n'.join(action.get('evidence') or [action.get('title','')])
     result=resolve(db,user,evidence,selected_task)
+    # A previously matched name disappearing requires a fresh review, not silent rebinding.
     old=action.get('person_resolution',{})
     if old.get('matched_name') and not result.get('matched_name'):
         fail('PERSON_DIRECTORY_CHANGED_REVIEW')

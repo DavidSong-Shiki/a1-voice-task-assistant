@@ -1,4 +1,4 @@
-"""Admin-center grant of a personal 负责人 seat.
+"""Admin-center grant of a personal delegate seat.
 
 All identities, directories and audit rows are synthetic and isolated in the
 test state.  No external provider or real directory is called.
@@ -28,14 +28,17 @@ class RealDirectoryReader:
     evidence_kind = 'dingtalk_readonly'
 
     def __init__(self, corp, people):
+        """Bind the fake reader to its organization and a copied list of synthetic people."""
         self.organization_id = corp
         self.people = list(people)
 
     async def children(self, parent):
+        """Return a copied synthetic department tree for the requested parent."""
         tree = {'1': [{'dept_id': 2, 'parent_id': 1, 'name': '合成安装部'}]}
         return copy.deepcopy(tree.get(parent, []))
 
     async def members(self, department, cursor):
+        """Return one synthetic member per page with cursor metadata."""
         values = []
         if department == '2':
             values = [{'userid': userid, 'name': name, 'dept_id_list': [2], 'active': True}
@@ -55,6 +58,7 @@ def prepare_real_directory(pilot, people=None):
 
 
 def enable(client, identifier):
+    """Create an enabled member policy only when no explicit policy row exists."""
     from app.admin_center import _policy_row
     from app.models import Session
     with Session() as db:
@@ -64,11 +68,13 @@ def enable(client, identifier):
 
 
 def member(client, identifier):
+    """Fetch and return the requested member from the admin listing."""
     result = ok(client.get(A + '/members?page_size=100'))
     return next(item for item in result['items'] if item['id'] == identifier)
 
 
 def delegate_client(pilot, native):
+    """Log in as the synthetic delegate and restore the pilot owner identity afterward."""
     pilot.identity['user_id'] = native
     try:
         client, _ = pilot.login()
@@ -78,6 +84,7 @@ def delegate_client(pilot, native):
 
 
 def grant_rows(pilot):
+    """Return delegate grant rows and unpacked data for the current pilot scope."""
     from app.delegate_grant import grants
     from app.models import Session
     from app.service import unpack
@@ -86,6 +93,7 @@ def grant_rows(pilot):
 
 
 def audit_rows(name, kind='audit'):
+    """Return unpacked business or admin audit rows matching the requested event name."""
     from app.models import Record, Session
     from app.service import unpack
     key = 'action' if kind == 'admin_audit' else 'event'
@@ -95,6 +103,7 @@ def audit_rows(name, kind='audit'):
 
 
 def test_admin_grant_revoked_slot_restores_login_and_keeps_old_session_dead(admin):
+    """Verify regrant reuses the slot and restores fresh login without reviving old sessions."""
     pilot, client = admin
     ids = prepare_real_directory(pilot)
     enable(client, ids['peer1'])
@@ -153,6 +162,7 @@ def test_admin_grant_revoked_slot_restores_login_and_keeps_old_session_dead(admi
 
 
 def test_admin_grant_uses_empty_slot_and_refuses_full_slots(admin):
+    """Verify grants fill fixed slots and revoked slots remain reserved for their original members."""
     pilot, client = admin
     ids = prepare_real_directory(pilot)
     for native in ('peer1', 'peer2', 'peer3'):
@@ -196,6 +206,7 @@ def test_admin_grant_uses_empty_slot_and_refuses_full_slots(admin):
 
 
 def test_admin_grant_is_idempotent_and_rejects_stale_versions(admin):
+    """Verify replay produces one audit and stale slot versions cannot create or restore grants."""
     pilot, client = admin
     ids = prepare_real_directory(pilot)
     enable(client, ids['peer1'])
@@ -227,6 +238,7 @@ def test_admin_grant_is_idempotent_and_rejects_stale_versions(admin):
 
 
 def test_admin_grant_refuses_owner_and_non_admin(admin):
+    """Verify the owner cannot become a delegate and delegates cannot grant seats to others."""
     pilot, client = admin
     ids = prepare_real_directory(pilot)
     owner = client.post(A + '/members/' + ids[pilot.cfg['owner_user_id']] + '/delegate/grant', json={
@@ -245,6 +257,7 @@ def test_admin_grant_refuses_owner_and_non_admin(admin):
 
 
 def test_admin_grant_refuses_non_real_and_unassignable_members(admin):
+    """Verify grants require an assignable member and directory evidence marked as real."""
     pilot, client = admin
     ids = prepare_real_directory(pilot)
     ok(client.patch(A + '/members/' + ids['peer1'], json={'version': 0, 'enabled': False}))

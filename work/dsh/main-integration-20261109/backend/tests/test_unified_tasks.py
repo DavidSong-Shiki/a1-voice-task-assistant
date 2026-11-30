@@ -1,4 +1,6 @@
-"""Synthetic unified task read checks."""
+"""Check unified task list and detail projections against role-specific APIs.
+The employee and personal-pilot fixtures seed isolated tasks and delegated users;
+merged reads must preserve authorization, attention flags, and revision consistency."""
 from uuid import uuid4
 from test_employee_owner import employee
 from test_personal_pilot import pilot
@@ -6,10 +8,12 @@ from test_leader_console import ok
 URL='/api/v1/tasks'
 
 def test_list_matches_snapshot_merge(employee):
+ """Unified lists match authorized snapshot projections and prefer the received relationship for overlap."""
  c=employee['c'];own=employee['seed']();other=employee['seed'](employee['other'])
  snapshot=ok(c.get('/api/v1/leader/workbench-snapshot'))
  leader_id=ok(c.get('/api/v1/auth/session'))['user']['id']
  merged={v['id']:{**v,'relationship':'sent','sent_by_me':v.get('created_by',{}).get('id')==leader_id,'status':'pending_reply' if v['kind']!='execution' and v['status']=='open' else v['status']} for v in snapshot['outgoing']}
+ # Received projections overwrite outgoing duplicates so self-assigned tasks appear once.
  for v in snapshot['tasks']+snapshot['requests']:
   merged[v['id']]={**v,'relationship':'received','sent_by_me':v.get('created_by',{}).get('id')==leader_id,'kind':v.get('request_kind') or 'execution','status':'pending_reply' if v.get('request_kind') and v['status']=='open' else v['status']}
  response=c.get(URL);data=ok(response);items={v['id']:v for v in data['items']}
@@ -22,12 +26,14 @@ def test_list_matches_snapshot_merge(employee):
  assert response.headers['cache-control']=='no-store'
 
 def test_scope_filters(employee):
+ """Active and history scopes return expected counts and invalid scopes are rejected."""
  c=employee['c'];employee['seed']();employee['seed'](employee['other'])
  assert ok(c.get(URL+'?scope=active'))['total']==2
  assert ok(c.get(URL+'?scope=history'))['total']==0
  assert 400<=c.get(URL+'?scope=bad').status_code<500
 
 def test_detail_parity(employee):
+ """Unified details match each authorized role projection and unknown identifiers return 404."""
  c=employee['c'];own=employee['seed']();other=employee['seed'](employee['other'])
  for task,role in ((own,'employee'),(other,'leader')):
   actual=ok(c.get(URL+'/'+task['id']))['item'];expected=ok(c.get('/api/v1/'+role+'/tasks/'+task['id']))
@@ -42,11 +48,13 @@ def test_detail_parity(employee):
  assert c.get(URL+'/'+str(uuid4())).status_code==404
 
 def test_received_attention(employee):
+ """Received tasks expose consistent overdue and due-soon flags in lists and details."""
  from datetime import datetime,timedelta,timezone
  from app import demo_mvp as m
  from app.models import Record
  from app.service import unpack
  c=employee['c'];overdue=employee['seed']();soon=employee['seed']();no_due=employee['seed']()
+ # Use aware UTC timestamps so due flags compare instants rather than local clock strings.
  at=datetime.now(timezone.utc)
  with m.Session() as db:
   for task,due in ((overdue,at-timedelta(hours=1)),(soon,at+timedelta(hours=24))):
@@ -61,21 +69,25 @@ def test_received_attention(employee):
 
 
 def test_requires_session_and_read_only(employee):
+ """Unified task reads require a session and reject collection writes."""
  c=employee['c'];assert c.post(URL,json={}).status_code in (401,403,405)
  c.cookies.clear()
  assert c.get(URL).status_code==401
  assert c.post(URL,json={}).status_code in (401,403,405)
 
 def test_revision_change_409(employee,monkeypatch):
+ """A revision change during aggregation rejects the unified task response with 409."""
  from app import leader_lifecycle as life
  original=life.visible_revision;calls=[]
  def revision(*args):
+  """Inject a changed revision after the initial reads to simulate concurrent modification."""
   calls.append(1);return original(*args)+('changed' if len(calls)>2 else '')
  monkeypatch.setattr(life,'visible_revision',revision)
  response=employee['c'].get(URL)
  assert response.status_code==409 and 'TASKS_CHANGED' in response.text
 
 def test_delegate_sees_nothing_of_owner(employee,monkeypatch):
+ """A newly granted delegate cannot list or read the owner's existing task."""
  import sys
  import delegate_admin
  lab=employee['pilot'];owner_task=employee['seed']();lab.identity['user_id']='OTHER-SYNTHETIC-USER'

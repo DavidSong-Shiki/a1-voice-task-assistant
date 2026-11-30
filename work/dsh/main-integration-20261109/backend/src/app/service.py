@@ -1,4 +1,7 @@
-"""Local fixture pipeline and durable execution. Fixture parsing is never real model evidence."""
+"""Local fixture pipeline, durable execution and safe real-input projections.
+API and pipeline modules share record helpers, task materialization and execution views here.
+Fixture parsing never counts as real model evidence; keep source and organization boundaries.
+Persist send boundaries and leave uncertain executions unknown until reconciliation."""
 import json,re
 from datetime import datetime,timedelta,timezone
 from zoneinfo import ZoneInfo
@@ -7,12 +10,18 @@ from app.config import settings
 from app.models import Record,Execution,Session,uid,now
 ORG='demo-org'
 MEMBERS={'leader':'林总','employee':'小明','employee2':'小王','outsider':'访客'}
-def dump(v): return json.dumps(v,ensure_ascii=False)
-def unpack(r): return json.loads(r.data)
+def dump(v):
+    """Serialize a value as JSON while retaining Unicode characters."""
+    return json.dumps(v,ensure_ascii=False)
+def unpack(r):
+    """Decode a record's JSON data into its stored value."""
+    return json.loads(r.data)
 def record(db,kind,data,dedup=None,org=ORG):
+    """Add and flush an organization-scoped record without committing the caller's transaction."""
     r=Record(organization_id=org,kind=kind,data=dump(data),dedup=dedup); db.add(r); db.flush(); return r
 
 def due(text,at):
+    """Resolve the supported fixture deadline phrases from a trusted timezone-aware input time."""
     if not at: raise ValueError('缺少可信录入时间，请补充明确日期时间')
     d=datetime.fromisoformat(at)
     if d.tzinfo is None: raise ValueError('录入时间必须包含时区')
@@ -28,9 +37,11 @@ def due(text,at):
     return result.isoformat()
 
 def task_view(r):
+    """Project record data with its identifier, version and creation timestamp."""
     v=unpack(r); return {'id':r.id,**v,'version':r.version,'created_at':r.created_at}
 
 def fixture_actions(text):
+    """Classify fixed local test phrases into fixture actions without real model evidence."""
     if any(x in text for x in ['不对','更正','改为','不是']): return [{'intent':'unknown','speech_act':'correction','task_text':text}]
     if any(x in text for x in ['不要','不用','别给']): return [{'intent':'no_action','speech_act':'negated','task_text':text}]
     if any(x in text for x in ['如果','审批通过','等批准']): return [{'intent':'conditional','speech_act':'conditional','task_text':text}]
@@ -42,6 +53,7 @@ def fixture_actions(text):
     return [{'intent':intent,'speech_act':'direct','task_text':text,'mention':n} for n in (names or [None])]
 
 def create_input(db,text,at,scenario=None):
+    """Persist fixture actions, clarify unresolved fields and execute only ready local actions."""
     actions=[]; inp=record(db,'input',{})
     tasks=[r for r in db.scalars(select(Record).where(Record.organization_id==ORG,Record.kind=='task')) if unpack(r).get('source_kind')=='fixture']
     for index,a in enumerate(fixture_actions(text)):
@@ -70,9 +82,11 @@ def create_input(db,text,at,scenario=None):
     db.expire_all(); return task_view(db.get(Record,inp.id))
 
 def execute_pending(input_id,scenario=None):
+    """Claim ready fixture executions and persist results while fencing uncertain send outcomes."""
     with Session() as db:
         for ex in db.scalars(select(Execution).where(Execution.input_id==input_id,Execution.state=='ready')):
             if json.loads(ex.payload).get('source_kind') in ['real_readonly','real_feedback']:continue
+            # Conditional claiming prevents two workers from executing the same ready action.
             changed=db.execute(update(Execution).where(Execution.id==ex.id,Execution.state=='ready').values(state='executing',lease_owner=uid(),lease_expires=(datetime.now(timezone.utc)+timedelta(seconds=30)).isoformat(),attempts=Execution.attempts+1)).rowcount
             db.commit()
             if not changed: continue
@@ -109,9 +123,11 @@ def execute_pending(input_id,scenario=None):
         inp.data=dump(v);db.commit()
 
 def recover():
+    """Requeue expired pre-send leases while retaining post-boundary executions as unknown."""
     with Session() as db:
         rows=list(db.scalars(select(Execution).where(Execution.state=='executing',Execution.lease_expires<now())))
         for ex in rows:
+            # Lease expiry cannot establish delivery once the send boundary was crossed.
             ex.state='unknown' if ex.send_started else 'ready'; ex.lease_owner=None
         pending={ex.input_id for ex in rows};db.commit()
     with Session() as db:
@@ -120,6 +136,7 @@ def recover():
 
 
 def operation_view(ex):
+    """Return execution state, result and public task references from the durable payload."""
     payload=json.loads(ex.payload);result=json.loads(ex.result)
     return {**result,'id':ex.id,'input_id':ex.input_id,'state':ex.state,
             'attempts':ex.attempts,'intent':payload.get('intent'),
@@ -130,6 +147,7 @@ def operation_view(ex):
 
 
 def release_report_reservation(db,org,task_id):
+    """Release a completed report task's reservation only after required external sync succeeds."""
     task=db.get(Record,task_id)
     if not task or task.organization_id!=org or task.kind!='task':return
     value=unpack(task)
@@ -157,6 +175,7 @@ def materialize_real_task(db,org,action_id,payload,external_id):
 
 
 def leader_task_allowed(user_id,task_id,data):
+    """Check creator identity or explicit verified task scope for a real-readonly task."""
     import os
     if data.get('source_kind')!='real_readonly':return False
     if data.get('created_by_user_id')==user_id:return True
@@ -168,6 +187,7 @@ def leader_task_allowed(user_id,task_id,data):
 # Real input projection deliberately excludes frozen plans, private candidate identities,
 # union IDs, and model run details from the H5 response.
 def leader_input_allowed(db,row,user_id):
+    """Check sole source ownership or explicit verified input scope for a real input."""
     if row.kind!='real_input':return False
     value=unpack(row)
     creators={unpack(r).get('creator_user_id') for r in db.scalars(select(Record).where(Record.organization_id==row.organization_id,Record.kind=='source')) if unpack(r).get('file_id')==value.get('file_id')}
@@ -179,6 +199,7 @@ def leader_input_allowed(db,row,user_id):
 
 
 def aggregate_action_states(states,fallback='received'):
+    """Reduce action states using uncertainty and clarification before success or failure."""
     if 'unknown' in states:return 'unknown'
     if 'needs_clarification' in states:return 'needs_clarification'
     if 'executing' in states:return 'executing'
@@ -189,6 +210,7 @@ def aggregate_action_states(states,fallback='received'):
 
 
 def real_input_view(db,row,viewer_id=None):
+    """Project safe action results and block clarification when frozen authority has changed."""
     value=unpack(row);actions=[]
     choice_keys={'id','kind','label','department','basis','version','block_reason','assignee','due_at','status','source_kind','task_reference','created_at','latest_feedback','latest_feedback_at'}
     for saved in value.get('actions',[]):
@@ -204,6 +226,7 @@ def real_input_view(db,row,viewer_id=None):
         actions.append(action)
     creator=value.get('created_by_user_id') or (value.get('frozen',{}).get('source',{}).get('creator_user_id'))
     delegated=viewer_id is not None and viewer_id!=creator
+    # Input visibility alone cannot disclose a linked task's independently scoped feedback.
     if delegated:
         for action in actions:
             action.update(can_clarify=False,choices=[])

@@ -1,3 +1,9 @@
+"""Test HEIC/HEIF decoding and attachment permissions through the paired task APIs.
+The employee fixture supplies temporary synthetic tasks; checked-in HEIC samples
+cover orientation, embedded thumbnails, multiple images and malformed containers.
+Only valid primary images may become normalized JPEG attachments; decoder
+availability and input limits must be reflected in capabilities and rejection codes.
+"""
 from io import BytesIO
 from pathlib import Path
 
@@ -14,6 +20,7 @@ FIXTURES = Path(__file__).parent/'fixtures/heic'
 
 @pytest.mark.parametrize('extension',['heic','heif'])
 def test_heif_primary_orientation_thumbnail_and_cross_role_download(employee,extension):
+    """HEIF uploads must normalize the primary image and expose it cross-role only after commit."""
     c=employee['c']
     task=acknowledge(c,employee['seed']())
     caps=ok(c.get(E+'/attachments/capabilities'))
@@ -22,6 +29,7 @@ def test_heif_primary_orientation_thumbnail_and_cross_role_download(employee,ext
     from pillow_heif import open_heif,options
     previous=options.THUMBNAILS
     try:
+        # Expose embedded thumbnails to prove they are not treated as extra primary images.
         options.THUMBNAILS=True
         source=open_heif(raw)
         assert len(source)==1 and source.info['thumbnails'] and source.size==(1200,2400)
@@ -44,16 +52,19 @@ def test_heif_primary_orientation_thumbnail_and_cross_role_download(employee,ext
     assert downloaded.status_code==200 and downloaded.headers['Content-Type']=='image/jpeg'
     with Image.open(BytesIO(downloaded.content)) as photo:
         assert photo.format=='JPEG' and photo.size==(1024,2048) and not photo.getexif()
+        # Color positions verify the decoded orientation, which dimensions alone cannot establish.
         red=photo.getpixel((512,128))
         blue=photo.getpixel((512,1920))
         assert red[0]>200 and red[2]<30 and blue[2]>200 and blue[0]<30
 
 
 def test_heif_rejects_bad_multiple_track_and_limit(employee,monkeypatch):
+    """Malformed, multi-image, track-bearing or oversized HEIF inputs must create no attachment rows."""
     c=employee['c']
     task=employee['seed']()
     sample=(FIXTURES/'oriented-with-thumbnail.heic').read_bytes()
     multi=(FIXTURES/'multiple.heic').read_bytes()
+    # Truncation, multiple primary images and a movie track must all fail before persistence.
     for raw in (sample[:120],multi,sample+b'\x00\x00\x00\x08moov'):
         response=upload(c,E,task,data=raw,name='bad.heic')[1]
         assert response.status_code==422 and response.json()['error']['code']=='ATTACHMENT_FORMAT_INVALID'
@@ -70,6 +81,7 @@ def test_heif_rejects_bad_multiple_track_and_limit(employee,monkeypatch):
 
 
 def test_heic_capability_is_false_without_decoder(employee,monkeypatch):
+    """A missing decoder must hide HEIC capability and reject HEIC uploads as unsupported."""
     from app import task_attachments
     monkeypatch.setattr(task_attachments,'heic_decoder_available',lambda:False)
     c=employee['c']

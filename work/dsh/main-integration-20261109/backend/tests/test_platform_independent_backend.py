@@ -1,4 +1,7 @@
-"""Non-author backend review of trial state tools and Docker boundary."""
+"""Independently check trial-state tools and the Docker boundary.
+Temporary WAL databases contain synthetic business records and private identity sentinels.
+Snapshots must scrub credentials while preserving business IDs and deduplication data.
+"""
 import importlib.util
 import json
 from pathlib import Path
@@ -11,6 +14,7 @@ spec=importlib.util.spec_from_file_location('reviewed_trial_state_cli',ROOT/'too
 T=importlib.util.module_from_spec(spec);spec.loader.exec_module(T)
 
 def source(tmp_path):
+    """Create synthetic WAL state with private sentinels and return its open database and inserter."""
     root=tmp_path/'source';state=T.prepare(root)
     path=root/'data/trial.sqlite3'
     db=sqlite3.connect(path)
@@ -18,6 +22,7 @@ def source(tmp_path):
     db.execute('CREATE TABLE records(id TEXT PRIMARY KEY,organization_id TEXT,kind TEXT,dedup TEXT,data TEXT,version INTEGER,created_at TEXT)')
     db.execute('CREATE TABLE executions(id TEXT PRIMARY KEY,organization_id TEXT,input_id TEXT,state TEXT,payload TEXT,lease_owner TEXT,lease_expires TEXT,send_started INTEGER,attempts INTEGER,result TEXT)')
     def add(kind,data,dedup=None):
+        """Insert a synthetic record with the fixture organization and supplied deduplication key."""
         db.execute('INSERT INTO records VALUES(?,?,?,?,?,?,?)',(uuid4().hex,T.ORG,kind,dedup,json.dumps(data),1,'2026-10-23T00:00:00+00:00'))
     add('trial_instance',{'instance_id':state['instance_id']},'instance')
     add('trial_account',{'username':'PrivateIdentitySentinel','password_hash':'PrivateHashSentinel'},'account')
@@ -30,6 +35,7 @@ def source(tmp_path):
     return root,state,db,add
 
 def test_online_wal_snapshot_strips_identity_not_business_dedup(tmp_path):
+    """Snapshot committed WAL business data while scrubbing identities and preserving deduplication."""
     root,state,db,add=source(tmp_path)
     try:
         add('mvp_receipt',{'source_kind':'demo_mvp','synthetic':True,'content':'committed in WAL','created_by':{'id':'leader'}},'latest');db.commit()
@@ -40,12 +46,14 @@ def test_online_wal_snapshot_strips_identity_not_business_dedup(tmp_path):
             kinds={v[0] for v in copy.execute('SELECT kind FROM records')}
             assert not any(v.startswith('trial_') or v=='mvp_session' for v in kinds)
             assert {'task','mvp_source','mvp_idempotency','mvp_receipt'}.issubset(kinds)
+        # Scan physical backup bytes as well as live rows so deleted credential remnants are detected.
         raw=(backup/'business.sqlite3').read_bytes()
         for sentinel in ('PrivateIdentitySentinel','PrivateHashSentinel','PrivateSessionSentinel','OldSessionSentinel'):assert sentinel.encode() not in raw
         assert db.execute("SELECT count(*) FROM records WHERE kind='trial_account'").fetchone()[0]==1
     finally:db.close()
 
 def test_restore_new_instance_requires_mapping_and_preserves_ids(tmp_path):
+    """Restore stable business IDs into a new instance requiring actor mapping."""
     root,state,db,_=source(tmp_path)
     try:
         backup=tmp_path/'backup';T.backup(root,backup)
@@ -60,6 +68,7 @@ def test_restore_new_instance_requires_mapping_and_preserves_ids(tmp_path):
     finally:db.close()
 
 def test_hash_tamper_unknown_kind_and_active_execution_fail_closed(tmp_path):
+    """Reject tampered backups, unknown kinds, and active executions before restore or export."""
     root,_,db,add=source(tmp_path)
     try:
         backup=tmp_path/'backup';T.backup(root,backup)
@@ -74,6 +83,7 @@ def test_hash_tamper_unknown_kind_and_active_execution_fail_closed(tmp_path):
     finally:db.close()
 
 def test_backup_rejects_symlink_and_existing_destination(tmp_path):
+    """Reject symlink sources and occupied destinations while preserving existing files."""
     root,_,db,_=source(tmp_path)
     try:
         destination=tmp_path/'existing';destination.mkdir();(destination/'sentinel').write_text('keep')
@@ -84,6 +94,7 @@ def test_backup_rejects_symlink_and_existing_destination(tmp_path):
     finally:db.close()
 
 def test_docker_context_and_compose_static_boundary():
+    """Verify pinned Docker inputs and restricted loopback compose settings."""
     docker=(ROOT/'Dockerfile').read_text();ignore=(ROOT/'.dockerignore').read_text();compose=(ROOT/'compose.yaml').read_text()
     assert 'COPY . ' not in docker and 'COPY ../' not in docker
     assert 'USER 10001:10001' in docker and '@sha256:' in docker

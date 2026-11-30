@@ -1,4 +1,7 @@
-"""ASR diagnosis through the recording upload workflow, using synthetic HTTP responses."""
+"""Test ASR diagnosis through the recording upload workflow and recovery path.
+Synthetic HTTP responses, local adapters, and a missing-file wrapper cover failures.
+Diagnostics must remain safe and must not trigger dispatch or recovery replay.
+"""
 import httpx
 import pytest
 
@@ -18,6 +21,7 @@ from test_local_asr_author import MODES, asr_client
 ])
 @pytest.mark.parametrize('mode',MODES)
 def test_asr_failure_persists_safe_code_without_replay(pilot, tmp_path, scenario, code, category, expected_state, mode):
+    """Verify ASR failures persist safe diagnostics without dispatch, model calls, or recovery replay."""
     from app.local_asr import MODEL, REVISION
     from app.models import Record, Session
     from app.service import unpack
@@ -29,6 +33,7 @@ def test_asr_failure_persists_safe_code_without_replay(pilot, tmp_path, scenario
     calls = []
 
     def handler(request):
+        """Return scenario-specific synthetic ASR responses or inject a transport timeout."""
         if request.method == 'GET':
             return httpx.Response(200, json={'status': 'ready', 'provider': provider})
         calls.append(request)
@@ -48,10 +53,12 @@ def test_asr_failure_persists_safe_code_without_replay(pilot, tmp_path, scenario
     adapter = asr_client(mode,tmp_path,httpx.MockTransport(handler))
     if scenario == 'file':
         class MissingFile:
+            """Wrap the ASR adapter to exercise missing-audio validation before provider access."""
             evidence_kind = 'local_asr'
             ready = adapter.ready
 
             async def __call__(self, request):
+                """Replace the audio path with a missing fixture path and invoke the real adapter."""
                 request['audio_path'] = str(tmp_path / 'missing.audio')
                 return await adapter(request)
 
@@ -68,7 +75,9 @@ def test_asr_failure_persists_safe_code_without_replay(pilot, tmp_path, scenario
     assert 'DO-NOT-EXPOSE' not in str(item)
     with Session() as db:
         saved = unpack(db.get(Record, r['id']))['workflow']
+        # Unknown results use the bounded ASR attempt policy; definitive rejection stops immediately.
         assert saved['asr_claim']['attempts'] == (2 if expected_state == 'unknown' else 1) and saved['asr_finished_at'] >= saved['asr_claim']['at']
         assert 'model_claim' not in saved and 'asr_result' not in saved
+    # Recovery must not repeat a finished uncertain attempt or advance to the model.
     asyncio.run(recover(pilot.app))
     assert len(calls) == (0 if scenario == 'file' else 2 if expected_state == 'unknown' else 1) and not lab['calls']

@@ -1,4 +1,6 @@
-"""Scheduled entrypoint for the explicitly mounted A1 owner/corp configuration."""
+"""Run scheduled directory refresh for the mounted owner/corporation configuration.
+Derive scope from the private configuration and delegate validation to directory_admin.
+Invalid configuration must produce a blocked result without exposing secrets."""
 import argparse
 import json
 import sys
@@ -9,6 +11,7 @@ from app.personal_policy import scope_hash
 import directory_admin
 
 def main(argv=None):
+    """Derive organization and scope from mounted configuration and invoke a validated refresh."""
     parser=argparse.ArgumentParser(description='Scheduled owner/corp-bound directory refresh')
     parser.add_argument('--state-dir',default='/state')
     parser.add_argument('--private-config',default='/run/pilot/private.json')

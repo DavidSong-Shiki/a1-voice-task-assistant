@@ -1,4 +1,8 @@
-"""Synthetic wire fixtures and isolated processes only, no real DWS calls."""
+"""Exercise the minutes-import API and bridge host with synthetic wire fixtures.
+The setup fixture supplies isolated accounts and state; bridge publishes signed
+fixture responses and refreshes the binding lease. No real DWS calls occur.
+Retries, revocation and reconciliation must never duplicate drafts or tasks.
+"""
 import os
 import copy
 import importlib.util
@@ -18,12 +22,14 @@ TEXT = '请安装部的王志明明天下午3点前检查测试设备，并记�
 
 
 def module(name):
+    """Load a bridge script by name from the backend bridge directory."""
     spec = importlib.util.spec_from_file_location('dws_test_' + name, ROOT / 'bridge' / (name + '.py'))
     mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)
     return mod
 
 
 def basic(resource=RESOURCE):
+    """Build a successful basic-detail wire fixture bound to one resource."""
     return {'complete': True, 'failureCount': 0, 'taskUuid': resource,
             'basic': {'success': True, 'dingOpenErrcode': 0, 'errorMsg': 'ok',
                       'result': {'taskUuid': resource, 'title': '合成隔离演练', 'duration': 18000,
@@ -32,6 +38,7 @@ def basic(resource=RESOURCE):
 
 
 def transcript(resource=RESOURCE, text=TEXT):
+    """Build a complete single-page transcript fixture for one resource."""
     return {'ok': True, 'outcome': 'success',
             'data': {'taskUuid': resource, 'direction': '0', 'complete': True, 'pages': 1,
                      'paragraphCount': 1, 'duplicateCount': 0,
@@ -41,6 +48,7 @@ def transcript(resource=RESOURCE, text=TEXT):
 
 @pytest.fixture
 def bridge(setup, tmp_path):
+    """Provide an isolated signed bridge host, leader client and job helpers."""
     from app.bridge_protocol import publish
     app, login, accounts, state = setup
     from app.models import Session,Record
@@ -61,15 +69,18 @@ def bridge(setup, tmp_path):
     host = module('host').Host(config); host.heartbeat()
     client, _ = login('leader')
     def request():
+        """Create or retrieve the leader's synthetic minutes-import job."""
         response = client.post(P+'/minutes-imports', json={'source_url': LINK, 'idempotency_key': 'synthetic-source-request'})
         assert response.status_code == 200
         return response.json()
     def start(job=None):
+        """Queue a fetch for the supplied job or a newly requested job."""
         job = job or request()
         response = client.post(P+'/minutes-imports/'+job['id']+'/fetch', json={'idempotency_key': 'synthetic-fetch-request'})
         assert response.status_code == 200, response.json()
         return response.json()
     def run(job):
+        """Refresh the binding lease, process the queued request and return job state."""
         refresh()
         host.process(host.root / 'requests' / (job['attempt_id'] + '.json'))
         return client.get(P+'/minutes-imports/'+job['id']).json()
@@ -81,6 +92,7 @@ def bridge(setup, tmp_path):
 
 
 def records(kind):
+    """Return persisted fixture records of the requested kind."""
     from app.models import Session, Record
     with Session() as db:
         return list(db.scalars(select(Record).where(Record.kind == kind)))
@@ -88,6 +100,7 @@ def records(kind):
 
 @pytest.mark.skipif(os.name == 'nt', reason='依赖未纳入 git 的旧 bridge/runner 脚本（import fcntl），用户 2026-11-24 决定 Windows 跳过')
 def test_first_integrated_draft_and_existing_simulated_flow(bridge):
+    """Import one synthetic draft, then confirm, submit and accept its task with one receipt."""
     b = bridge; c = b['client']
     job = b['start'](); assert job['state'] == 'queued'
     result = b['run'](job)
@@ -98,6 +111,7 @@ def test_first_integrated_draft_and_existing_simulated_flow(bridge):
     assert draft['source_type'] == 'dws_minutes' and draft['provider'] == 'local_rules'
     assert draft['text'] == TEXT and draft['transcript_recorded_at'] is None
     assert draft['provider_start_time_ms'] == 1792993789000
+    # Provider metadata is not a verified recording-time anchor for relative deadlines.
     assert draft['recording_time_verified'] is False
     assert draft['actions'][0]['due_at'] is None
     assert any('相对日期' in value for value in draft['actions'][0]['issues'])
@@ -127,6 +141,7 @@ def test_first_integrated_draft_and_existing_simulated_flow(bridge):
 
 @pytest.mark.skipif(os.name == 'nt', reason='依赖未纳入 git 的旧 bridge/runner 脚本（import fcntl），用户 2026-11-24 决定 Windows 跳过')
 def test_duplicate_fetch_and_reconciliation_create_one_draft(bridge):
+    """Repeated fetches and host reconciliation must preserve one attempt and one draft."""
     b = bridge; first = b['start']()
     c = b['client']
     again = c.post(P+'/minutes-imports/'+first['id']+'/fetch', json={'idempotency_key': 'different-fetch-key'}).json()
@@ -147,6 +162,7 @@ def test_duplicate_fetch_and_reconciliation_create_one_draft(bridge):
 ])
 @pytest.mark.skipif(os.name == 'nt', reason='依赖未纳入 git 的旧 bridge/runner 脚本（import fcntl），用户 2026-11-24 决定 Windows 跳过')
 def test_failed_or_partial_body_never_creates_draft(bridge, change, code):
+    """Reject incomplete or invalid transcript variants with the expected code and no draft."""
     from app.bridge_protocol import publish
     t = transcript()
     if change == 'partial': t['data']['complete'] = False
@@ -164,6 +180,7 @@ def test_failed_or_partial_body_never_creates_draft(bridge, change, code):
 
 @pytest.mark.skipif(os.name == 'nt', reason='依赖未纳入 git 的旧 bridge/runner 脚本（import fcntl），用户 2026-11-24 决定 Windows 跳过')
 def test_wrong_basic_stops_before_transcript(bridge):
+    """Reject a mismatched basic resource before reading its transcript."""
     from app.bridge_protocol import publish
     value = basic(); value['basic']['result']['taskUuid'] = 'wrong-object'
     publish(bridge['fixtures']/'basic.json', value, replace=True)
@@ -174,6 +191,7 @@ def test_wrong_basic_stops_before_transcript(bridge):
 
 @pytest.mark.skipif(os.name == 'nt', reason='依赖未纳入 git 的旧 bridge/runner 脚本（import fcntl），用户 2026-11-24 决定 Windows 跳过')
 def test_cancelled_result_cannot_create_late_draft(bridge):
+    """Cancel a queued import and verify processing creates no draft or host call."""
     b = bridge; job = b['start']()
     result = b['client'].post(P+'/minutes-imports/'+job['id']+'/cancel', json={'idempotency_key': 'cancel-synthetic-key'})
     assert result.status_code == 200
@@ -183,6 +201,7 @@ def test_cancelled_result_cannot_create_late_draft(bridge):
 
 @pytest.mark.skipif(os.name == 'nt', reason='依赖未纳入 git 的旧 bridge/runner 脚本（import fcntl），用户 2026-11-24 决定 Windows 跳过')
 def test_revoke_discards_result_and_does_not_retry(bridge):
+    """Discard a completed result after bridge revocation without issuing another attempt."""
     from app.bridge_protocol import publish
     b = bridge; job = b['start']()
     b['host'].process(b['host'].root/'requests'/(job['attempt_id']+'.json'))
@@ -194,6 +213,7 @@ def test_revoke_discards_result_and_does_not_retry(bridge):
 
 @pytest.mark.skipif(os.name == 'nt', reason='依赖未纳入 git 的旧 bridge/runner 脚本（import fcntl），用户 2026-11-24 决定 Windows 跳过')
 def test_cross_user_csrf_profile_and_flag_injection_rejected(bridge):
+    """Reject foreign users, invalid CSRF and injected execution fields before queue publication."""
     b = bridge; job = b['request']()
     second, _ = b['login']('leader2'); employee, _ = b['login']('employee-a')
     path = P+'/minutes-imports/'+job['id']+'/fetch'
@@ -208,9 +228,11 @@ def test_cross_user_csrf_profile_and_flag_injection_rejected(bridge):
 
 @pytest.mark.skipif(os.name == 'nt', reason='依赖未纳入 git 的旧 bridge/runner 脚本（import fcntl），用户 2026-11-24 决定 Windows 跳过')
 def test_claimed_host_restart_is_unknown_and_never_reissues(bridge):
+    """Treat a preexisting claim as an unknown read outcome without replaying it."""
     from app.bridge_protocol import publish, signed, read_private, verified
     b = bridge; job = b['start'](); h = b['host']
     request = verified(read_private(h.root/'requests'/(job['attempt_id']+'.json')), h.control['key'])
+    # A durable claim without a result is an unknown read; recovery must not issue it again.
     publish(h.root/'claimed'/(job['attempt_id']+'.json'), signed(request, h.control['key']))
     result = b['run'](job)
     assert result['state'] == 'failed' and result['code'] == 'READ_OUTCOME_UNKNOWN'
@@ -219,10 +241,12 @@ def test_claimed_host_restart_is_unknown_and_never_reissues(bridge):
 
 @pytest.mark.skipif(os.name == 'nt', reason='依赖未纳入 git 的旧 bridge/runner 脚本（import fcntl），用户 2026-11-24 决定 Windows 跳过')
 def test_queue_publish_crash_gap_repaired_with_same_attempt(bridge, monkeypatch):
+    """Repair failed request publication using the existing attempt and create one draft."""
     from app import dws_import
     b = bridge
     emit = dws_import.emit
     def fail(*args):
+        """Inject a local queue-publication failure before any request file is written."""
         raise OSError('injected local publication interruption')
     monkeypatch.setattr(dws_import, 'emit', fail)
     job = b['start']()
@@ -236,6 +260,7 @@ def test_queue_publish_crash_gap_repaired_with_same_attempt(bridge, monkeypatch)
 
 @pytest.mark.skipif(os.name == 'nt', reason='依赖未纳入 git 的旧 bridge/runner 脚本（import fcntl），用户 2026-11-24 决定 Windows 跳过')
 def test_tampered_result_is_rejected(bridge):
+    """Reject a modified signed transcript without persisting an input."""
     from app.bridge_protocol import publish, read_private
     b = bridge; job = b['start'](); h = b['host']
     path = h.root/'results'/(job['attempt_id']+'.json')
@@ -248,6 +273,7 @@ def test_tampered_result_is_rejected(bridge):
 
 @pytest.mark.skipif(os.name == 'nt', reason='依赖未纳入 git 的旧 bridge/runner 脚本（import fcntl），用户 2026-11-24 决定 Windows 跳过')
 def test_account_revocation_blocks_host_and_result(bridge):
+    """Invalidate the binding lease after account revocation and prevent host reads."""
     from app.models import Session, Record
     from app.service import unpack, dump
     from app.bridge_protocol import BridgeError
@@ -264,6 +290,7 @@ def test_account_revocation_blocks_host_and_result(bridge):
 
 @pytest.mark.skipif(os.name == 'nt', reason='依赖未纳入 git 的旧 bridge/runner 脚本（import fcntl），用户 2026-11-24 决定 Windows 跳过')
 def test_parallel_clicks_and_polling_are_one_attempt_and_draft(bridge):
+    """Concurrent fetches and polls must converge on one attempt and one input."""
     from concurrent.futures import ThreadPoolExecutor
     b = bridge; job = b['request'](); path = P+'/minutes-imports/'+job['id']
     with ThreadPoolExecutor(max_workers=2) as pool:
@@ -281,12 +308,15 @@ def test_parallel_clicks_and_polling_are_one_attempt_and_draft(bridge):
 
 @pytest.mark.skipif(os.name == 'nt', reason='依赖未纳入 git 的旧 bridge/runner 脚本（import fcntl），用户 2026-11-24 决定 Windows 跳过')
 def test_draft_transaction_interruption_does_not_duplicate(bridge, monkeypatch):
+    """Roll back an interrupted draft transaction and create one input after recovery."""
     from app import demo_mvp as m
     from sqlalchemy.exc import OperationalError
     b = bridge; job = b['start'](); h = b['host']
     h.process(h.root/'requests'/(job['attempt_id']+'.json'))
     original = m._cas
     def interrupted(db, row, version, value):
+        """Fail the draft-ready transition to test transaction rollback."""
+        # Fail at the state transition so input and source creation must roll back together.
         if row.kind == 'mvp_minutes_import' and value.get('state') == 'draft_ready':
             raise OperationalError('synthetic interruption', {}, Exception())
         return original(db, row, version, value)
@@ -300,6 +330,7 @@ def test_draft_transaction_interruption_does_not_duplicate(bridge, monkeypatch):
 
 @pytest.mark.skipif(os.name == 'nt', reason='依赖未纳入 git 的旧 bridge/runner 脚本（import fcntl），用户 2026-11-24 决定 Windows 跳过')
 def test_late_result_stops_without_draft(bridge):
+    """Reject a signed result acquired after the read deadline without creating a draft."""
     from app.bridge_protocol import publish, read_private, signed
     b = bridge; job = b['start'](); h = b['host']
     h.process(h.root/'requests'/(job['attempt_id']+'.json'))
@@ -314,6 +345,7 @@ def test_late_result_stops_without_draft(bridge):
 
 @pytest.mark.skipif(os.name == 'nt', reason='依赖未纳入 git 的旧 bridge/runner 脚本（import fcntl），用户 2026-11-24 决定 Windows 跳过')
 def test_changed_existing_source_is_not_overwritten(bridge):
+    """Preserve confirmed source content when a new transcript conflicts with it."""
     import hashlib
     from app import demo_mvp as m
     from app.models import Session
@@ -331,6 +363,7 @@ def test_changed_existing_source_is_not_overwritten(bridge):
 
 @pytest.mark.skipif(os.name == 'nt', reason='依赖未纳入 git 的旧 bridge/runner 脚本（import fcntl），用户 2026-11-24 决定 Windows 跳过')
 def test_exact_profile_and_commands_are_not_browser_controlled(bridge):
+    """Require fixed CLI argument arrays and reject commands outside the allowlist."""
     h = bridge['host']; request = {'resource_id': RESOURCE}
     basic_args = h.command(request, 'basic'); transcript_args = h.command(request, 'transcript')
     assert basic_args == [h.config['binary'],'minutes','+detail','--id',RESOURCE,'--artifacts','basic',
@@ -345,6 +378,7 @@ def test_exact_profile_and_commands_are_not_browser_controlled(bridge):
 @pytest.mark.parametrize('profile', ['--recommend', 'a,b', 'a;echo bad', '$(date)', 'profile\nother'])
 @pytest.mark.skipif(os.name == 'nt', reason='依赖未纳入 git 的旧 bridge/runner 脚本（import fcntl），用户 2026-11-24 决定 Windows 跳过')
 def test_admin_rejects_ambiguous_or_injected_profile(bridge, profile, tmp_path):
+    """Reject non-exact or injected profiles during bridge configuration."""
     from app.bridge_protocol import BridgeError
     with pytest.raises(BridgeError, match='EXACT_PROFILE_REQUIRED'):
         module('admin').configure(bridge['state'], host_config=tmp_path/'invalid.json', leader='leader',
@@ -353,6 +387,7 @@ def test_admin_rejects_ambiguous_or_injected_profile(bridge, profile, tmp_path):
 
 @pytest.mark.skipif(os.name == 'nt', reason='依赖未纳入 git 的旧 bridge/runner 脚本（import fcntl），用户 2026-11-24 决定 Windows 跳过')
 def test_signed_request_cannot_add_cli_flags(bridge):
+    """Reject extra flags even when the request has a valid signature."""
     from app.bridge_protocol import read_private,publish,signed,BridgeError
     b=bridge;job=b['start']();h=b['host'];path=h.root/'requests'/(job['attempt_id']+'.json')
     payload=read_private(path)['payload'];payload['flags']=['--recommend','--yes']
@@ -364,11 +399,13 @@ def test_signed_request_cannot_add_cli_flags(bridge):
 
 @pytest.mark.skipif(os.name == 'nt', reason='依赖未纳入 git 的旧 bridge/runner 脚本（import fcntl），用户 2026-11-24 决定 Windows 跳过')
 def test_business_backup_keeps_pending_request_but_not_bridge_authorization(bridge,tmp_path):
+    """Restore the pending business record while excluding bridge secrets and authorization."""
     b=bridge;b['start']()
     spec=importlib.util.spec_from_file_location('dws_backup_tools',ROOT/'tools/state_cli.py')
     tools=importlib.util.module_from_spec(spec);spec.loader.exec_module(tools)
     output=tmp_path/'backup';tools.backup(b['state'],output)
     assert {p.name for p in output.iterdir()}=={'business.sqlite3','backup.json'}
+    # Business backups must retain pending work without carrying its execution authority.
     assert b['host'].control['key'].encode() not in (output/'business.sqlite3').read_bytes()
     restored=tmp_path/'restored';tools.restore(output,restored)
     assert not (restored/'config/dws-bridge.json').exists()

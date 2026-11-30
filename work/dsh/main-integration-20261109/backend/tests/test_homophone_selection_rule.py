@@ -1,9 +1,9 @@
-"""User rules through 2026-11-26: homophone ambiguity is counted company-wide.
-
-A spoken department only orders that department's people first; it never
-narrows the homophone count and never auto-selects. A literal name or verified
-alias with another company homophone requires explicit selection. Both the
-recording path and the text-command path are covered.
+"""Test user rules through 2026-11-26 using fake recording and text providers.
+Homophone ambiguity is counted company-wide. A spoken department orders its
+people first but never narrows the homophone count or selects among homophones.
+A literal name or verified alias with another company homophone requires
+explicit selection. Pilot state and synthetic directory variants cover both
+recording and text-command paths without real dispatch.
 """
 import pytest
 
@@ -19,11 +19,13 @@ L = '/api/v1/leader'
 
 
 def person_id(pilot, userid):
+    """Derive the stable synthetic user ID within the pilot organization."""
     from app.enterprise_directory import stable_id
     return stable_id('user', pilot.cfg['organization_id'], userid)
 
 
 def test_single_company_homophone_without_department_binds(pilot, tmp_path):
+    """Bind the sole company homophone without requiring a department or creating an outbox."""
     lab = setup_live(pilot, tmp_path, plan_factory=lambda text: plan(
         action('检查设备电源', text, person='李晓锋')))
     item = speak(lab, '请李晓锋检查设备电源。')
@@ -34,6 +36,7 @@ def test_single_company_homophone_without_department_binds(pilot, tmp_path):
 
 
 def test_single_company_homophone_with_matching_department_binds(pilot, tmp_path):
+    """Bind the sole company homophone with compatible department evidence."""
     text = '请仓储部李晓锋检查设备电源。'
     entry = action('检查设备电源', text, person='李晓锋')
     entry['department_mention'] = '仓储部'
@@ -46,6 +49,7 @@ def test_single_company_homophone_with_matching_department_binds(pilot, tmp_path
 
 
 def test_two_company_homophones_with_department_require_selection(pilot, tmp_path):
+    """Order the spoken department first while retaining both company homophones for selection."""
     text = '请采购部王志铭清点备用物料。'
     entry = action('清点备用物料', text, person='王志铭')
     entry['department_mention'] = '采购部'
@@ -64,6 +68,7 @@ def test_two_company_homophones_with_department_require_selection(pilot, tmp_pat
 
 
 def test_two_company_homophones_without_department_require_selection(pilot, tmp_path):
+    """Expose both company homophones and create no task until selection."""
     text = '请王志铭清点备用物料。'
     lab = setup_live(pilot, tmp_path, plan_factory=lambda _: plan(
         action('清点备用物料', text, person='王志铭')))
@@ -77,6 +82,7 @@ def test_two_company_homophones_without_department_require_selection(pilot, tmp_
 
 
 def test_two_literal_names_with_department_bind_that_department(pilot, tmp_path):
+    """Resolve identical literal names using the explicitly named department."""
     text = '请安装部王志明清点备用物料。'
     entry = action('清点备用物料', text, person='王志明')
     entry['department_mention'] = '安装部'
@@ -88,6 +94,7 @@ def test_two_literal_names_with_department_bind_that_department(pilot, tmp_path)
 
 
 def test_unique_literal_name_binds_even_when_model_flags_uncertainty(pilot, tmp_path):
+    """Bind a company-unique literal name despite the model's person-uncertainty flag."""
     lab = setup_live(pilot, tmp_path, attention=True)
     item = speak(lab, '请李晓峰完成合成检查，不设截止时间。')
     assert item['workflow']['state'] == 'succeeded', item['workflow']
@@ -97,6 +104,7 @@ def test_unique_literal_name_binds_even_when_model_flags_uncertainty(pilot, tmp_
 
 
 def test_literal_name_with_company_homophone_requires_selection(pilot, tmp_path):
+    """Require selection for a literal name when another company identity is a homophone."""
     extra = ({'userid': 'synthetic-feng', 'name': '李晓锋'},)
     lab = setup_live(pilot, tmp_path, extra_install_members=extra,
                      plan_factory=lambda text: plan(action('检查设备电源', text)))
@@ -109,7 +117,9 @@ def test_literal_name_with_company_homophone_requires_selection(pilot, tmp_path)
 
 
 class HomophoneTextDirectory(TextDirectory):
+    """Supply repeated names across departments for text-command ambiguity tests."""
     async def members(self, department, cursor):
+        """Return the same synthetic name in two departments and an unrelated third member."""
         people = {'2': [{'userid': 'text-a', 'name': '宋政良'}],
                   '3': [{'userid': 'text-b', 'name': '宋政良'}],
                   '4': [{'userid': 'wang-a', 'name': '王志明'}]}
@@ -117,6 +127,7 @@ class HomophoneTextDirectory(TextDirectory):
 
 
 def test_text_dispatch_two_homophones_with_department_requires_selection(pilot, tmp_path, monkeypatch):
+    """Keep text commands pending when a department still leaves two company homophones."""
     import test_text_dispatch as text_module
     monkeypatch.setattr(text_module, 'TextDirectory', HomophoneTextDirectory)
     lab = setup_text(pilot, tmp_path, plan_factory=lambda text: text_plan(
@@ -133,12 +144,15 @@ def test_text_dispatch_two_homophones_with_department_requires_selection(pilot, 
 
 @pytest.mark.parametrize('blocked',[False,True])
 def test_alias_does_not_mask_company_homophone(pilot,blocked):
+    """Count company homophones despite aliases or disabled assignment permissions."""
     import asyncio
     from test_enterprise_directory_author import Reader,grant
     from app.enterprise_directory import sync
     from test_directory_recipient_author import flow
     class Aliases(Reader):
+        """Add synthetic aliases to exercise alias and company-homophone precedence."""
         async def members(self,department,cursor):
+            """Give one synthetic member a literal name and another its homophone plus a matching alias."""
             page=await super().members(department,cursor)
             for member in page['list']:
                 member['name']='陈宇' if member['userid']=='synthetic-u1' else '陈雨'
@@ -146,6 +160,7 @@ def test_alias_does_not_mask_company_homophone(pilot,blocked):
             return page
     grant(pilot)
     asyncio.run(sync(Aliases(pilot.cfg['organization_id'])))
+    # Assignment restrictions must not remove this identity from the company homophone count.
     if blocked:
         from test_admin_center import grant as admin_grant,A
         admin_grant(pilot)
@@ -163,12 +178,15 @@ def test_alias_does_not_mask_company_homophone(pilot,blocked):
 
 
 def test_plain_alias_without_homophone_still_auto(pilot):
+    """Automatically bind a plain alias when no competing company homophone exists."""
     import asyncio
     from test_enterprise_directory_author import Reader,grant
     from app.enterprise_directory import sync
     from test_directory_recipient_author import flow
     class Aliases(Reader):
+        """Add a plain alias to one synthetic member without changing directory names."""
         async def members(self,department,cursor):
+            """Attach the plain alias to the first synthetic member and preserve other fields."""
             page=await super().members(department,cursor)
             for member in page['list']:
                 if member['userid']=='synthetic-u1':member['aliases']=['小甲']
@@ -183,12 +201,15 @@ def test_plain_alias_without_homophone_still_auto(pilot):
 
 @pytest.mark.parametrize('literal_homophone',[False,True])
 def test_text_relaxed_auto_and_literal_company_homophone(pilot,tmp_path,monkeypatch,literal_homophone):
+    """Audit unique relaxed text binding but require selection for literal company homophones."""
     import test_text_dispatch as text_module
     from sqlalchemy import select
     from app.models import Session,Record
     from app.service import unpack
     class Names(TextDirectory):
+        """Supply either an ambiguous homophone pair or a unique relaxed-match pair."""
         async def members(self,department,cursor):
+            """Return two department-specific names chosen for relaxed matching or homophone ambiguity."""
             names=('陈宇','陈雨') if literal_homophone else ('劳静','测试别名')
             people={'2':[{'userid':'text-a','name':names[0]}],
                     '3':[{'userid':'text-b','name':names[1]}]}
@@ -212,5 +233,6 @@ def test_text_relaxed_auto_and_literal_company_homophone(pilot,tmp_path,monkeypa
         assert len(created)==1 and created[0]['assignee']['name']=='劳静'
         assert len(audit)==1 and audit[0]['match_rule']=='near_rl_unique_id_auto'
         assert audit[0]['automatic_binding'] is True and audit[0]['origin']=='keyboard_text'
+        # Internal company-wide comparison data must not leak through returned audit details.
         assert 'company_people' not in str(audit)
     assert len(lab['calls'])==1

@@ -1,10 +1,8 @@
 """Server-authoritative admin center for the single-owner personal installation.
-
-The admin surface never trusts the browser for identity, scope or eligibility:
-the owner session is re-checked against a durable admin grant, every record query
-is organization-bound, and member/file/task actions are validated again inside
-the transaction that commits them.
-"""
+Registered by the personal app; supplies admin routes and business permission gates.
+The browser is never trusted for identity, scope, or eligibility: owner sessions
+are re-checked against a durable admin grant, record queries are organization-bound,
+and member/file/task actions are validated in the transaction that commits them."""
 import csv
 import hashlib
 import io
@@ -78,7 +76,9 @@ MESSAGES = {
 
 
 class Problem(Exception):
+    """Carry a public admin error code, status, message, and optional details."""
     def __init__(self, code, status=400, details=None, message=None):
+        """Store the error metadata and select its default public message."""
         self.code = code
         self.status = status
         self.details = details
@@ -86,14 +86,17 @@ class Problem(Exception):
 
 
 def _problem(code, status=400, details=None, message=None):
+    """Raise a structured admin error for the registered exception handler."""
     raise Problem(code, status, details, message)
 
 
 def _truth(value):
+    """Return whether a value is the boolean True rather than merely truthy."""
     return value is True
 
 
 def _record(db, kind, data, dedup=None):
+    """Add and flush an organization-bound record without committing the transaction."""
     row = Record(organization_id=ORG, kind=kind, dedup=dedup,
                  data=m.canonical(data), version=1, created_at=now())
     db.add(row)
@@ -102,6 +105,7 @@ def _record(db, kind, data, dedup=None):
 
 
 def _audit(db, user, action, summary, target_id=None, details=None):
+    """Append an admin audit entry bound to the current owner and organization scope."""
     cfg, _, scope = _cfg_scope()
     _record(db, AUDIT, {
         'action': action, 'actor': m.actor(user), 'target_id': target_id,
@@ -111,6 +115,7 @@ def _audit(db, user, action, summary, target_id=None, details=None):
 
 
 def _cfg_scope():
+    """Read personal authorization configuration and return its owner-scope hash."""
     from app.personal_auth import policy
     from app.personal_policy import scope_hash
     cfg, ctl = policy()
@@ -118,11 +123,13 @@ def _cfg_scope():
 
 
 def _grant(db):
+    """Load the current organization admin-access grant row."""
     return db.scalar(select(Record).where(
         Record.organization_id == ORG, Record.kind == ACCESS, Record.dedup == 'grant'))
 
 
 def _admin_check(db, user):
+    """Require an unscoped owner leader session and a matching enabled durable admin grant."""
     if m.settings.mode != 'personal_pilot':
         _problem('ADMIN_MODE_REQUIRED', 403)
     if user.get('access_scope') or user.get('id') != 'pilot-owner' or user.get('role') != 'leader':
@@ -132,6 +139,7 @@ def _admin_check(db, user):
     if row is None:
         _problem('ADMIN_NOT_ENABLED', 403)
     value = unpack(row)
+    # A grant from another owner, instance, or organization must never authorize this session.
     if (value.get('enabled') is not True
             or value.get('organization_id') != cfg['organization_id']
             or value.get('owner_scope_sha256') != scope
@@ -142,6 +150,7 @@ def _admin_check(db, user):
 
 
 def _admin(db, user):
+    """Validate administrator access and remove the session pair restriction for admin queries."""
     result = _admin_check(db, user)
     # Admin composition is not limited to the two-person counterpart pair; the
     # session-level pair restriction must not hide company members from admins.
@@ -165,6 +174,7 @@ def can_open_admin(db, user):
 
 
 def _parse(value):
+    """Parse an ISO timestamp only when it contains timezone information."""
     try:
         parsed = datetime.fromisoformat(str(value).replace('Z', '+00:00'))
         return parsed if parsed.tzinfo else None
@@ -173,11 +183,13 @@ def _parse(value):
 
 
 def _day(value):
+    """Return a timestamp day in Asia/Shanghai, or None when parsing fails."""
     parsed = _parse(value)
     return parsed.astimezone(TZ).date().isoformat() if parsed else None
 
 
 def _now_day():
+    """Return the current Shanghai calendar date."""
     return datetime.now(timezone.utc).astimezone(TZ).date()
 
 
@@ -199,11 +211,13 @@ def _completion_at(kind, value):
 
 
 def _owner_id(cfg):
+    """Derive the directory-stable identifier of the configured owner."""
     from app.enterprise_directory import stable_id
     return stable_id('user', cfg['organization_id'], cfg['owner_user_id'])
 
 
 def _scope_cache_clear(db):
+    """Invalidate session-local effective member policy caches after a policy change."""
     db.info.pop('admin_policy_cache', None)
     db.info.pop('admin_policy_defaults', None)
 
@@ -211,6 +225,7 @@ def _scope_cache_clear(db):
 # ---------------------------------------------------------------- member policy
 
 def _policy_row(db, member_id):
+    """Load an explicit member policy within the application organization."""
     return db.scalar(select(Record).where(
         Record.organization_id == ORG, Record.kind == POLICY, Record.dedup == member_id))
 
@@ -223,6 +238,7 @@ def _policy_defaults(db):
     overview or members page first. Owner and delegate slots keep their own
     command paths and never inherit these defaults.
     """
+    # Cache only in this DB session; policy writes explicitly invalidate these defaults.
     cached = db.info.get('admin_policy_defaults')
     if cached is not None:
         return cached
@@ -252,6 +268,7 @@ def _policy_defaults(db):
 
 
 def _policy_from_row(defaults, member_id, row):
+    """Combine identity defaults and explicit member policy, failing closed on invalid data."""
     if member_id == defaults['owner']:
         # The owner can never be stopped, even by a stray policy row.
         return {**DEFAULT_POLICY, 'version': 0, 'source': 'identity',
@@ -279,6 +296,7 @@ def _policy_from_row(defaults, member_id, row):
             'source': 'policy', 'invalid': False}
 
 def _policy(db, member_id):
+    """Return the cached effective policy for one member, loading it on first access."""
     cache = db.info.setdefault('admin_policy_cache', {})
     if member_id in cache:
         return cache[member_id]
@@ -323,6 +341,7 @@ def assignable_map(db, member_ids):
 
 
 def member_access(db, member_id):
+    """Return effective member permissions with employment blocking applied."""
     policy = _policy(db, member_id)
     if member_employment.blocked(db, member_id):
         return {**policy, 'enabled': False}
@@ -351,6 +370,7 @@ def login_allowed(db, member_id):
 
 
 def _save_policy(db, cfg, scope, user, member_id, data, row):
+    """Persist a scoped member policy with version checking and invalidate cached policies."""
     value = {
         'member_id': member_id, 'organization_id': cfg['organization_id'],
         'owner_scope_sha256': scope, **data,
@@ -367,6 +387,7 @@ def _save_policy(db, cfg, scope, user, member_id, data, row):
 # ------------------------------------------------------------------- directory
 
 def _directory_state(db):
+    """Read directory status and snapshot without requiring freshness, retaining failure codes."""
     from app.enterprise_directory import current, row_control, status
     from app.directory_provider import DirectoryError
     result = {'configured': False, 'snapshot': None, 'control': None,
@@ -387,6 +408,7 @@ def _directory_state(db):
 
 
 def _candidates(db, cfg):
+    """Compose directory or local member candidates and ensure the owner is represented."""
     items = []
     state = _directory_state(db)
     if state['snapshot'] is not None:
@@ -440,6 +462,7 @@ def _candidates(db, cfg):
 
 
 def _delegate_index(db, cfg):
+    """Index enabled delegate grants by directory member ID, or return an empty index on failure."""
     try:
         from app.delegate_grant import employee_for_actor, grants
         result = {}
@@ -453,6 +476,7 @@ def _delegate_index(db, cfg):
 
 
 def _delegate_ids(db, cfg):
+    """Return the member identifiers with enabled delegate grants."""
     return set(_delegate_index(db, cfg))
 
 
@@ -496,12 +520,14 @@ def _grant_slot_index(slots):
 
 
 def _real_directory_member(item):
+    """Require a present, nonsynthetic member from the DingTalk directory."""
     return (item.get('source') == 'directory' and item.get('synthetic') is False
             and item.get('identity_source') == 'dingtalk'
             and item.get('availability') == 'present')
 
 
 def _revoke_replay(db, grant_id, idempotency_key):
+    """Find the durable revoke audit matching a grant and idempotency key."""
     for row in db.scalars(select(Record).where(
             Record.organization_id == ORG, Record.kind == 'audit').order_by(Record.created_at.desc())):
         value = unpack(row)
@@ -514,11 +540,13 @@ def _revoke_replay(db, grant_id, idempotency_key):
 
 
 def _settings_row(db):
+    """Load the organization admin settings record."""
     return db.scalar(select(Record).where(
         Record.organization_id == ORG, Record.kind == SETTINGS, Record.dedup == 'settings'))
 
 
 def _settings(db):
+    """Merge validated stored settings with defaults and include the current row version."""
     row = _settings_row(db)
     value = unpack(row) if row else {}
     defaults = {
@@ -601,9 +629,11 @@ def _sync_new_members(db, cfg, scope, user, candidates):
 
 
 def _activity_index(db):
+    """Index each member by their latest recorded task or notice activity timestamp."""
     latest = {}
 
     def touch(identifier, stamp):
+        """Keep the latest nonempty activity timestamp for one member identifier."""
         if not identifier or not stamp:
             return
         if identifier not in latest or stamp > latest[identifier]:
@@ -633,6 +663,7 @@ def _activity_index(db):
 
 
 def _open_task_index(db):
+    """Group unfinished business tasks by assignee, excluding acceptance-run records."""
     result = {}
     for row in db.scalars(select(Record).where(
             Record.organization_id == ORG, Record.kind.in_(('task', 'task_request')))):
@@ -648,16 +679,19 @@ def _open_task_index(db):
 
 
 def _open_tasks(db, member_id):
+    """Return unfinished business task rows assigned to one member."""
     return _open_task_index(db).get(member_id, [])
 
 
 def _member_views(db, cfg, candidates):
+    """Combine policy, employment, activity, and delegate slots into admin member views."""
     activity = _activity_index(db)
     open_index = _open_task_index(db)
     delegate_index = _delegate_index(db, cfg)
     delegates = set(delegate_index)
     grant_slots = _grant_slots(db, cfg)
     grant_index = _grant_slot_index(grant_slots)
+    # Revoked slots remain occupied because a slot is permanently bound to its original member.
     slots_used = len(grant_slots)
     owner = _owner_id(cfg)
     views = []
@@ -935,6 +969,7 @@ def _revoke_visibility(cfg, user, grant_id, actor):
 
 
 def _member_filter(views, query, department, status):
+    """Filter member views by search text, department, and effective status."""
     query = (query or '').strip().casefold()
     result = []
     for view in views:
@@ -951,12 +986,14 @@ def _member_filter(views, query, department, status):
 
 
 def _paginate(items, page, page_size):
+    """Return a one-based page slice and the total item count."""
     total = len(items)
     start = (page - 1) * page_size
     return items[start:start + page_size], total
 
 
 def _member_counts(views):
+    """Count member status, login availability, and assignment eligibility."""
     return {
         'all': len(views),
         **{status: sum(v['status'] == status for v in views)
@@ -972,6 +1009,7 @@ def _member_counts(views):
 # ----------------------------------------------------------------------- tasks
 
 def _attention(value):
+    """Flag active tasks that are overdue, due within 48 hours, or blocked."""
     flags = []
     active = value.get('status') not in ('completed', 'cancelled')
     due = _parse(value.get('due_at')) if value.get('due_at') else None
@@ -1005,6 +1043,7 @@ def _task_rows(db, *, archived=None):
 
 
 def _admin_task_row(db, identifier):
+    """Load one business task in this organization, excluding acceptance-run records."""
     row = db.get(Record, identifier)
     if row is None or row.organization_id != ORG or row.kind not in ('task', 'task_request'):
         _problem('NOT_FOUND', 404)
@@ -1015,6 +1054,7 @@ def _admin_task_row(db, identifier):
 
 
 def _task_records(db, *, archived=None):
+    """Yield task rows and payloads after enforcing source and requested archive scope."""
     for row in _task_rows(db, archived=archived):
         value = unpack(row)
         if value.get('source_kind') != m.SOURCE or value.get('acceptance_run_id'):
@@ -1025,6 +1065,7 @@ def _task_records(db, *, archived=None):
 
 
 def _recording_index(db):
+    """Map input record IDs to their originating recording IDs."""
     result = {}
     for row in db.scalars(select(Record).where(
             Record.organization_id == ORG, Record.kind == 'input')):
@@ -1035,6 +1076,7 @@ def _recording_index(db):
 
 
 def _attachment_counts(db):
+    """Count linked attachments by task ID within this organization."""
     counts = {}
     for row in db.scalars(select(Record).where(
             Record.organization_id == ORG, Record.kind == 'task_attachment')):
@@ -1046,6 +1088,7 @@ def _attachment_counts(db):
 
 
 def _task_view(row, value, recordings, attachments):
+    """Build a task summary with attention flags, source links, and organization archive state."""
     status = value.get('status') or 'open'
     attention = _attention(value)
     return {
@@ -1072,6 +1115,7 @@ def _task_view(row, value, recordings, attachments):
 
 
 def _task_matches(view, *, days, department, status, query, now_at):
+    """Match a task view against recency, department, status, and search filters."""
     created = _parse(view['created_at'])
     if days:
         threshold = now_at - timedelta(days=days)
@@ -1098,6 +1142,7 @@ def _task_matches(view, *, days, department, status, query, now_at):
 
 
 def _task_detail(db, row, value, user):
+    """Compose task details with linked attachment metadata and a bounded audit timeline."""
     recordings = _recording_index(db)
     attachments = []
     for attachment in db.scalars(select(Record).where(
@@ -1170,6 +1215,7 @@ SUGGESTIONS = {
 
 
 def _reason(code):
+    """Classify a workflow code into a dispatch-quality reason bucket and label."""
     text = str(code or '')
     for key, prefixes in REASON_BUCKETS:
         if any(text.startswith(prefix) for prefix in prefixes):
@@ -1180,6 +1226,7 @@ def _reason(code):
 
 
 def _observation(db, recording_id):
+    """Return a recording first-outcome observation if one has been stored."""
     row = db.scalar(select(Record).where(
         Record.organization_id == ORG, Record.kind == OBSERVATION,
         Record.dedup == 'first:' + recording_id))
@@ -1209,6 +1256,7 @@ def observe_outcome(db, row, value, *, state, code, manual, source, phase=None):
 
 
 def _notification_state(db, resource_ids):
+    """Summarize related outbox notices with failure and uncertainty taking precedence."""
     if not resource_ids:
         return 'none'
     states = []
@@ -1228,6 +1276,7 @@ def _notification_state(db, resource_ids):
 
 
 def _quality_rows(db):
+    """Join recordings and their task results into first-outcome and current-quality views."""
     result = []
     title_index = {}
     for row, value in _task_records(db):
@@ -1256,6 +1305,7 @@ def _quality_rows(db):
             outcome = 'processing'
         elif state == 'cancelled':
             outcome = 'cancelled'
+        # Recovery success must not rewrite a failed or manually supplemented first outcome.
         elif state == 'succeeded':
             first_succeeded = (observation is None or observation.get('state') == 'succeeded') and not manual
             outcome = 'direct' if first_succeeded else 'supplemented'
@@ -1318,6 +1368,8 @@ def _quality_rows(db):
 
 
 def _quality_metrics(rows):
+    """Calculate direct-dispatch rates and issue counts using eligible terminal outcomes."""
+    # Processing and cancelled recordings do not belong in the first-outcome denominator.
     terminal = [row for row in rows if row['outcome'] in (
         'direct', 'supplemented', 'pending', 'failed', 'blocked', 'unknown')]
     direct = [row for row in terminal if row['outcome'] == 'direct']
@@ -1358,6 +1410,7 @@ def _quality_metrics(rows):
 
 
 def _quality_trend(rows, days):
+    """Return daily Shanghai quality counts and direct-dispatch percentages."""
     today = _now_day()
     series = []
     for index in range(days - 1, -1, -1):
@@ -1382,10 +1435,12 @@ TEMP_FILE = re.compile(r'\.(?:task-attachment-|upload-)[A-Za-z0-9_-]+')
 
 
 def _media_dir():
+    """Return the configured state directory for stored media files."""
     return m.settings.state_dir / 'media'
 
 
 def _size_of(path, fallback=0):
+    """Read a regular nonsymlink file size, falling back when the file is unavailable."""
     try:
         if path.is_file() and not path.is_symlink():
             return path.stat().st_size
@@ -1457,6 +1512,7 @@ def _storage_scan(db):
         })
     orphans = []
     if folder.is_dir() and not folder.is_symlink():
+        # Allow one day for unfinished uploads before treating orphan temporary files as reclaimable.
         cutoff = datetime.now(timezone.utc).timestamp() - 86400
         for path in folder.iterdir():
             try:
@@ -1480,11 +1536,13 @@ def _storage_scan(db):
 
 
 def _storage_items(db):
+    """Flatten attachment, audio, and orphan scan results into one inventory."""
     attachments, audio, orphans = _storage_scan(db)
     return [*attachments, *audio, *orphans]
 
 
 def _storage_totals(items):
+    """Sum bytes and counts by category, excluding missing and cleaned files."""
     present = [item for item in items if not item['missing'] and item['state'] != 'cleaned']
     totals = {'all': 0, 'photo': 0, 'document': 0, 'audio': 0, 'temp': 0}
     counts = {'all': 0, 'photo': 0, 'document': 0, 'audio': 0, 'temp': 0}
@@ -1497,10 +1555,12 @@ def _storage_totals(items):
 
 
 def _storage_trend(items, days):
+    """Reconstruct daily storage totals from upload and cleanup times in Shanghai."""
     today = _now_day()
     series = []
     for index in range(days - 1, -1, -1):
         day = (today - timedelta(days=index)).isoformat()
+        # Historical storage snapshots use the end of the Shanghai day, independent of host time.
         end = datetime.fromisoformat(day + 'T23:59:59.999999+08:00')
         totals = {'photo': 0, 'document': 0, 'audio': 0, 'temp': 0}
         added = removed = 0
@@ -1522,6 +1582,7 @@ def _storage_trend(items, days):
 
 
 def _cleanup_revision(items):
+    """Hash eligible item identities and versions to detect stale cleanup selections."""
     eligible = sorted((item['id'], item['version'], item['state'], item['storage_name'], item['bytes'])
                       for item in items if item['eligible'])
     return hashlib.sha256(m.canonical(eligible).encode()).hexdigest()
@@ -1530,6 +1591,7 @@ def _cleanup_revision(items):
 # ---------------------------------------------------------------------- routes
 
 class MemberPatch(m.Strict):
+    """Validate partial member policy updates and an optional unfinished-task handover choice."""
     version: int | None = Field(default=None, ge=0)
     enabled: bool | None = None
     role: Literal['employee', 'viewer'] | None = None
@@ -1541,6 +1603,7 @@ class MemberPatch(m.Strict):
 
 
 class DelegateRevoke(m.Strict):
+    """Require a version and idempotency key for revocation, with an optional task handover."""
     version: int = Field(ge=0)
     idempotency_key: str = Field(min_length=8, max_length=100)
     handover_mode: Literal['keep', 'reassign'] | None = None
@@ -1548,11 +1611,13 @@ class DelegateRevoke(m.Strict):
 
 
 class DelegateGrant(m.Strict):
+    """Require a grant version and idempotency key for a delegate authorization request."""
     version: int = Field(ge=0)
     idempotency_key: str = Field(min_length=8, max_length=100)
 
 
 class MembersBulk(m.Strict):
+    """Validate a bounded member enable/disable batch and optional shared handover target."""
     ids: list[str] = Field(min_length=1, max_length=200)
     action: Literal['enable', 'disable']
     handover_mode: Literal['keep', 'reassign'] | None = None
@@ -1560,12 +1625,14 @@ class MembersBulk(m.Strict):
 
 
 class Cleanup(m.Strict):
+    """Validate selected cleanup IDs, inventory revision, and explicit orphan-file opt-in."""
     ids: list[str] = Field(min_length=1, max_length=500)
     revision: str = Field(pattern=r'^[a-f0-9]{64}$')
     include_orphans: bool = False
 
 
 class SettingsBody(m.Strict):
+    """Validate versioned defaults for approval and newly discovered member permissions."""
     version: int = Field(ge=0)
     require_approval: bool
     new_member_role: Literal['employee', 'viewer'] = 'employee'
@@ -1575,13 +1642,17 @@ class SettingsBody(m.Strict):
 
 
 class ArchiveSettingsBody(m.Strict):
+    """Accept a versioned archive retention period or None to disable scheduling."""
     version: int = Field(ge=0)
     auto_archive_days: int | None
 
 
 def _csv(filename, header, rows):
+    """Return an uncached UTF-8 CSV download with spreadsheet-safe cell values."""
     def cell(value):
+        """Convert a CSV value to text and neutralize leading spreadsheet formula characters."""
         text = '' if value is None else str(value)
+        # Prevent exported user text from becoming a spreadsheet formula when opened.
         if text[:1] in ('=', '+', '-', '@', '\t', '\r'):
             text = "'" + text
         return text
@@ -1597,14 +1668,17 @@ def _csv(filename, header, rows):
 
 
 def register(app, *, auth):
+    """Mount the admin UI and register protected routes and shared business permission hooks."""
     @app.exception_handler(Problem)
     async def problem_handler(_, error):
+        """Serialize structured admin errors with optional details and their HTTP status."""
         body = {'error': {'code': error.code, 'message': error.message}}
         if error.details is not None:
             body['error']['details'] = error.details
         return JSONResponse(body, status_code=error.status)
 
     def admin_user(req: Request, db=Depends(m.dbdep)):
+        """Authenticate a request and enforce the durable owner-only admin grant."""
         user = auth(req, db)
         _admin(db, user)
         return user
@@ -1619,6 +1693,7 @@ def register(app, *, auth):
 
     @app.get(prefix + '/session')
     def session(user=Depends(admin_user), db=Depends(m.dbdep)):
+        """Return administrator identity, access metadata, and supported admin capabilities."""
         cfg, ctl, scope, grant = _admin(db, user)
         settings = _settings(db)
         return {
@@ -1640,6 +1715,7 @@ def register(app, *, auth):
     # ------------------------------------------------------------------ overview
     @app.get(prefix + '/overview')
     def overview(days: int = Query(7, ge=1, le=14), user=Depends(admin_user), db=Depends(m.dbdep)):
+        """Aggregate member, task, quality, and recent-audit data for the admin overview page."""
         cfg, ctl, scope, grant = _admin(db, user)
         candidates = _candidates(db, cfg)
         settings = _sync_new_members(db, cfg, scope, user, candidates)
@@ -1739,6 +1815,7 @@ def register(app, *, auth):
     @app.get(prefix + '/members.csv')
     def members_csv(query: str = Query('', max_length=200), department: str = Query('', max_length=80),
                     status: str = Query('all', max_length=16), user=Depends(admin_user), db=Depends(m.dbdep)):
+        """Export filtered member permissions and activity with a size cap and audit entry."""
         cfg, ctl, scope, grant = _admin(db, user)
         candidates = _candidates(db, cfg)
         _sync_new_members(db, cfg, scope, user, candidates)
@@ -1756,6 +1833,7 @@ def register(app, *, auth):
     def members(query: str = Query('', max_length=200), department: str = Query('', max_length=80),
                 status: str = Query('all', max_length=16), page: int = Query(1, ge=1),
                 page_size: int = Query(50, ge=1, le=100), user=Depends(admin_user), db=Depends(m.dbdep)):
+        """Return paginated member views, status counts, departments, and approval settings."""
         cfg, ctl, scope, grant = _admin(db, user)
         candidates = _candidates(db, cfg)
         settings = _sync_new_members(db, cfg, scope, user, candidates)
@@ -1773,6 +1851,7 @@ def register(app, *, auth):
 
     @app.patch(prefix + '/members/{identifier}')
     def update_member(identifier: str, body: MemberPatch, user=Depends(admin_user), db=Depends(m.dbdep)):
+        """Apply a versioned member policy change and require a handover choice when reducing access."""
         cfg, ctl, scope, grant = _admin(db, user)
         db.execute(text('BEGIN IMMEDIATE'))
         candidates = _candidates(db, cfg)
@@ -1794,6 +1873,7 @@ def register(app, *, auth):
         next_role = current['role'] if body.role is None else body.role
         next_view = current['view_scope'] if body.view_scope is None else body.view_scope
         next_dispatch = current['dispatch_scope'] if body.dispatch_scope is None else body.dispatch_scope
+        # Reducing access requires an explicit decision about unfinished work before it can commit.
         reducing = (current['enabled'] and not next_enabled) or (current['role'] != 'viewer' and next_role == 'viewer')
         open_rows = _open_tasks(db, identifier)
         if reducing and open_rows and not body.handover_mode:
@@ -1825,6 +1905,7 @@ def register(app, *, auth):
 
     @app.post(prefix + '/members/{identifier}/delegate/revoke')
     def revoke_delegate(identifier: str, body: DelegateRevoke, user=Depends(admin_user), db=Depends(m.dbdep)):
+        """Commit a versioned delegate revocation and handover before reconciling tile visibility."""
         cfg, ctl, scope, grant = _admin(db, user)
         db.execute(text('BEGIN IMMEDIATE'))
         candidates = _candidates(db, cfg)
@@ -1926,6 +2007,7 @@ def register(app, *, auth):
 
     @app.post(prefix + '/members/{identifier}/delegate/grant')
     def grant_delegate(identifier: str, body: DelegateGrant, user=Depends(admin_user), db=Depends(m.dbdep)):
+        """Align tile visibility, revalidate the grant, and compensate visibility on commit failure."""
         cfg, ctl, scope, grant = _admin(db, user)
         from app.personal_policy import PolicyError, authorization_commit, scope_hash
         db.execute(text('BEGIN IMMEDIATE'))
@@ -1950,6 +2032,7 @@ def register(app, *, auth):
                 visibility = app_visibility.align(
                     cfg, m.settings.state_dir,
                     add_native=(plan['native'],), _locked=True)
+                # Provider I/O happened outside the DB write transaction; revalidate its preflight snapshot.
                 db.execute(text('BEGIN IMMEDIATE'))
                 try:
                     fresh = _grant_plan(db, cfg, identifier, body)
@@ -2052,6 +2135,7 @@ def register(app, *, auth):
 
     @app.post(prefix + '/members/bulk')
     def bulk_members(body: MembersBulk, user=Depends(admin_user), db=Depends(m.dbdep)):
+        """Atomically enable or disable selected members, handling required unfinished-task handovers."""
         cfg, ctl, scope, grant = _admin(db, user)
         if len(set(body.ids)) != len(body.ids):
             _problem('ADMIN_INVALID_FILTER', 422, {'field': 'ids'})
@@ -2097,6 +2181,7 @@ def register(app, *, auth):
 
     @app.get(prefix + '/members/{identifier}')
     def member_detail(identifier: str, user=Depends(admin_user), db=Depends(m.dbdep)):
+        """Return a member permission view, up to 20 open tasks, and recent admin history."""
         cfg, ctl, scope, grant = _admin(db, user)
         candidates = _candidates(db, cfg)
         item = next((candidate for candidate in candidates if candidate['id'] == identifier), None)
@@ -2124,6 +2209,7 @@ def register(app, *, auth):
     def tasks_csv(days: int = Query(7, ge=1, le=14), department: str = Query('', max_length=80),
                   status: str = Query('all', max_length=24), query: str = Query('', max_length=200),
                   user=Depends(admin_user), db=Depends(m.dbdep)):
+        """Export filtered recent task summaries with a row cap and an admin audit entry."""
         cfg, ctl, scope, grant = _admin(db, user)
         now_at = datetime.now(timezone.utc)
         recordings = _recording_index(db)
@@ -2147,6 +2233,7 @@ def register(app, *, auth):
               scope: str = 'all',
               page: int = Query(1, ge=1), page_size: int = Query(50, ge=1, le=100),
               user=Depends(admin_user), db=Depends(m.dbdep)):
+        """Return paginated tasks and summaries for the selected active or archived scope."""
         _admin(db, user)
         archived = m.scope_archived(scope)
         now_at = datetime.now(timezone.utc)
@@ -2179,6 +2266,7 @@ def register(app, *, auth):
 
     @app.get(prefix + '/tasks/{identifier}')
     def task_detail(identifier: str, user=Depends(admin_user), db=Depends(m.dbdep)):
+        """Return business task details only after organization, kind, and source validation."""
         _admin(db, user)
         row = db.get(Record, identifier)
         if row is None or row.organization_id != ORG or row.kind not in ('task', 'task_request'):
@@ -2191,9 +2279,11 @@ def register(app, *, auth):
     @app.post(prefix + '/tasks/{identifier}/archive')
     def archive_task(identifier: str, body: m.KeyedVersion, user=Depends(admin_user),
                      db=Depends(m.dbdep)):
+        """Idempotently apply organization archival and commit its response with the mutation."""
         _admin(db, user)
         row = _admin_task_row(db, identifier)
         key, signature, replay = m._request(db, user, 'admin-archive:' + identifier, body)
+        # Replay the stored response before mutating so repeated confirmations remain idempotent.
         if replay is not None:
             return replay
         changed = m.archive_mutate(db, row, user, body, True, org=True)
@@ -2209,9 +2299,11 @@ def register(app, *, auth):
     @app.post(prefix + '/tasks/{identifier}/restore')
     def restore_task(identifier: str, body: m.KeyedVersion, user=Depends(admin_user),
                      db=Depends(m.dbdep)):
+        """Idempotently remove organization archival and commit its response with the mutation."""
         _admin(db, user)
         row = _admin_task_row(db, identifier)
         key, signature, replay = m._request(db, user, 'admin-restore:' + identifier, body)
+        # Replay the stored response before mutating so repeated confirmations remain idempotent.
         if replay is not None:
             return replay
         changed = m.archive_mutate(db, row, user, body, False, org=True)
@@ -2227,6 +2319,7 @@ def register(app, *, auth):
     @app.get(prefix + '/export/tasks.csv')
     def export_tasks_csv(scope: str = 'all', date_from: str | None = Query(None, alias='from'),
                          date_to: str | None = Query(None, alias='to'), user=Depends(admin_user)):
+        """Prepare an admin task export and return the task-export module response."""
         from app import task_export
         params = task_export.prepare(user, 'admin', scope=scope, date_from=date_from, date_to=date_to)
         return task_export.response(params, user)
@@ -2236,6 +2329,7 @@ def register(app, *, auth):
     def quality_csv(days: int = Query(7, ge=1, le=14), reason: str = Query('all', max_length=24),
                     outcome: str = Query('all', max_length=24), user=Depends(admin_user),
                     db=Depends(m.dbdep)):
+        """Export filtered recordings that did not dispatch directly, with a size cap and audit."""
         _admin(db, user)
         rows = _quality_rows(db)
         window = [row for row in rows if (_parse(row['created_at']) or datetime.now(timezone.utc)) >= datetime.now(timezone.utc) - timedelta(days=days)]
@@ -2259,6 +2353,7 @@ def register(app, *, auth):
                          outcome: str = Query('all', max_length=24), page: int = Query(1, ge=1),
                          page_size: int = Query(50, ge=1, le=100),
                          user=Depends(admin_user), db=Depends(m.dbdep)):
+        """Return quality metrics, filtered cases, notification issues, and daily trends."""
         _admin(db, user)
         rows = _quality_rows(db)
         now_at = datetime.now(timezone.utc)
@@ -2289,6 +2384,7 @@ def register(app, *, auth):
 
     @app.get(prefix + '/dispatch-quality/cases/{identifier}')
     def quality_case(identifier: str, user=Depends(admin_user), db=Depends(m.dbdep)):
+        """Return one visible recording case with its processing history and suggested follow-up."""
         _admin(db, user)
         row = db.get(Record, identifier)
         if row is None or row.organization_id != ORG or row.kind != 'leader_recording':
@@ -2330,6 +2426,7 @@ def register(app, *, auth):
     @app.get(prefix + '/storage.csv')
     def storage_csv(days: int = Query(7, ge=1, le=14), category: str = Query('all', max_length=16),
                     user=Depends(admin_user), db=Depends(m.dbdep)):
+        """Export server media inventory metadata with a row cap and audit entry."""
         _admin(db, user)
         items = _storage_items(db)
         if category and category != 'all':
@@ -2348,6 +2445,7 @@ def register(app, *, auth):
                 eligible: bool = Query(False), page: int = Query(1, ge=1),
                 page_size: int = Query(50, ge=1, le=100), user=Depends(admin_user),
                 db=Depends(m.dbdep)):
+        """Return paginated media inventory, storage totals, trends, and cleanup revision."""
         _admin(db, user)
         items = _storage_items(db)
         totals, counts = _storage_totals(items)
@@ -2378,12 +2476,14 @@ def register(app, *, auth):
 
     @app.post(prefix + '/storage/cleanup')
     def cleanup(body: Cleanup, user=Depends(admin_user), db=Depends(m.dbdep)):
+        """Validate cleanup eligibility, mark pending work, delete files, and finalize matching tokens."""
         _admin(db, user)
         folder = _media_dir()
         if not folder.is_dir() or folder.is_symlink():
             _problem('ADMIN_STORAGE_CHANGED', 409)
         db.execute(text('BEGIN IMMEDIATE'))
         current = {item['id']: item for item in _storage_items(db)}
+        # Reject stale previews before marking or deleting any selected file.
         if body.revision != _cleanup_revision(list(current.values())):
             db.rollback()
             _problem('ADMIN_STORAGE_CHANGED', 409)
@@ -2395,6 +2495,7 @@ def register(app, *, auth):
             if identifier.startswith('orphan:') and not body.include_orphans:
                 _problem('ADMIN_CLEANUP_NOT_ALLOWED', 422, {'id': identifier})
             targets.append(item)
+        # Persist pending state first so filesystem failures leave recoverable cleanup work.
         token = m.uid()
         for item in targets:
             if item['id'].startswith('orphan:'):
@@ -2437,6 +2538,7 @@ def register(app, *, auth):
             if row is None:
                 continue
             value = unpack(row)
+            # Only this cleanup attempt may finalize the row; a newer attempt owns its own token.
             if value.get('state') != 'cleanup_pending' or value.get('cleanup_token') != token:
                 continue
             value.update(state='cleaned', cleaned_at=now(), cleaned_bytes=item['bytes'])
@@ -2454,6 +2556,7 @@ def register(app, *, auth):
     # ------------------------------------------------------------------ settings
     @app.get(prefix + '/archive-settings')
     def archive_settings(user=Depends(admin_user), db=Depends(m.dbdep)):
+        """Return the effective automatic archive period, activation anchor, and supported limits."""
         _admin(db, user)
         value = _settings(db)
         days = value['auto_archive_days']
@@ -2465,6 +2568,7 @@ def register(app, *, auth):
     @app.put(prefix + '/archive-settings')
     def save_archive_settings(body: ArchiveSettingsBody, user=Depends(admin_user),
                               db=Depends(m.dbdep)):
+        """Save versioned archive settings while preserving other admin settings."""
         cfg, ctl, scope, grant = _admin(db, user)
         days = body.auto_archive_days
         if days is not None and not 30 <= days <= 365:
@@ -2509,6 +2613,7 @@ def register(app, *, auth):
 
     @app.get(prefix + '/settings')
     def settings(user=Depends(admin_user), db=Depends(m.dbdep)):
+        """Return editable member defaults and read-only directory, timing, and push configuration."""
         cfg, ctl, scope, grant = _admin(db, user)
         value = _settings(db)
         state = _directory_state(db)
@@ -2553,6 +2658,7 @@ def register(app, *, auth):
 
     @app.put(prefix + '/settings')
     def save_settings(body: SettingsBody, user=Depends(admin_user), db=Depends(m.dbdep)):
+        """Save versioned new-member defaults while preserving archive settings and auditing changes."""
         cfg, ctl, scope, grant = _admin(db, user)
         db.execute(text('BEGIN IMMEDIATE'))
         row = _settings_row(db)
@@ -2591,6 +2697,7 @@ def register(app, *, auth):
     @app.get(prefix + '/audit.csv')
     def audit_csv(category: str = Query('admin', max_length=16), query: str = Query('', max_length=200),
                   user=Depends(admin_user), db=Depends(m.dbdep)):
+        """Export filtered admin or business audit entries with a row cap and export audit."""
         _admin(db, user)
         rows = _audit_rows(db, category)
         if query:
@@ -2608,6 +2715,7 @@ def register(app, *, auth):
     def audit(category: str = Query('admin', max_length=16), query: str = Query('', max_length=200),
               page: int = Query(1, ge=1), page_size: int = Query(50, ge=1, le=100),
               user=Depends(admin_user), db=Depends(m.dbdep)):
+        """Return paginated admin or business audit history matching the requested category and text."""
         _admin(db, user)
         rows = _audit_rows(db, category)
         if query:
@@ -2618,6 +2726,7 @@ def register(app, *, auth):
                 'category': category}
 
     def _audit_rows(db, category):
+        """Load the complete selected audit categories and merge them in reverse time order."""
         if category not in ('admin', 'business', 'all'):
             _problem('ADMIN_INVALID_FILTER', 422, {'field': 'category'})
         rows = []
@@ -2664,6 +2773,7 @@ def register(app, *, auth):
 
 
 def _reassign(db, cfg, user, member_id, target_id, task_rows):
+    """Reassign task rows to an eligible member, record histories, and queue instruction notices."""
     if not target_id or target_id == member_id:
         _problem('ADMIN_MEMBER_TARGET_INVALID', 422)
     if not assignable(db, target_id):
@@ -2695,6 +2805,7 @@ def _reassign(db, cfg, user, member_id, target_id, task_rows):
         value.update(assignee=new_assignee, updated_at=now())
         m._cas(db, row, row.version, value)
         from app.task_events import queue
+        # Queue the assignee change with the task mutation so handover and notices stay consistent.
         queue(db, row, 'instruction', user)
         count += 1
     from app.task_events import flush

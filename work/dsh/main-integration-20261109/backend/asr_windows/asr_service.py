@@ -1,4 +1,6 @@
-"""Single-request SenseVoiceSmall service on authenticated IPv4 loopback."""
+"""Serve SenseVoiceSmall transcription for the backend on authenticated IPv4 loopback.
+Decode audio locally with ffmpeg and load only the pinned model file.
+Requests run serially; uncertain inference failures shut down the service."""
 import hashlib
 import hmac
 import io
@@ -30,6 +32,7 @@ CONTENT_TYPES = {
 
 
 def digest(path):
+    """Return the SHA-256 of a file read in bounded blocks."""
     hasher = hashlib.sha256()
     with path.open("rb") as stream:
         for block in iter(lambda: stream.read(1024 * 1024), b""):
@@ -38,6 +41,7 @@ def digest(path):
 
 
 def decode_audio(payload, suffix, folder, ffmpeg):
+    """Decode supported audio into validated mono 16 kHz PCM and return path, duration and elapsed time."""
     source = folder / ("input" + suffix)
     target = folder / "decoded.wav"
     source.write_bytes(payload)
@@ -68,23 +72,29 @@ def decode_audio(payload, suffix, folder, ffmpeg):
 
 
 class TCPServer(socketserver.TCPServer):
+    """Accept one queued request at a time without allowing address reuse."""
     request_queue_size = 1
     allow_reuse_address = False
 
     def server_bind(self):
+        """Use exclusive socket binding on Windows before binding the listening socket."""
+        # Windows needs exclusive binding so another listener cannot share this service port.
         if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
             self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
         super().server_bind()
 
 
 class Handler(BaseHTTPRequestHandler):
+    """Handle authenticated health and transcription requests without request logging."""
     protocol_version = "HTTP/1.0"
     timeout = 10
 
     def log_message(self, format, *args):
+        """Suppress default HTTP logging to keep request details out of logs."""
         pass
 
     def reply(self, code, data):
+        """Send an uncached JSON response with an explicit byte length."""
         body = json.dumps(data, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
         self.send_response(code)
         self.send_header("Content-Type", "application/json; charset=utf-8")
@@ -94,6 +104,7 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def authorized(self):
+        """Verify the ASR token with constant-time comparison and reject unauthorized requests."""
         supplied = self.headers.get("X-A1-ASR-Token", "")
         if not hmac.compare_digest(supplied.encode("utf-8"), self.server.token.encode("ascii")):
             self.reply(401, {"state": "blocked", "code": "ASR_TOKEN_REJECTED"})
@@ -101,6 +112,8 @@ class Handler(BaseHTTPRequestHandler):
         return True
 
     def do_GET(self):
+        """Return model readiness only for an authenticated health request."""
+        # Authenticate before reading audio or returning service details.
         if not self.authorized():
             return
         if self.path != "/healthz":
@@ -108,11 +121,13 @@ class Handler(BaseHTTPRequestHandler):
         return self.reply(200, {"status": "ready", "provider": {"name": "FunASR", "model_id": "FunAudioLLM/SenseVoiceSmall", "revision": MODEL_REVISION, "device": "cpu"}})
 
     def do_POST(self):
+        """Authenticate, validate and transcribe bounded audio; terminate after uncertain inference failures."""
         if not self.authorized():
             return
         if self.path != "/v1/transcribe":
             return self.reply(404, {"state": "blocked", "code": "NOT_FOUND"})
         start = time.perf_counter()
+        # Require a bounded declared body size instead of accepting streaming transfer encodings.
         if self.headers.get("Transfer-Encoding"):
             return self.reply(411, {"state": "blocked", "code": "CONTENT_LENGTH_REQUIRED"})
         try:
@@ -136,6 +151,7 @@ class Handler(BaseHTTPRequestHandler):
         if len(payload) != length:
             return self.reply(408, {"state": "unknown", "code": "AUDIO_READ_INCOMPLETE"})
         actual = hashlib.sha256(payload).hexdigest()
+        # Bind inference to the exact uploaded bytes rather than trusting client metadata.
         if not hmac.compare_digest(expected, actual):
             return self.reply(422, {"state": "blocked", "code": "AUDIO_SHA256_MISMATCH"})
         try:
@@ -164,6 +180,7 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(422, {"state": "blocked", "code": str(error)})
         except TimeoutError:
             self.reply(504, {"state": "unknown", "code": "ASR_DEADLINE_EXCEEDED"})
+            # Shutdown must run on another thread to avoid deadlocking the serving thread.
             threading.Thread(target=self.server.shutdown, daemon=True).start()
         except Exception:
             self.reply(503, {"state": "unknown", "code": "ASR_INFERENCE_UNKNOWN"})
@@ -171,6 +188,7 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def make_server(port, token, model, ffmpeg, temp_dir):
+    """Create a loopback server and attach its token, model, decoder and temporary directory."""
     server = TCPServer(("127.0.0.1", port), Handler)
     server.token = token
     server.model = model
@@ -180,6 +198,7 @@ def make_server(port, token, model, ffmpeg, temp_dir):
 
 
 def load_model(model_dir):
+    """Load the local CPU model with bounded thread counts and update checks disabled."""
     import torch
     from funasr import AutoModel
     torch.set_num_threads(2)
@@ -188,6 +207,7 @@ def load_model(model_dir):
 
 
 def main():
+    """Validate runtime inputs and model hash, then serve until a stop signal or shutdown."""
     try:
         model_dir = Path(os.environ["A1_ASR_MODEL_DIR"])
         ffmpeg = Path(os.environ["A1_ASR_FFMPEG"])
@@ -203,11 +223,13 @@ def main():
             raise ValueError
     except (KeyError, ValueError, OSError):
         raise SystemExit("ASR_START_REJECTED") from None
+    # Verify the pinned local weights before invoking the model loader.
     if digest(model_dir / "model.pt") != MODEL_FILE_SHA256:
         raise SystemExit("ASR_MODEL_HASH_MISMATCH")
     model = load_model(model_dir)
     server = make_server(port, token, model, ffmpeg, temp_dir)
     def stopping(*_):
+        """Convert a process stop signal into orderly server cleanup."""
         raise KeyboardInterrupt
     signal.signal(signal.SIGINT, stopping)
     for name in ("SIGTERM", "SIGBREAK"):

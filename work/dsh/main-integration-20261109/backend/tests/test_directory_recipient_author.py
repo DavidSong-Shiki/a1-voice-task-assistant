@@ -1,4 +1,7 @@
-"""Recipient seam only, complete synthetic directory and in-process providers."""
+"""Check recipient binding at the recording workflow's directory boundary.
+Complete synthetic directory readers and in-process ASR/model fakes cover
+selection, revision changes, ambiguity and approved synthetic uploads.
+Full source evidence and server-owned scope must prevent stale or unsafe dispatch."""
 import asyncio,copy,json
 from uuid import uuid4
 import pytest
@@ -9,19 +12,26 @@ from test_enterprise_directory_author import grant,sync,Reader
 L='/api/v1/leader'
 
 def directory_client(pilot):
+ """Authorize and sync a synthetic directory, then return the leader client and employees."""
  grant(pilot);sync(pilot);c=pilot.login()[0];return c,ok(c.get(L+'/employees'))['items']
 def selected(c,employee):
+ """Return a recipient binding tied to current roster and authorization revisions."""
  state=ok(c.get(L+'/directory/status'));return {'employee_id':employee['id'],**{k:state[k] for k in ('roster_revision','authorization_revision')}}
 def flow(pilot,text,mention,selection=None,**action):
+ """Run fake-provider recording flow and return detail, call history and upload result."""
  from app import demo_mvp as m
  calls=[]
- async def asr(v):calls.append('asr');return {'text':text,'completeness':'full','audio_sha256':v['audio_sha256'],'evidence_kind':'synthetic_fixture'}
+ async def asr(v):
+     """Return the supplied transcript bound to the requested audio digest."""
+     calls.append('asr');return {'text':text,'completeness':'full','audio_sha256':v['audio_sha256'],'evidence_kind':'synthetic_fixture'}
  async def model(v):
+  """Return a synthetic plan with the requested recipient and action overrides."""
   calls.append('model');return {'evidence_kind':'synthetic_fixture','plan':{'schema_version':'workbench.1','needs_attention':False,'actions':[{'category':'execution','speech_act':'direct','task_text':'合成检查','assignee_mention':mention,'department_mention':None,'due_text':None,'no_due':True,'target_task_hint':None,'missing_fields':[],'evidence':[text],**action}]}}
  pilot.app=m.build_app(instance_id=m.settings.instance_id,personal_code_resolver=pilot.resolver,recording_transcriber=asr,recording_analyzer=model)
  c=pilot.login()[0];r=recording(c,**({'recipient_selection':selection} if selection else {}));saved=ok(upload(c,r));return c,ok(c.get(L+'/recordings/'+r['id'])),calls,saved
 
 def test_binding_saved_full_departments_replay_and_public_revision(pilot,tmp_path):
+ """Preserve full departments and replay binding while exposing staleness after sync."""
  c,people=directory_client(pilot);person=next(p for p in people if len(p['departments'])==2);b=selected(c,person);key=uuid4().hex
  r=recording(c,idempotency_key=key,recipient_selection=b)
  assert r['recipient_selection']['state']=='valid' and len(r['recipient_selection']['employee']['departments'])==2
@@ -33,6 +43,7 @@ def test_binding_saved_full_departments_replay_and_public_revision(pilot,tmp_pat
  dest=tmp_path/'bound';backup_personal(pilot.state,dest,private_config=pilot.private_config);_,meta=validate_backup_personal(dest,private_config=pilot.private_config);assert meta['counts']['leader_recording']==1
 
 def test_missing_person_rejected_and_old_binding_hidden(pilot):
+ """Reject removed recipients and hide unavailable details from old bindings."""
  c,people=directory_client(pilot);person=next(p for p in people if p['name']=='合成员工乙');b=selected(c,person);r=recording(c,recipient_selection=b)
  from app.enterprise_directory import approve_staged
  attempt,_=sync(pilot,remove={'synthetic-u2'});approve_staged(attempt['sync_id'],review_ref='synthetic:review')
@@ -40,12 +51,14 @@ def test_missing_person_rejected_and_old_binding_hidden(pilot):
  response=c.post(L+'/recordings',json={'idempotency_key':uuid4().hex,'title':'合成','filename':'synthetic.wav','mime_type':'audio/wav','recipient_selection':b});assert response.status_code==404
 
 def test_unique_full_source_automatically_creates_only_one_task(pilot):
+ """Create one task for an unambiguous source recipient without sending notices."""
  c,people=directory_client(pilot);c,r,calls,_=flow(pilot,'请合成员工甲完成合成检查，不设截止时间。','合成员工甲')
  assert r['workflow']['state']=='succeeded',r['workflow'];assert r['instruction']['resources'][0]['assignee']['name']=='合成员工甲'
  assert len(ok(c.get('/api/v1/demo-mvp/tasks'))['items'])==1 and calls==['asr','model']
  assert ok(c.get('/api/v1/demo-mvp/notifications'))['items']==[]
 
 def test_explicit_recipient_without_source_person_can_bind(pilot):
+ """Use explicit preselection only when the source does not name a recipient."""
  c,people=directory_client(pilot);person=people[0];b=selected(c,person)
  c,r,calls,_=flow(pilot,'请完成合成检查，不设截止时间。',None,b)
  assert r['workflow']['state']=='succeeded',r['workflow'];assert r['instruction']['resources'][0]['assignee']['id']==person['id']
@@ -53,28 +66,36 @@ def test_explicit_recipient_without_source_person_can_bind(pilot):
 
 @pytest.mark.parametrize('text,mention',[('请合成员工乙完成合成检查，不设截止时间。','合成员工乙'),('请合成员工甲和合成员工乙完成合成检查，不设截止时间。','合成员工甲')])
 def test_source_conflict_cannot_be_overridden_by_preselection(pilot,text,mention):
+ """Reject source recipients that conflict with the preselected person."""
  c,people=directory_client(pilot);person=next(p for p in people if p['name']=='合成员工甲')
  c,r,calls,_=flow(pilot,text,mention,selected(c,person));assert r['workflow']['code']=='PERSON_RECIPIENT_CONFLICT',r['workflow']
  assert ok(c.get('/api/v1/demo-mvp/tasks'))['items']==[]
 
 def test_full_source_conditional_cannot_be_hidden_by_model_evidence(pilot):
+ """Reject conditional source wording even when model evidence omits the condition."""
  c,people=directory_client(pilot);text='如果批准，请合成员工甲完成合成检查，不设截止时间。'
  c,r,calls,_=flow(pilot,text,'合成员工甲',evidence=['请合成员工甲完成合成检查，不设截止时间。'])
  assert r['workflow']['code']=='NON_DIRECT_OR_UNCERTAIN_ACTION' and ok(c.get('/api/v1/demo-mvp/tasks'))['items']==[]
 
 def test_sync_changed_at_model_boundary_never_dispatches_old_recording(pilot):
+ """Block dispatch when roster synchronization occurs during model analysis."""
  from app import demo_mvp as m
  c,people=directory_client(pilot);calls=[];text='请合成员工甲完成合成检查，不设截止时间。'
- async def asr(v):calls.append('asr');return {'text':text,'completeness':'full','audio_sha256':v['audio_sha256'],'evidence_kind':'synthetic_fixture'}
+ async def asr(v):
+     """Return synthetic ASR text and record the call."""
+     calls.append('asr');return {'text':text,'completeness':'full','audio_sha256':v['audio_sha256'],'evidence_kind':'synthetic_fixture'}
  async def model(v):
+  """Refresh the synthetic directory before returning the action plan."""
   from app.enterprise_directory import sync as run
   calls.append('model');await run(Reader(pilot.cfg['organization_id']))
   return {'evidence_kind':'synthetic_fixture','plan':{'schema_version':'workbench.1','needs_attention':False,'actions':[{'category':'execution','speech_act':'direct','task_text':'合成','assignee_mention':'合成员工甲','department_mention':None,'due_text':None,'no_due':True,'target_task_hint':None,'missing_fields':[],'evidence':[text]}]}}
  pilot.app=m.build_app(instance_id=m.settings.instance_id,personal_code_resolver=pilot.resolver,recording_transcriber=asr,recording_analyzer=model)
  c=pilot.login()[0];r=ok(upload(c,recording(c)));r=ok(c.get(L+'/recordings/'+r['id']));assert r['workflow']['code']=='DIRECTORY_VERSION_CHANGED',r['workflow']
+ # Provider checkpoints may exist, but a changed roster must fence the task write.
  assert calls==['asr','model'] and ok(c.get('/api/v1/demo-mvp/tasks'))['items']==[]
 
 def test_manual_refresh_updates_original_task_id_without_reassign(pilot):
+ """Refresh recipient revisions in place without changing task identity or assignee."""
  c,people=directory_client(pilot);person=next(p for p in people if p['name']=='合成员工甲');b=selected(c,person)
  c,r,calls,_=flow(pilot,'请完成合成检查，不设截止时间。',None,b);assert r['workflow']['state']=='succeeded',r['workflow']
  original=r['instruction']['resources'][0]['resource_id'];sync(pilot)
@@ -88,10 +109,14 @@ def test_manual_refresh_updates_original_task_id_without_reassign(pilot):
  assert len(ok(c.get('/api/v1/demo-mvp/tasks'))['items'])==1 and calls==['asr','model']
 
 def test_homonym_waits_then_explicit_choice_uses_same_checkpoints(pilot):
+ """Wait on homonym ambiguity and reuse checkpoints after explicit selection."""
  from app.enterprise_directory import sync as run
  class Twins(Reader):
+  """Provide synthetic members with identical display names."""
   async def members(self,department,cursor):
+   """Return a member page with deliberately identical names for selection testing."""
    page=await super().members(department,cursor)
+   # Force equal names so only an explicit candidate choice can authorize dispatch.
    for p in page['list']:p['name']='同名合成人员'
    return page
  grant(pilot);asyncio.run(run(Twins(pilot.cfg['organization_id'])))
@@ -103,10 +128,14 @@ def test_homonym_waits_then_explicit_choice_uses_same_checkpoints(pilot):
  assert len(ok(c.get('/api/v1/demo-mvp/tasks'))['items'])==1
 
 def test_directory_authorization_revision_revoked_at_provider_boundary(pilot):
+ """Block dispatch if directory authorization is revoked during model analysis."""
  from app import demo_mvp as m
  c,people=directory_client(pilot);text='请合成员工甲完成合成检查，不设截止时间。'
- async def asr(v):return {'text':text,'completeness':'full','audio_sha256':v['audio_sha256'],'evidence_kind':'synthetic_fixture'}
+ async def asr(v):
+     """Return fixed synthetic text bound to the input audio digest."""
+     return {'text':text,'completeness':'full','audio_sha256':v['audio_sha256'],'evidence_kind':'synthetic_fixture'}
  async def model(v):
+  """Revoke directory authorization before returning a synthetic plan."""
   grant(pilot,enabled=False)
   return {'evidence_kind':'synthetic_fixture','plan':{'schema_version':'workbench.1','needs_attention':False,'actions':[{'category':'execution','speech_act':'direct','task_text':'合成','assignee_mention':'合成员工甲','department_mention':None,'due_text':None,'no_due':True,'target_task_hint':None,'missing_fields':[],'evidence':[text]}]}}
  pilot.app=m.build_app(instance_id=m.settings.instance_id,personal_code_resolver=pilot.resolver,recording_transcriber=asr,recording_analyzer=model)
@@ -114,9 +143,12 @@ def test_directory_authorization_revision_revoked_at_provider_boundary(pilot):
  assert ok(c.get('/api/v1/demo-mvp/tasks'))['items']==[] and c.get(r['audio_url']).status_code==200
 
 def test_test_provider_never_targets_formal_directory(pilot):
+ """Reject synthetic model dispatch against directory state marked as formal evidence."""
  from app import demo_mvp as m
  from app.enterprise_directory import authorize_all,sync as run
- class Formal(Reader):evidence_kind='dingtalk_readonly'
+ class Formal(Reader):
+     """Mark fake reader results as formal evidence without a real corporate read."""
+     evidence_kind='dingtalk_readonly'
  # Fake reader/config only, not a real corporate read or permission grant.
  authorize_all(authorization_ref='synthetic:scope-boundary-test',synthetic=False)
  asyncio.run(run(Formal(pilot.cfg['organization_id'])))
@@ -126,22 +158,30 @@ def test_test_provider_never_targets_formal_directory(pilot):
 
 @pytest.mark.parametrize('missing', [['assignee'],['assignee','due']])
 def test_preselection_fills_only_sole_missing_assignee(pilot,missing):
+ """Fill only a sole missing assignee from preselection, retaining other attention needs."""
  from app import demo_mvp as m
  c,people=directory_client(pilot);b=selected(c,people[0]);text='请完成合成检查，不设截止时间。'
- async def asr(v):return {'text':text,'completeness':'full','audio_sha256':v['audio_sha256'],'evidence_kind':'synthetic_fixture'}
- async def model(v):return {'evidence_kind':'synthetic_fixture','plan':{'schema_version':'workbench.1','needs_attention':True,'actions':[{'category':'execution','speech_act':'direct','task_text':'合成检查','assignee_mention':None,'department_mention':None,'due_text':None,'no_due':True,'target_task_hint':None,'missing_fields':missing,'evidence':[text]}]}}
+ async def asr(v):
+     """Return fixed synthetic text for recipient preselection testing."""
+     return {'text':text,'completeness':'full','audio_sha256':v['audio_sha256'],'evidence_kind':'synthetic_fixture'}
+ async def model(v):
+     """Return a synthetic plan with the parameterized missing fields."""
+     return {'evidence_kind':'synthetic_fixture','plan':{'schema_version':'workbench.1','needs_attention':True,'actions':[{'category':'execution','speech_act':'direct','task_text':'合成检查','assignee_mention':None,'department_mention':None,'due_text':None,'no_due':True,'target_task_hint':None,'missing_fields':missing,'evidence':[text]}]}}
  pilot.app=m.build_app(instance_id=m.settings.instance_id,personal_code_resolver=pilot.resolver,recording_transcriber=asr,recording_analyzer=model)
  c=pilot.login()[0];r=ok(upload(c,recording(c,recipient_selection=b)));r=ok(c.get(L+'/recordings/'+r['id']))
  assert (r['workflow']['state']=='succeeded')==(missing==['assignee']),r['workflow']
  if missing!=['assignee']:assert r['workflow']['code']=='MODEL_ATTENTION_REQUIRED'
 
 def test_known_approved_synthetic_audio_upload_requires_dedicated_state(pilot):
+ """Reject approved synthetic audio when directory state is not isolated."""
  from app.enterprise_directory import authorize_all,sync as run
  from pathlib import Path
  # This test reads only an already approved public synthetic WAV, never media.
  path=Path(__file__).resolve().parent/'fixtures/automation/single-absolute.wav'
  assert path.is_file()
- class Formal(Reader):evidence_kind='dingtalk_readonly'
+ class Formal(Reader):
+     """Mark fake reader data as formal evidence to exercise scope rejection."""
+     evidence_kind='dingtalk_readonly'
  authorize_all(authorization_ref='synthetic:scope-boundary',synthetic=False);asyncio.run(run(Formal(pilot.cfg['organization_id'])))
  c=pilot.login()[0];r=recording(c);response=upload(c,r,data=path.read_bytes())
  assert response.status_code==409 and response.json()['error']['code']=='SYNTHETIC_AUDIO_REQUIRES_ISOLATED_STATE'
@@ -149,8 +189,11 @@ def test_known_approved_synthetic_audio_upload_requires_dedicated_state(pilot):
  assert ok(c.get(L+'/config'))['validation']['synthetic_audio_upload_enabled'] is False
 
 def test_formal_history_cannot_be_relabelled_synthetic_for_replay(pilot):
+ """Keep formal-history state ineligible for later synthetic replay."""
  from app.enterprise_directory import authorize_all,sync as run
- class Formal(Reader):evidence_kind='dingtalk_readonly'
+ class Formal(Reader):
+     """Mark fake reader data as formal to establish historical scope."""
+     evidence_kind='dingtalk_readonly'
  authorize_all(authorization_ref='synthetic:prior-formal-scope',synthetic=False);asyncio.run(run(Formal(pilot.cfg['organization_id'])))
  grant(pilot);sync(pilot)
  c,r,calls,_=flow(pilot,'请合成员工甲完成合成检查，不设截止时间。','合成员工甲')
@@ -158,6 +201,7 @@ def test_formal_history_cannot_be_relabelled_synthetic_for_replay(pilot):
  assert not ok(c.get(L+'/config'))['validation']['synthetic_audio_upload_enabled']
 
 def test_unknown_body_fields_cannot_switch_scope_and_dto_is_server_owned(pilot,tmp_path):
+ """Reject client-owned scope fields and expose only server-derived validation scope."""
  import os
  from pathlib import Path
  c,people=directory_client(pilot);person=people[0];b=selected(c,person)
@@ -169,6 +213,7 @@ def test_unknown_body_fields_cannot_switch_scope_and_dto_is_server_owned(pilot,t
   Path(os.environ['A1_RECIPIENT_DTO_OUTPUT']).write_text(json.dumps({'evidence_kind':'synthetic_https_asgi','leader_config':config,'recipient_create_request':b,'audio_upload_result':saved,'recording_detail':r},ensure_ascii=False,indent=2)+'\n')
 
 def test_omitted_recipient_extensions_preserve_legacy_idempotency_signatures(pilot):
+ """Preserve legacy idempotency payloads when optional extensions are omitted."""
  from app.leader_console import RecordingCreate
  from app.recording_workflow import Instruction
  from app.person_selections import Select
@@ -183,6 +228,7 @@ def test_omitted_recipient_extensions_preserve_legacy_idempotency_signatures(pil
 
 
 def test_desktop_synthetic_upload_requires_approved_audio_and_isolated_draft(pilot):
+ """Accept only approved synthetic bytes in an isolated draft without dispatching work."""
  from pathlib import Path
  import hashlib,os
  c,_=directory_client(pilot)
@@ -212,6 +258,7 @@ def test_desktop_synthetic_upload_requires_approved_audio_and_isolated_draft(pil
 
 
 def test_manual_input_preserves_explicit_no_due_without_auto_dispatch(pilot):
+ """Keep explicit no-deadline manual input as a draft without creating a task."""
  c,_=directory_client(pilot)
  value,_=pilot.draft(c,text='请合成员工甲检查设备，不设截止时间。')
  draft=ok(value)
@@ -224,9 +271,12 @@ def test_manual_input_preserves_explicit_no_due_without_auto_dispatch(pilot):
 
 
 def test_duplicate_verified_alias_shows_candidates_without_binding(pilot):
+ """Require selection for duplicate verified aliases without exposing alias internals."""
  from app.enterprise_directory import sync as directory_sync
  class Aliases(Reader):
+  """Provide synthetic members sharing one verified alias."""
   async def members(self,department,cursor):
+   """Return a member page with shared aliases to force recipient ambiguity."""
    page=await super().members(department,cursor)
    for member in page['list']:member['aliases']=['小甲']
    return page

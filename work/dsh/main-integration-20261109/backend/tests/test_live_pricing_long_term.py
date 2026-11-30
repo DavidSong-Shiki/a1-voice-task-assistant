@@ -1,4 +1,9 @@
-"""Pricing mode transition against the original synthetic checkpoint and ledger."""
+"""Test pricing mode transitions against original synthetic checkpoints and ledgers.
+setup_live supplies fake directory, speech and model transport; reload_profile
+reuses that transport while changing only the temporary pricing profile.
+Long-term pricing must preserve activation and accounting history, reject
+unreviewed terms and retain duplicate-attempt protection.
+"""
 import json
 from datetime import datetime, timedelta, timezone
 
@@ -10,6 +15,7 @@ from test_personal_pilot import pilot
 
 
 def long_term(lab):
+    """Return the profile with explicit reviewed long-term model and currency prices."""
     return {**lab['cfg'], 'pricing_valid_until': None, 'pricing_long_term': {
         'model': 'deepseek-flash', 'currency': 'CNY',
         'input_per_million': 2, 'output_per_million': 8,
@@ -17,6 +23,7 @@ def long_term(lab):
 
 
 def reload_profile(lab, pilot, cfg):
+    """Write a temporary profile and install an analyzer using the existing mock transport."""
     from app.live_model import LiveAnalyzer
 
     lab['profile'].write_text(json.dumps(cfg))
@@ -26,6 +33,7 @@ def reload_profile(lab, pilot, cfg):
 
 
 def test_finite_expiry_and_explicit_long_term_preserve_checkpoint_and_budget(pilot, tmp_path):
+    """Replace expired finite pricing with long-term terms without changing checkpoints or budget files."""
     from app.live_enable_checkpoint import path
     from app.live_model_budget import anchor_path
 
@@ -33,6 +41,7 @@ def test_finite_expiry_and_explicit_long_term_preserve_checkpoint_and_budget(pil
     original = lab['analyzer']
     floor = original.activation_after()
     files = [path(lab['cfg']), lab['budget_file'], anchor_path(lab['budget_file'])]
+    # Compare checkpoint, ledger and anchor bytes to detect any pricing-triggered state reset.
     before = [file.read_bytes() for file in files]
     now = datetime.now(timezone.utc)
     lab['cfg'].update(pricing_verified_at=(now-timedelta(days=30, hours=1)).isoformat(),
@@ -49,6 +58,7 @@ def test_finite_expiry_and_explicit_long_term_preserve_checkpoint_and_budget(pil
 
 
 def test_missing_invalid_or_changed_terms_stop_before_calls(pilot, tmp_path):
+    """Reject incomplete, changed or future-dated pricing terms before any supplier calls."""
     from app.voice_model import ModelError
 
     lab = setup_live(pilot, tmp_path)
@@ -71,6 +81,7 @@ def test_missing_invalid_or_changed_terms_stop_before_calls(pilot, tmp_path):
 
 @pytest.mark.parametrize('unknown', [False, True])
 def test_long_term_respects_original_budget_stop(pilot, tmp_path, unknown):
+    """Preserve original attempt accounting and duplicate protection under long-term pricing."""
     from app import live_model_budget as budget
     from app.voice_model import ModelError
 
@@ -83,6 +94,7 @@ def test_long_term_respects_original_budget_stop(pilot, tmp_path, unknown):
         claim = budget.reserve(file, cfg, req, b'synthetic')
         with pytest.raises(ModelError, match='MODEL_ATTEMPT_ALREADY_CLAIMED_NO_RETRY'):
             budget.reserve(file, cfg, req, b'synthetic')
+        # Unknown usage retains its reserve; known usage settles token cost on the same ledger.
         if unknown:
             budget.settle(file, cfg, claim, code='MODEL_PROVIDER_RESULT_UNKNOWN')
         else:

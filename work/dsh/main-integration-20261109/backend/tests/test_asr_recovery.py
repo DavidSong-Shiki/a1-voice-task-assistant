@@ -1,9 +1,8 @@
 """Incremental recovery tests using only temporary state and signed fake receipts.
-
-The fixture uses the existing ASR admin/host seams. It never executes Host.run:
-that boundary is replaced with a hard failure before any real provider action.
-New offline recovery API cases are added only after the integrator freezes them.
-"""
+The fixtures exercise ASR admin/host seams with fake identity and transport.
+RecoveryLab forbids Host.run; capture_lab permits only an allowlisted local child.
+No real provider action is allowed. New offline recovery API cases are added
+only after the integrator freezes them."""
 import os
 import copy
 import hashlib
@@ -28,17 +27,22 @@ _LOCAL_POPEN = subprocess.Popen
 
 
 class RecoveryLab:
+    """Hold isolated recording clients, signed bridge receipts and a controllable host."""
     def __repr__(self):
+        """Return a representation that identifies the synthetic recovery boundary."""
         return '<RecoveryLab: isolated synthetic state; provider I/O forbidden>'
 
     def get(self, job):
+        """Fetch and unwrap the current transcription job from the leader API."""
         return ok(self.leader.get(L + '/transcription-jobs/' + job['id']))
 
     def tick(self):
+        """Advance the application-side ASR scheduler once."""
         from app.asr_jobs import tick
         tick()
 
     def requests(self, action=None):
+        """Read private request payloads, optionally filtered by action."""
         from app.bridge_protocol import read_private
         values = [(path, read_private(path)['payload'])
                   for path in (self.spool / 'requests').glob('*.json')]
@@ -46,6 +50,7 @@ class RecoveryLab:
                 if action is None or value['action'] == action]
 
     def create(self, sample=0):
+        """Upload synthetic audio and create a transcription job without remote consent."""
         item = ok(upload(self.leader, recording(self.leader), wav_bytes(sample)))
         job = ok(self.leader.post(L + '/recordings/' + item['id'] + '/transcription-jobs', json={
             'idempotency_key': uuid4().hex, 'version': item['version'],
@@ -54,6 +59,7 @@ class RecoveryLab:
         return item, job
 
     def reserve_read(self):
+        """Drive a new job until exactly one read request is reserved."""
         item, job = self.create()
         self.tick(); self.host.step(); self.tick(); self.tick()
         reads = self.requests('read')
@@ -61,20 +67,24 @@ class RecoveryLab:
         return item, job, reads[0]
 
     def result(self, request_path):
+        """Read the signed result payload corresponding to a bridge request."""
         from app.bridge_protocol import read_private
         return read_private(self.spool / 'results' / request_path.name)['payload']
 
     def replace_result(self, request_path, payload):
+        """Replace a bridge result using the fixture's signing key."""
         from app.bridge_protocol import publish, signed
         publish(self.spool / 'results' / request_path.name,
                 signed(payload, self.control['key']), replace=True)
 
     def no_dispatch(self):
+        """Assert that recovery has created neither tasks nor task requests."""
         assert not records('task') and not records('task_request')
 
 
 @pytest.fixture
 def recovery_lab(users, tmp_path, monkeypatch):
+    """Build temporary synthetic bridge state and prohibit real provider execution."""
     from app.bridge_protocol import publish, load_control
     from app.asr_jobs import root
 
@@ -100,6 +110,7 @@ def recovery_lab(users, tmp_path, monkeypatch):
     host_type = module('asr_host').ASRHost
 
     def forbid_provider(*_args, **_kwargs):
+        """Fail immediately if recovery reaches the real provider boundary."""
         pytest.fail('Recovery test must never invoke the real provider/CLI boundary')
 
     monkeypatch.setattr(host_type, 'run', forbid_provider)
@@ -118,6 +129,7 @@ def recovery_lab(users, tmp_path, monkeypatch):
 
 @pytest.mark.skipif(os.name == 'nt', reason='依赖未纳入 git 的旧 bridge/runner 脚本（import fcntl），用户 2026-11-24 决定 Windows 跳过')
 def test_recovery_environment_uses_independent_synthetic_admin_and_host(recovery_lab):
+    """Ensure the recovery fixture exposes only unverified synthetic capabilities."""
     lab = recovery_lab
     capability = ok(lab.leader.get(L + '/config'))['recording']['transcription']
     assert capability['mode'] == 'synthetic_fixture'
@@ -133,6 +145,7 @@ def test_recovery_environment_uses_independent_synthetic_admin_and_host(recovery
 ])
 @pytest.mark.skipif(os.name == 'nt', reason='依赖未纳入 git 的旧 bridge/runner 脚本（import fcntl），用户 2026-11-24 决定 Windows 跳过')
 def test_signed_upload_receipt_must_match_original_reserved_claim(recovery_lab, field, wrong):
+    """Reject a signed upload receipt whose claim fields differ from the reservation."""
     lab = recovery_lab
     _, job = lab.create()
     lab.tick()
@@ -152,6 +165,7 @@ def test_signed_upload_receipt_must_match_original_reserved_claim(recovery_lab, 
 
 @pytest.mark.skipif(os.name == 'nt', reason='依赖未纳入 git 的旧 bridge/runner 脚本（import fcntl），用户 2026-11-24 决定 Windows 跳过')
 def test_late_upload_success_receipt_cannot_rewrite_original_unknown_job(recovery_lab):
+    """Keep an expired unknown upload unchanged when a late success receipt arrives."""
     lab = recovery_lab
     _, job = lab.create()
     lab.tick()
@@ -176,6 +190,7 @@ def test_late_upload_success_receipt_cannot_rewrite_original_unknown_job(recover
 
 @pytest.mark.skipif(os.name == 'nt', reason='依赖未纳入 git 的旧 bridge/runner 脚本（import fcntl），用户 2026-11-24 决定 Windows 跳过')
 def test_reserved_audio_hash_cannot_be_changed_before_worker_reads_file(recovery_lab):
+    """Reject audio changed after its digest was reserved, without importing input."""
     lab = recovery_lab
     item, job = lab.create()
     lab.tick()
@@ -195,6 +210,7 @@ def test_reserved_audio_hash_cannot_be_changed_before_worker_reads_file(recovery
 @pytest.mark.parametrize('invalid', ['mode', 'resource', 'pagination', 'endpoint'])
 @pytest.mark.skipif(os.name == 'nt', reason='依赖未纳入 git 的旧 bridge/runner 脚本（import fcntl），用户 2026-11-24 决定 Windows 跳过')
 def test_read_receipt_provenance_and_completeness_cannot_be_injected(recovery_lab, invalid):
+    """Reject read receipts with invalid provenance or incomplete transcript evidence."""
     lab = recovery_lab
     _, job, (path, _) = lab.reserve_read()
     lab.host.step()
@@ -217,6 +233,7 @@ def test_read_receipt_provenance_and_completeness_cannot_be_injected(recovery_la
 
 @pytest.mark.skipif(os.name == 'nt', reason='依赖未纳入 git 的旧 bridge/runner 脚本（import fcntl），用户 2026-11-24 决定 Windows 跳过')
 def test_duplicate_completed_receipt_does_not_duplicate_source_or_import_audit(recovery_lab):
+    """Replay a completed receipt without duplicating input, source or import audit records."""
     from app.service import unpack
 
     lab = recovery_lab
@@ -242,10 +259,13 @@ def test_duplicate_completed_receipt_does_not_duplicate_source_or_import_audit(r
 
 
 class MockLiveLab(RecoveryLab):
+    """Exercise live-mode transitions with synthetic identity and transport only."""
     def __repr__(self):
+        """Return a representation that makes the mocked transport boundary explicit."""
         return '<MockLiveLab: live-mode state machine, fake identity and transport, zero external calls>'
 
     def create(self, sample=0):
+        """Create a synthetic recording job with explicit remote-upload consent."""
         item = ok(upload(self.leader, recording(self.leader), wav_bytes(sample)))
         job = ok(self.leader.post(L + '/recordings/' + item['id'] + '/transcription-jobs', json={
             'idempotency_key': uuid4().hex, 'version': item['version'],
@@ -254,6 +274,7 @@ class MockLiveLab(RecoveryLab):
         return item, job
 
     def drive(self, job, steps=6):
+        """Drive a job through bounded host/scheduler steps until a terminal state is reached."""
         for _ in range(steps):
             self.tick(); self.host.step(); self.tick()
             value = self.get(job)
@@ -264,6 +285,7 @@ class MockLiveLab(RecoveryLab):
 
 @pytest.fixture
 def mock_live(users, tmp_path, monkeypatch):
+    """Build live-mode trial state with fake binding, responses and a frozen clock."""
     from app.bridge_protocol import publish, load_control, read_private
     from app.asr_jobs import root
     from test_dws_import import basic, transcript
@@ -283,6 +305,7 @@ def mock_live(users, tmp_path, monkeypatch):
         # Exercise configure_asr's actual live_trial validation and config output;
         # replace only the native credential/pinned-CLI binding with local fake
         # identities. No real config_dir, binary checks, or credentials are used.
+        """Replace native binding with synthetic credentials while retaining live-trial validation."""
         kwargs['fixture_dir'] = lab.fixture_dir
         kwargs['config_dir'] = None
         result = native_bind(state, **kwargs)
@@ -313,6 +336,7 @@ def mock_live(users, tmp_path, monkeypatch):
     host_type = module('asr_host').ASRHost
 
     def mock_run(_host, request, kind):
+        """Return controlled upload, metadata or transcript results and record each fake call."""
         from app.bridge_protocol import BridgeError
         lab.calls.append({'kind': kind, 'job_id': request['job_id'],
                           'attempt_id': request['attempt_id'],
@@ -341,6 +365,7 @@ def mock_live(users, tmp_path, monkeypatch):
         return transcript(request['resource_id'], FULL_TEXT)
 
     def forbid_process(*_args, **_kwargs):
+        """Fail immediately if a mock-live scenario attempts to launch a real process."""
         pytest.fail('Mock-live tests must never execute a real subprocess/CLI')
 
     monkeypatch.setattr(host_type, 'run', mock_run)
@@ -366,6 +391,7 @@ def mock_live(users, tmp_path, monkeypatch):
 ])
 @pytest.mark.skipif(os.name == 'nt', reason='依赖未纳入 git 的旧 bridge/runner 脚本（import fcntl），用户 2026-11-24 决定 Windows 跳过')
 def test_live_trial_configuration_requires_unique_sha_explicit_authorization_and_write_gate(mock_live, invalid):
+    """Reject trial configuration without one authorized digest and the explicit write gate."""
     lab = mock_live
     with pytest.raises((ValueError, RuntimeError)):
         lab.admin.configure_asr(lab.state, **{**lab.authorization, **invalid})
@@ -374,6 +400,7 @@ def test_live_trial_configuration_requires_unique_sha_explicit_authorization_and
 
 @pytest.mark.skipif(os.name == 'nt', reason='依赖未纳入 git 的旧 bridge/runner 脚本（import fcntl），用户 2026-11-24 决定 Windows 跳过')
 def test_unverified_trial_is_explicit_single_sample_and_still_requires_consent(mock_live):
+    """Expose a one-sample unverified trial but reject uploads without per-recording consent."""
     lab = mock_live
     cap = ok(lab.leader.get(L + '/config'))['recording']['transcription']
     assert cap['provider'] == 'dws_minutes' and cap['mode'] == 'live_dws'
@@ -393,6 +420,7 @@ def test_unverified_trial_is_explicit_single_sample_and_still_requires_consent(m
 
 @pytest.mark.skipif(os.name == 'nt', reason='依赖未纳入 git 的旧 bridge/runner 脚本（import fcntl），用户 2026-11-24 决定 Windows 跳过')
 def test_trial_scope_rejects_audio_outside_authorized_sha(mock_live):
+    """Reject audio outside the authorized trial digest before any provider call."""
     lab = mock_live
     item = ok(upload(lab.leader, recording(lab.leader), wav_bytes(1)))
     response = lab.leader.post(L + '/recordings/' + item['id'] + '/transcription-jobs', json={
@@ -405,6 +433,7 @@ def test_trial_scope_rejects_audio_outside_authorized_sha(mock_live):
 
 @pytest.mark.skipif(os.name == 'nt', reason='依赖未纳入 git 的旧 bridge/runner 脚本（import fcntl），用户 2026-11-24 决定 Windows 跳过')
 def test_live_mode_upload_and_read_wire_yields_provider_review_draft_with_source_chain(mock_live):
+    """Import a mocked live transcript as a review draft with its full source chain."""
     lab = mock_live
     _, job = lab.create()
     value = lab.drive(job)
@@ -432,6 +461,7 @@ def test_live_mode_upload_and_read_wire_yields_provider_review_draft_with_source
 
 @pytest.mark.skipif(os.name == 'nt', reason='依赖未纳入 git 的旧 bridge/runner 脚本（import fcntl），用户 2026-11-24 决定 Windows 跳过')
 def test_trial_generation_rejects_second_recording_even_after_first_succeeded(mock_live):
+    """Keep same-recording replay idempotent while rejecting a second trial recording."""
     lab = mock_live
     item, job = lab.create()
     assert lab.drive(job)['input_id']
@@ -453,6 +483,7 @@ def test_trial_generation_rejects_second_recording_even_after_first_succeeded(mo
 
 @pytest.mark.skipif(os.name == 'nt', reason='依赖未纳入 git 的旧 bridge/runner 脚本（import fcntl），用户 2026-11-24 决定 Windows 跳过')
 def test_concurrent_recording_requests_cannot_create_two_jobs_for_one_trial_generation(mock_live):
+    """Allow exactly one concurrent job reservation for a trial generation."""
     from fastapi.testclient import TestClient
 
     lab = mock_live
@@ -460,6 +491,7 @@ def test_concurrent_recording_requests_cannot_create_two_jobs_for_one_trial_gene
     barrier = Barrier(2)
 
     def compete(item):
+        """Submit one synchronized recording request using a separate authenticated client."""
         client = TestClient(lab.app)
         client.cookies.update(lab.leader.cookies)
         client.headers['X-CSRF-Token'] = lab.leader.headers['X-CSRF-Token']
@@ -481,6 +513,7 @@ def test_concurrent_recording_requests_cannot_create_two_jobs_for_one_trial_gene
 
 @pytest.mark.skipif(os.name == 'nt', reason='依赖未纳入 git 的旧 bridge/runner 脚本（import fcntl），用户 2026-11-24 决定 Windows 跳过')
 def test_host_persistent_scope_claim_blocks_different_job_after_worker_rebuild(mock_live):
+    """Keep a persisted trial claim effective after rebuilding the worker."""
     from app.bridge_protocol import publish, signed, read_private
 
     lab = mock_live
@@ -493,6 +526,7 @@ def test_host_persistent_scope_claim_blocks_different_job_after_worker_rebuild(m
               'attempt_id': hashlib.sha256((second_job + ':upload:1').encode()).hexdigest()[:32]}
     second_path = lab.spool / 'requests' / (forged['attempt_id'] + '.json')
     publish(second_path, signed(forged, lab.control['key']))
+    # Rebuilding the worker must not erase the persistent single-upload claim.
     restarted = lab.host_type(lab.host_config)
     restarted.step()
     result = read_private(lab.spool / 'results' / second_path.name)['payload']
@@ -503,6 +537,7 @@ def test_host_persistent_scope_claim_blocks_different_job_after_worker_rebuild(m
 
 @pytest.mark.skipif(os.name == 'nt', reason='依赖未纳入 git 的旧 bridge/runner 脚本（import fcntl），用户 2026-11-24 决定 Windows 跳过')
 def test_uploaded_remote_id_is_checkpointed_and_retained_when_following_basic_fails(mock_live):
+    """Retain the upload checkpoint and remote identifier when the following read fails."""
     from app.bridge_protocol import read_private, verified
 
     lab = mock_live
@@ -526,6 +561,7 @@ def test_uploaded_remote_id_is_checkpointed_and_retained_when_following_basic_fa
 
 @pytest.mark.skipif(os.name == 'nt', reason='依赖未纳入 git 的旧 bridge/runner 脚本（import fcntl），用户 2026-11-24 决定 Windows 跳过')
 def test_revocation_after_mock_upload_response_keeps_checkpoint_but_never_imports(mock_live):
+    """Retain the upload checkpoint after revocation without importing the transcript."""
     from app.bridge_protocol import revoke_control, read_private, verified
 
     lab = mock_live
@@ -553,6 +589,7 @@ def test_revocation_after_mock_upload_response_keeps_checkpoint_but_never_import
 ])
 @pytest.mark.skipif(os.name == 'nt', reason='依赖未纳入 git 的旧 bridge/runner 脚本（import fcntl），用户 2026-11-24 决定 Windows 跳过')
 def test_live_read_requires_checkpoint_bound_to_remote_id_sha_job_and_generation(mock_live, field, wrong):
+    """Reject reads when any remote identifier, digest, job or generation binding is altered."""
     from app.bridge_protocol import read_private, verified, publish, signed
 
     lab = mock_live
@@ -570,6 +607,7 @@ def test_live_read_requires_checkpoint_bound_to_remote_id_sha_job_and_generation
 
 @pytest.mark.skipif(os.name == 'nt', reason='依赖未纳入 git 的旧 bridge/runner 脚本（import fcntl），用户 2026-11-24 决定 Windows 跳过')
 def test_mock_live_unknown_never_reuploads_and_trial_budget_survives_new_recording(mock_live):
+    """Keep unknown uploads unretried and preserve the trial budget across recordings."""
     lab = mock_live
     lab.behavior['unknown_upload'] = True
     _, job = lab.create()
@@ -599,6 +637,7 @@ def upload_business():
 
 
 def test_pinned_upload_success_is_top_level_business_map_not_search_envelope():
+    """Accept the pinned top-level upload business map and retain its identifier and size."""
     from app.asr_result import upload_payload
 
     payload = upload_business()
@@ -619,6 +658,7 @@ def test_pinned_upload_success_is_top_level_business_map_not_search_envelope():
     [upload_business()],
 ])
 def test_unproven_envelopes_and_explicit_failure_cannot_fallback_to_business_map(shape):
+    """Reject unproven wrappers, explicit failures and unsupported upload shapes."""
     from app.asr_result import upload_payload
     from app.bridge_protocol import BridgeError
 
@@ -643,6 +683,7 @@ def capture_lab(mock_live, tmp_path, monkeypatch):
     allowed = []
 
     def command(request, kind):
+        """Build an allowlisted child command for the requested synthetic capture failure mode."""
         assert kind == 'asr-upload', 'capture tests must stop before basic/transcript'
         business = {**upload_business(), 'taskUuid': 'test-live-response-' + request['job_id'],
                     'sizeBytes': request['byte_size']}
@@ -664,6 +705,7 @@ def capture_lab(mock_live, tmp_path, monkeypatch):
         return argv
 
     def only_local_python(argv, *args, **kwargs):
+        """Launch only a previously allowlisted Python command with shell execution disabled."""
         assert argv in allowed and argv[0] == sys.executable and argv[1:3] == ['-B', '-c']
         assert kwargs.get('shell') is False
         lab.launched.append('allowlisted-local-python')
@@ -677,6 +719,7 @@ def capture_lab(mock_live, tmp_path, monkeypatch):
 
 
 def assert_private_capture(lab, request, *, returncode, complete):
+    """Assert that captured bytes and metadata remain private and outside business state."""
     from app.bridge_protocol import read_private
 
     directory = lab.host_config.parent / 'command-results' / (request['attempt_id'] + '-asr-upload')
@@ -698,6 +741,7 @@ def assert_private_capture(lab, request, *, returncode, complete):
 @pytest.mark.parametrize('case', ['success', 'nonzero', 'invalid_json', 'wrong_shape'])
 @pytest.mark.skipif(os.name == 'nt', reason='依赖未纳入 git 的旧 bridge/runner 脚本（import fcntl），用户 2026-11-24 决定 Windows 跳过')
 def test_command_capture_precedes_decode_status_and_upload_shape_validation(capture_lab, case):
+    """Persist private output before validating exit status, JSON or upload response shape."""
     lab = capture_lab
     lab.child['case'] = case
     _, job = lab.create()
@@ -718,6 +762,7 @@ def test_command_capture_precedes_decode_status_and_upload_shape_validation(capt
 
 @pytest.mark.skipif(os.name == 'nt', reason='依赖未纳入 git 的旧 bridge/runner 脚本（import fcntl），用户 2026-11-24 决定 Windows 跳过')
 def test_command_capture_keeps_partial_output_when_deadline_interrupts_child(capture_lab):
+    """Keep partial private output when the authorization deadline interrupts a child."""
     lab = capture_lab
     lab.child['sleep'] = 10
     _, job = lab.create()
@@ -742,9 +787,11 @@ def test_command_capture_keeps_partial_output_when_deadline_interrupts_child(cap
 
 @pytest.mark.skipif(os.name == 'nt', reason='依赖未纳入 git 的旧 bridge/runner 脚本（import fcntl），用户 2026-11-24 决定 Windows 跳过')
 def test_capture_reservation_failure_stops_before_launch_or_success(capture_lab, monkeypatch):
+    """Stop before launching a child if private capture reservation fails."""
     lab = capture_lab
 
     def unavailable(*_args):
+        """Simulate failure to allocate private command capture storage."""
         raise OSError('TEST synthetic private capture allocation unavailable')
 
     monkeypatch.setattr(lab.host, 'begin_capture', unavailable)
@@ -758,11 +805,13 @@ def test_capture_reservation_failure_stops_before_launch_or_success(capture_lab,
 
 @pytest.mark.skipif(os.name == 'nt', reason='依赖未纳入 git 的旧 bridge/runner 脚本（import fcntl），用户 2026-11-24 决定 Windows 跳过')
 def test_capture_persistence_failure_cannot_continue_to_decode_or_following_read(capture_lab, monkeypatch):
+    """Leave upload outcome unknown if captured metadata cannot be persisted."""
     lab = capture_lab
     capture_globals = lab.host.finish_capture.__func__.__globals__
     original_publish = capture_globals['publish']
 
     def reject_captured_metadata(path, payload, **kwargs):
+        """Reject only completed capture metadata while allowing other publications."""
         if path.name == 'meta.json' and payload.get('state') == 'captured':
             raise OSError('TEST synthetic capture metadata persistence failure')
         return original_publish(path, payload, **kwargs)

@@ -1,4 +1,7 @@
-"""Synthetic native recording intake; no external provider calls."""
+"""Synthetic native recording intake; no external provider calls.
+Test native audio intake through member leader-console recording routes.
+The member_ai fixture and a configurable MockTransport provide synthetic downloads; ownership, media validation, and idempotency must precede repeated work.
+"""
 import hashlib
 from uuid import uuid4
 
@@ -18,11 +21,13 @@ RAW = b'OggSsynthetic-native-audio'
 
 @pytest.fixture
 def native(member_ai, monkeypatch):
+    """Provide isolated member recording state and configurable synthetic native-audio responses."""
     from app import native_audio_probe as probe
     lab = member_ai
     calls = []
     response = [lambda: httpx.Response(200, content=RAW)]
     def handle(request):
+        """Return mock tokens, tickets, or media after validating the download host and media ID."""
         calls.append(request)
         if request.url.path.endswith('/accessToken'):
             return httpx.Response(200, json={'accessToken': 'synthetic-token'})
@@ -39,14 +44,17 @@ def native(member_ai, monkeypatch):
 
 
 def body(item):
+    """Build a versioned native-audio request for a synthetic media ID."""
     return {'idempotency_key': uuid4().hex, 'version': item['version'], 'media_id': '@synthetic-media'}
 
 
 def post(lab, item, payload=None):
+    """Submit native audio for the fixture member using an explicit or fresh payload."""
     return lab['c'].post(L + '/recordings/' + item['id'] + '/native-audio', json=payload or body(item))
 
 
 def test_member_config_signature(native):
+    """Expose the expected member recording APIs with an exact URL-bound signature."""
     policy_file(native['pilot'])
     response = native['c'].get(L + '/native-audio/config', params={'url': URL})
     value = ok(response)
@@ -63,18 +71,21 @@ def test_member_config_signature(native):
 
 @pytest.mark.parametrize('url', ['https://evil.invalid/app/', ORIGIN + '/app/#bad', ORIGIN + '/app/' + 'x' * 2048])
 def test_config_invalid_url(native, url):
+    """Reject foreign, fragmented, or oversized page URLs."""
     response = native['c'].get(L + '/native-audio/config', params={'url': url})
     assert response.status_code == 400
     assert response.json()['error']['code'] == 'NATIVE_AUDIO_URL_INVALID'
 
 
 def test_config_anonymous(native):
+    """Require authentication before returning native recording configuration."""
     with TestClient(native['pilot'].app, base_url=ORIGIN) as client:
         response = client.get(L + '/native-audio/config', params={'url': URL})
     assert response.status_code == 401
 
 
 def test_native_audio_saved_queued_and_idempotent(native, monkeypatch):
+    """Save and queue native audio once, replay matching requests, and reject conflicting reuse."""
     from app import recording_workflow
     queued = []
     monkeypatch.setattr(recording_workflow, 'queue_after_audio', lambda *args: queued.append(args[2].id) or False)
@@ -86,6 +97,7 @@ def test_native_audio_saved_queued_and_idempotent(native, monkeypatch):
     assert result['sha256'] == hashlib.sha256(RAW).hexdigest()
     assert result['byte_size'] == len(RAW)
     assert queued == [item['id']]
+    # A replay must reuse the saved receipt before downloading or queueing audio again.
     count = len(native['native_calls'])
     assert ok(post(native, item, payload)) == result
     assert len(native['native_calls']) == count and queued == [item['id']]
@@ -101,6 +113,7 @@ def test_native_audio_saved_queued_and_idempotent(native, monkeypatch):
     ('too_large', 413, 'AUDIO_TOO_LARGE'),
 ])
 def test_native_audio_rejects_without_state_change(native, monkeypatch, kind, status, code):
+    """Reject download errors, invalid magic, or excess size without saving or queuing audio."""
     from app import leader_console, recording_workflow
     queued = []
     monkeypatch.setattr(recording_workflow, 'queue_after_audio', lambda *args: queued.append(args) or False)
@@ -111,6 +124,7 @@ def test_native_audio_rejects_without_state_change(native, monkeypatch, kind, st
     else:
         monkeypatch.setattr(leader_console, 'MAX_BYTES', len(RAW) - 1)
     folder = native['pilot'].state / 'media'
+    # Snapshot files before intake so rejection proves cleanup as well as unchanged recording state.
     before = set(folder.iterdir()) if folder.exists() else set()
     item = recording(native['c'], mime_type='audio/ogg')
     response = post(native, item)
@@ -123,6 +137,7 @@ def test_native_audio_rejects_without_state_change(native, monkeypatch, kind, st
 
 
 def test_native_audio_mime_unsupported(native):
+    """Reject unsupported recording MIME types before attempting any native download."""
     item = recording(native['c'], mime_type='audio/webm')
     response = post(native, item)
     assert response.json()['error']['code'] == 'AUDIO_MIME_UNSUPPORTED'
@@ -130,6 +145,7 @@ def test_native_audio_mime_unsupported(native):
 
 
 def test_member_native_audio_creator_isolation(native):
+    """Hide another member's recording and avoid native provider requests."""
     item = recording(native['c'], mime_type='audio/ogg')
     pilot = native['pilot']
     pilot.identity = {'organization_id': pilot.cfg['organization_id'], 'user_id': 'wang-a'}

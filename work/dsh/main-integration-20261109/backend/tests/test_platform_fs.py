@@ -1,4 +1,7 @@
-"""Filesystem platform boundary and existing private-file/lock safety gates."""
+"""Test the filesystem portability boundary used by private files, locks, and state tools.
+Temporary paths, fake descriptors, patched platform flags, and fake msvcrt isolate OS branches.
+Permission failures, bounded lock retries, and publication races must preserve protected data.
+"""
 import errno
 import os
 from pathlib import Path
@@ -12,6 +15,7 @@ from app import platform_fs as pfs
 
 @pytest.mark.skipif(os.name == 'nt', reason='POSIX permissions')
 def test_private_mode_posix_rules(state, tmp_path, monkeypatch):
+    """Enforce POSIX private modes for secrets, demo configuration, and model settings."""
     monkeypatch.setattr(pfs, 'WINDOWS', False)
     assert pfs.private_mode(0o600)
     assert not pfs.private_mode(0o640)
@@ -52,6 +56,7 @@ def test_private_mode_posix_rules(state, tmp_path, monkeypatch):
 
 
 def test_windows_mode_skips_checks(monkeypatch):
+    """Skip POSIX mode and UID checks in the Windows branch."""
     monkeypatch.setattr(pfs, 'WINDOWS', True)
     assert pfs.private_mode(0o777)
     assert pfs.private_mode(0o400, exact=True)
@@ -60,12 +65,14 @@ def test_windows_mode_skips_checks(monkeypatch):
 
 @pytest.mark.skipif(os.name == 'nt', reason='POSIX UID')
 def test_owned_posix(monkeypatch):
+    """Accept the current POSIX UID and reject another owner."""
     monkeypatch.setattr(pfs, 'WINDOWS', False)
     assert pfs.owned(os.getuid())
     assert not pfs.owned(os.getuid() + 1)
 
 
 def test_fsync_dir_windows_noop(tmp_path, monkeypatch):
+    """Avoid directory descriptors entirely for Windows directory sync."""
     monkeypatch.setattr(pfs, 'WINDOWS', True)
     monkeypatch.setattr(os, 'open', lambda *_a, **_k: pytest.fail('directory opened'))
     pfs.fsync_dir(tmp_path)
@@ -74,6 +81,7 @@ def test_fsync_dir_windows_noop(tmp_path, monkeypatch):
 
 @pytest.mark.skipif(os.name == 'nt', reason='POSIX directory descriptors')
 def test_fsync_dir_posix_runs(tmp_path, monkeypatch):
+    """Open, sync, and close POSIX directory descriptors with requested no-follow flags."""
     monkeypatch.setattr(pfs, 'WINDOWS', False)
     calls = []
     monkeypatch.setattr(os, 'open', lambda path, flags: calls.append(('open', path, flags)) or 123)
@@ -87,6 +95,7 @@ def test_fsync_dir_posix_runs(tmp_path, monkeypatch):
 
 
 def test_lock_nonblocking_conflict_and_release(state, tmp_path, monkeypatch):
+    """Reject competing nonblocking locks and permit acquisition after release."""
     path = tmp_path / 'lock'
     first = os.open(path, os.O_CREAT | os.O_RDWR | pfs.NOFOLLOW, 0o600)
     second = os.open(path, os.O_RDWR | pfs.NOFOLLOW)
@@ -115,6 +124,7 @@ def test_lock_nonblocking_conflict_and_release(state, tmp_path, monkeypatch):
 
 @pytest.mark.skipif(not hasattr(os, 'O_NOFOLLOW'), reason='POSIX O_NOFOLLOW')
 def test_nofollow_rejects_symlink(tmp_path):
+    """Reject a symlink opened with the no-follow flag."""
     target = tmp_path / 'target'
     target.write_bytes(b'private')
     link = tmp_path / 'link'
@@ -125,6 +135,7 @@ def test_nofollow_rejects_symlink(tmp_path):
 
 
 def test_no_fcntl_at_module_import():
+    """Keep platform-only primitives inside the small portability module."""
     folder = Path(__file__).resolve().parents[1] / 'src/app'
     forbidden = ('import fcntl', 'os.O_NOFOLLOW', 'os.O_NONBLOCK',
                  'os.fchmod', 'os.geteuid', 'os.getuid')
@@ -139,6 +150,7 @@ def test_no_fcntl_at_module_import():
 
 
 def test_account_cli_script_runs_without_app_path():
+    """Run the account CLI directly without a caller-supplied application path."""
     import subprocess
     import sys
     backend = Path(__file__).resolve().parents[1]
@@ -152,6 +164,7 @@ def test_account_cli_script_runs_without_app_path():
 
 @pytest.mark.skipif(os.name == 'nt', reason='POSIX permissions')
 def test_account_cli_rejects_0644_private_file(tmp_path):
+    """Reject a world-readable private account file on POSIX."""
     from app import account_cli
     path = tmp_path / 'private.json'
     path.write_text('{}')
@@ -162,6 +175,7 @@ def test_account_cli_rejects_0644_private_file(tmp_path):
 
 @pytest.mark.skipif(os.name == 'nt', reason='POSIX UID')
 def test_owned_effective_uid(tmp_path, monkeypatch):
+    """Use effective UID ownership when constructing the ASR socket transport."""
     from app.local_asr import LocalAsr, AsrError
     monkeypatch.setattr(pfs, 'WINDOWS', False)
     monkeypatch.setattr(os, 'getuid', lambda: 1001)
@@ -175,6 +189,7 @@ def test_owned_effective_uid(tmp_path, monkeypatch):
     owner = [1002]
     original_stat = Path.stat
     def fake_stat(path, *args, **kwargs):
+        """Return synthetic ASR socket ownership and delegate other stat calls."""
         if path == socket and kwargs.get('follow_symlinks', True):
             return SimpleNamespace(st_mode=stat.S_IFSOCK | 0o600, st_uid=owner[0])
         return original_stat(path, *args, **kwargs)
@@ -189,6 +204,7 @@ def test_owned_effective_uid(tmp_path, monkeypatch):
 
 
 def test_fsync_file_windows_opens_rw(tmp_path, monkeypatch):
+    """Open files read-write for Windows fsync and read-only for POSIX fsync."""
     import builtins
     path = tmp_path / 'file'
     path.write_bytes(b'durable')
@@ -197,6 +213,7 @@ def test_fsync_file_windows_opens_rw(tmp_path, monkeypatch):
     synced = []
     monkeypatch.setattr(os, 'fsync', lambda fd: synced.append(fd))
     def record_open(path, mode):
+        """Record the requested mode and delegate to the real open function."""
         modes.append(mode)
         return original_open(path, mode)
     monkeypatch.setattr(builtins, 'open', record_open)
@@ -210,6 +227,7 @@ def test_fsync_file_windows_opens_rw(tmp_path, monkeypatch):
 
 
 def test_fsync_dir_without_directory_flag(tmp_path, monkeypatch):
+    """Allow POSIX directory sync without the directory-only flag."""
     monkeypatch.setattr(pfs, 'WINDOWS', False)
     flags = []
     monkeypatch.setattr(os, 'open', lambda path, value: flags.append(value) or 123)
@@ -220,10 +238,12 @@ def test_fsync_dir_without_directory_flag(tmp_path, monkeypatch):
 
 
 def test_windows_blocking_lock_retries(tmp_path, monkeypatch):
+    """Retry transient Windows lock conflicts while resetting the byte offset."""
     import errno
     import sys
     calls = []
     def locking(fd, mode, size):
+        """Fail twice with contention after moving the descriptor offset, then allow acquisition."""
         calls.append((mode, size, os.lseek(fd, 0, 1)))
         os.lseek(fd, 5, 0)
         if len(calls) < 3:
@@ -234,16 +254,19 @@ def test_windows_blocking_lock_retries(tmp_path, monkeypatch):
     monkeypatch.setattr(pfs.time, 'sleep', lambda _delay: None)
     with (tmp_path / 'lock').open('w+b') as stream:
         pfs.lock(stream.fileno(), blocking=True)
+    # Each retry must reset the descriptor to byte zero despite the failed lock moving it.
     assert calls == [(1, 1, 0)] * 3
 
 
 def test_windows_blocking_lock_gives_up_after_deadline(tmp_path, monkeypatch):
+    """Propagate the original contention error when the lock deadline expires."""
     import errno
     import itertools
     import sys
     calls = []
     error = OSError(getattr(errno, 'EDEADLOCK', errno.EDEADLK), 'persistent failure')
     def locking(*args):
+        """Raise the same persistent lock error and guard against unbounded attempts."""
         calls.append(args)
         assert len(calls) <= 3
         raise error
@@ -259,10 +282,12 @@ def test_windows_blocking_lock_gives_up_after_deadline(tmp_path, monkeypatch):
 
 
 def test_windows_blocking_lock_other_errno_raises(tmp_path, monkeypatch):
+    """Propagate non-contention Windows lock errors immediately."""
     import errno
     import sys
     error = OSError(errno.EIO, 'io failure')
     def locking(*args):
+        """Raise a non-contention I/O error to verify immediate propagation."""
         raise error
     monkeypatch.setitem(sys.modules, 'msvcrt', SimpleNamespace(LK_LOCK=1, LK_NBLCK=2, locking=locking))
     monkeypatch.setattr(pfs, 'WINDOWS', True)
@@ -274,12 +299,15 @@ def test_windows_blocking_lock_other_errno_raises(tmp_path, monkeypatch):
 
 @pytest.fixture
 def windows_lock_lab(monkeypatch):
+    """Return a fake Windows lock implementation and advancing clock for retry tests."""
     import sys
     lab = SimpleNamespace(now=0.0, calls=[], sleeps=[], error=OSError(errno.EACCES, 'locked'))
     def locking(*args):
+        """Record each lock attempt and raise the current contention error."""
         lab.calls.append(args)
         raise lab.error
     def sleep(delay):
+        """Record the backoff and advance the fake clock without waiting."""
         lab.sleeps.append(delay)
         lab.now += delay
     lab.msvcrt = SimpleNamespace(LK_LOCK=1, LK_NBLCK=2, locking=locking)
@@ -291,6 +319,7 @@ def windows_lock_lab(monkeypatch):
 
 
 def test_windows_blocking_lock_uses_nonblocking_mode(tmp_path, windows_lock_lab):
+    """Use nonblocking msvcrt calls even for a blocking lock request."""
     lab = windows_lock_lab
     lab.msvcrt.locking = lambda *args: lab.calls.append(args)
     with (tmp_path / 'lock').open('w+b') as stream:
@@ -301,8 +330,10 @@ def test_windows_blocking_lock_uses_nonblocking_mode(tmp_path, windows_lock_lab)
 
 @pytest.mark.parametrize('retry_errno', [errno.EACCES, getattr(errno, 'EDEADLOCK', errno.EDEADLK)])
 def test_windows_blocking_lock_succeeds_before_deadline(tmp_path, windows_lock_lab, retry_errno):
+    """Retry supported contention errors with bounded backoff until success."""
     lab = windows_lock_lab
     def locking(*args):
+        """Inject three contention errors before allowing the fourth attempt."""
         lab.calls.append(args)
         if len(lab.calls) <= 3:
             raise OSError(retry_errno, 'locked')
@@ -317,6 +348,7 @@ def test_windows_blocking_lock_succeeds_before_deadline(tmp_path, windows_lock_l
 
 @pytest.mark.parametrize('retry_errno', [errno.EACCES, getattr(errno, 'EDEADLOCK', errno.EDEADLK)])
 def test_windows_blocking_lock_deadline_strict(tmp_path, monkeypatch, windows_lock_lab, retry_errno):
+    """Cap each lock sleep at the remaining deadline and propagate the original error."""
     lab = windows_lock_lab
     lab.error = OSError(retry_errno, 'locked')
     monkeypatch.setattr(pfs, 'WINDOWS_LOCK_TIMEOUT', 1)
@@ -332,9 +364,11 @@ def test_windows_blocking_lock_deadline_strict(tmp_path, monkeypatch, windows_lo
 
 
 def test_windows_blocking_lock_no_attempt_after_deadline(tmp_path, monkeypatch, windows_lock_lab):
+    """Stop lock attempts after an attempt crosses the deadline."""
     lab = windows_lock_lab
     monkeypatch.setattr(pfs, 'WINDOWS_LOCK_TIMEOUT', 1)
     def locking(*args):
+        """Advance past the deadline on the second failure to forbid another attempt."""
         lab.calls.append(args)
         if len(lab.calls) == 2:
             lab.now = 2
@@ -349,8 +383,10 @@ def test_windows_blocking_lock_no_attempt_after_deadline(tmp_path, monkeypatch, 
 
 
 def test_windows_blocking_lock_frozen_clock_terminates(tmp_path, monkeypatch, windows_lock_lab):
+    """Bound lock attempts even when the monotonic clock is frozen."""
     lab = windows_lock_lab
     monkeypatch.setattr(pfs.time, 'monotonic', lambda: 0)
+    # A frozen clock cannot be the sole termination condition for contention retries.
     monkeypatch.setattr(pfs, 'WINDOWS_LOCK_MAX_ATTEMPTS', 5)
     with (tmp_path / 'lock').open('w+b') as stream:
         with pytest.raises(OSError) as caught:
@@ -360,6 +396,7 @@ def test_windows_blocking_lock_frozen_clock_terminates(tmp_path, monkeypatch, wi
 
 
 def test_windows_blocking_lock_ebadf_does_not_retry(tmp_path, windows_lock_lab):
+    """Reject bad descriptors without retry or sleep."""
     lab = windows_lock_lab
     lab.error = OSError(errno.EBADF, 'bad descriptor')
     with (tmp_path / 'lock').open('w+b') as stream:
@@ -372,6 +409,7 @@ def test_windows_blocking_lock_ebadf_does_not_retry(tmp_path, windows_lock_lab):
 
 @pytest.mark.parametrize('existing', [False, True])
 def test_model_settings_lock_failure_does_not_write(tmp_path, monkeypatch, existing):
+    """Preserve existing or absent settings when lock acquisition fails."""
     from app import model_settings
     from test_model_switch import configure
     folder = tmp_path / 'model-settings'
@@ -390,9 +428,11 @@ def test_model_settings_lock_failure_does_not_write(tmp_path, monkeypatch, exist
     before = settings.read_bytes() if existing else None
     calls = []
     def fail_lock(fd, *, blocking):
+        """Record the request and fail before settings can be read or written."""
         calls.append((fd, blocking))
         raise OSError(errno.EACCES, 'lock timeout')
     monkeypatch.setattr(pfs, 'lock', fail_lock)
+    # Acquiring the lock is a precondition for reading as well as replacing private settings.
     monkeypatch.setattr(model_settings, 'load', lambda: pytest.fail('settings read after lock failure'))
     with pytest.raises(model_settings.ModelError, match='^MODEL_SETTINGS_INVALID$'):
         model_settings.save(value, expected_version=1 if existing else 0)
@@ -404,6 +444,7 @@ def test_model_settings_lock_failure_does_not_write(tmp_path, monkeypatch, exist
 
 
 def _load_state_cli():
+    """Load state_cli directly for publication-helper tests."""
     import importlib.util
     spec = importlib.util.spec_from_file_location(
         'platform_fs_state_cli', Path(__file__).resolve().parents[1] / 'tools/state_cli.py')
@@ -413,6 +454,7 @@ def _load_state_cli():
 
 
 def test_state_cli_publish_windows_branch(tmp_path, monkeypatch):
+    """Publish a staged directory on Windows without replacing an existing target."""
     state_cli = _load_state_cli()
     monkeypatch.setattr(state_cli, 'WINDOWS', True)
     staging = tmp_path / 'staging'
@@ -421,6 +463,7 @@ def test_state_cli_publish_windows_branch(tmp_path, monkeypatch):
     target = tmp_path / 'target'
     original_rename = os.rename
     def windows_rename(source, destination):
+        """Require an absent destination before the simulated Windows rename."""
         assert not destination.exists()
         original_rename(source, destination)
     monkeypatch.setattr(os, 'rename', windows_rename)
@@ -434,6 +477,7 @@ def test_state_cli_publish_windows_branch(tmp_path, monkeypatch):
 
 
 def test_state_cli_publish_windows_rename_race(tmp_path, monkeypatch):
+    """Preserve competing destination and staging data when Windows rename loses a race."""
     state_cli = _load_state_cli()
     monkeypatch.setattr(state_cli, 'WINDOWS', True)
     staging = tmp_path / 'staging'
@@ -441,6 +485,7 @@ def test_state_cli_publish_windows_rename_race(tmp_path, monkeypatch):
     (staging / 'data').write_bytes(b'backup')
     target = tmp_path / 'target'
     def competing_rename(source, destination):
+        """Create a competing destination and raise a collision without replacing it."""
         destination.mkdir()
         (destination / 'competitor').write_bytes(b'preserve')
         raise FileExistsError('destination occupied')

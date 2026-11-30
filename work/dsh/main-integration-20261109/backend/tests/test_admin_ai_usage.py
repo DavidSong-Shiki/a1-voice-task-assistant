@@ -1,4 +1,7 @@
-"""Synthetic admin usage reads; no model calls, network, or production data."""
+"""Test read-only admin model usage aggregation against an isolated SQLite ledger.
+The pilot admin fixture, fixed clock, and connection probes use synthetic data.
+No model calls, network requests, or production data are used.
+"""
 import hashlib
 import json
 import sqlite3
@@ -15,10 +18,13 @@ AT = '2026-11-30T04:00:00+00:00'
 
 @pytest.fixture
 def usage(pilot, tmp_path, monkeypatch):
+    """Provide a fixed-clock admin client with an isolated synthetic model-budget ledger."""
     from app import admin_ai_usage as module, live_model_budget as budget
     class Clock(datetime):
+        """Freeze usage aggregation time to make daily and monthly boundaries deterministic."""
         @classmethod
         def now(cls, tz=None):
+            """Return the fixed usage clock converted to the requested timezone."""
             return datetime(2026, 11, 30, 12, tzinfo=timezone.utc).astimezone(tz)
     monkeypatch.setattr(module, 'datetime', Clock)
     state = tmp_path / 'usage # ledger?'
@@ -33,6 +39,7 @@ def usage(pilot, tmp_path, monkeypatch):
 
 
 def attempt(lab, identifier='missing', *, state='settled', cost=100, tokens=30, at=AT, usage=None):
+    """Insert a synthetic ledger attempt with configurable accounting and malformed-row inputs."""
     payload = usage if usage is not None else (json.dumps({'prompt_tokens': 10, 'completion_tokens': tokens - 10,
                                                           'total_tokens': tokens}) if state == 'settled' else None)
     with sqlite3.connect(lab.file) as db:
@@ -42,6 +49,7 @@ def attempt(lab, identifier='missing', *, state='settled', cost=100, tokens=30, 
 
 
 def owner(kind, identifier, creator, *, org=None):
+    """Persist a source record used to resolve usage ownership within an organization."""
     from app.models import Session, Record
     from app.demo_mvp import ORG
     with Session() as db:
@@ -51,8 +59,10 @@ def owner(kind, identifier, creator, *, org=None):
 
 
 def test_ai_usage_requires_admin(pilot, tmp_path, monkeypatch):
+    """Verify unauthenticated and unauthorized requests cannot open the usage ledger."""
     from app import admin_ai_usage
     def forbidden(*args, **kwargs):
+        """Fail the test if the protected ledger operation is reached."""
         pytest.fail('unauthorized request opened ledger')
     monkeypatch.setattr(admin_ai_usage.budget, 'path', forbidden)
     c = pilot.client()
@@ -62,7 +72,9 @@ def test_ai_usage_requires_admin(pilot, tmp_path, monkeypatch):
 
 
 def test_ai_usage_cost_only_settled(usage):
+    """Verify costs and tokens include only settled usage while unresolved attempts remain counted."""
     attempt(usage, cost=123, tokens=40)
+    # Reserved amounts are exposure, not settled spend, and must not inflate cost totals.
     attempt(usage, state='unknown', cost=4_000_000)
     attempt(usage, state='reserved', cost=4_000_000)
     response = usage.c.get(A)
@@ -79,6 +91,8 @@ def test_ai_usage_cost_only_settled(usage):
 
 
 def test_ai_usage_beijing_day_boundary(usage):
+    """Verify Shanghai day boundaries and exclusion of ledger timestamps later than now."""
+    # Shanghai midnight is 16:00 UTC on the preceding calendar day.
     attempt(usage, at='2026-11-29T16:30:00Z')
     attempt(usage, at='2026-11-29T15:59:59+00:00')
     attempt(usage, at='2026-11-30T13:00:00+00:00')  # future, outside "to now"
@@ -89,6 +103,7 @@ def test_ai_usage_beijing_day_boundary(usage):
 
 
 def test_ai_usage_member_and_source(usage):
+    """Verify scoped ownership, retry attribution, source totals, and the sorted member limit."""
     owner('text_command', 'text-a', {'id': 'alice', 'name': '甲'})
     owner('leader_recording', 'rec-a', {'id': 'bob', 'name': '乙'})
     owner('leader_recording', 'no-name', {'id': 'no-name'})
@@ -117,6 +132,7 @@ def test_ai_usage_member_and_source(usage):
 
 
 def test_ai_usage_month_total(usage):
+    """Verify month totals remain independent of the selected shorter chart range."""
     attempt(usage, cost=500, at='2026-11-01T00:00:00+00:00')
     attempt(usage, cost=700, at='2026-10-31T15:59:59+00:00')
     attempt(usage, cost=100)
@@ -127,6 +143,7 @@ def test_ai_usage_month_total(usage):
 
 
 def test_ai_usage_unavailable_and_bad_rows(usage):
+    """Verify missing or unreadable ledgers degrade safely and malformed rows are skipped."""
     analyzer = usage.pilot.app.state.recording_analyzer
     del usage.pilot.app.state.recording_analyzer
     assert usage.c.get(A).json() == {'available': False, 'reason': 'NO_LIVE_MODEL', 'days': 30}
@@ -156,6 +173,7 @@ def test_ai_usage_unavailable_and_bad_rows(usage):
 
 
 def test_ai_usage_is_read_only(usage, monkeypatch):
+    """Verify aggregation preserves ledger bytes, avoids writer locks, and closes connections."""
     from app import live_model_budget as budget
     attempt(usage)
     with sqlite3.connect(usage.file) as db:
@@ -165,18 +183,24 @@ def test_ai_usage_is_read_only(usage, monkeypatch):
     original = sqlite3.connect
     active = []
     class ReadConnection(sqlite3.Connection):
+        """Probe writer availability during reads and capture connections for teardown assertions."""
         def execute(self, sql, *args, **kwargs):
+            """Execute a read and prove another connection can immediately acquire a write reservation."""
             result = super().execute(sql, *args, **kwargs)
+            # A zero-timeout writer detects a read transaction that would retain a database lock.
             with original(usage.file, timeout=0) as writer:
                 writer.execute('BEGIN IMMEDIATE')
                 writer.rollback()
             active.append(self)
             return result
     def connect(*args, **kwargs):
+        """Require the read-only URI and bounded timeout, then return an instrumented connection."""
         assert args[0].endswith('?mode=ro') and kwargs['uri'] is True and kwargs['timeout'] == 2
         return original(*args, factory=ReadConnection, **kwargs)
     def forbidden(*args, **kwargs):
+        """Fail the test if the protected ledger operation is reached."""
         pytest.fail('mutating budget helper called')
+    # These budget helpers may initialize or mutate state, so the read endpoint must bypass them.
     for name in ('connect', 'summary', 'totals', 'reserve', 'settle'):
         monkeypatch.setattr(budget, name, forbidden)
     monkeypatch.setattr(usage.module.sqlite3, 'connect', connect)
@@ -190,6 +214,7 @@ def test_ai_usage_is_read_only(usage, monkeypatch):
 
 
 def test_ai_usage_days_validation(usage):
+    """Verify only supported exact day-range values are accepted."""
     for value in ('0', '1', '8', '31', '-7', 'abc', '7.0', '', '030'):
         response = usage.c.get(A, params={'days': value})
         assert response.status_code == 400 and response.json()['error']['code'] == 'INVALID_RANGE'
@@ -199,6 +224,7 @@ def test_ai_usage_days_validation(usage):
 
 
 def test_ai_usage_missing_column_unreadable(usage):
+    """Verify an incompatible ledger schema returns unavailable without modifying the database."""
     attempt(usage)
     with sqlite3.connect(usage.file) as db:
         db.execute('ALTER TABLE attempts DROP COLUMN started_at')
@@ -210,6 +236,7 @@ def test_ai_usage_missing_column_unreadable(usage):
 
 
 def test_ai_usage_retry_shares_owner_lookup(usage, monkeypatch):
+    """Verify retries share one source-owner lookup while both attempts contribute usage."""
     from app.models import Session, Record
     owner('leader_recording', 'rec', {'id': 'bob', 'name': '乙'})
     attempt(usage, 'rec')
@@ -217,6 +244,7 @@ def test_ai_usage_retry_shares_owner_lookup(usage, monkeypatch):
     calls = []
     original = Session.class_.get
     def get(self, entity, identifier, *args, **kwargs):
+        """Count source-record lookups while preserving the session's normal retrieval behavior."""
         if entity is Record and identifier == 'rec':
             calls.append(identifier)
         return original(self, entity, identifier, *args, **kwargs)

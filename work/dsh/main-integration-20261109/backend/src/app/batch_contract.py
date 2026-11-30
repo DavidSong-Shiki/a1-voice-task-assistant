@@ -1,7 +1,6 @@
-"""Strict test-batch manifest and DWS v1.0.65 observed list wire.
-
-status=10 was observed while transcribing. It is never a readiness predicate.
-"""
+"""Strict synthetic test-batch manifests and observed DWS v1.0.65 list wire format.
+The batch scheduler and discovery worker use these bounds and source checks.
+Provider status=10 was observed during transcription and never proves readiness."""
 from datetime import datetime, timezone
 import hashlib
 import re
@@ -12,6 +11,7 @@ from app.bridge_protocol import BridgeError, canonical, load_control, read_priva
 
 
 def number(value):
+    """Parse supported Arabic or Chinese numeric text, rejecting unsupported forms."""
     if value.isascii() and value.isdigit():return int(value)
     digits={c:i for i,c in enumerate('零一二三四五六七八九')};digits.update({'〇':0,'两':2})
     if value in digits:return digits[value]
@@ -23,8 +23,10 @@ def number(value):
 
 
 def normalize_dates(text):
+    """Normalize explicit Chinese year-month-day expressions to ISO calendar dates."""
     pattern=r'([零〇一二三四五六七八九\d]{4})年([一二三四五六七八九十\d]{1,3})月([一二三四五六七八九十\d]{1,3})[日号]'
     def date(match):
+        """Convert one matched explicit date, rejecting invalid calendar values."""
         y=''.join(str(number(c)) for c in match[1]);m=number(match[2]);d=number(match[3])
         try:return datetime(int(y),m,d).date().isoformat()
         except ValueError:raise BridgeError('INVALID_EXPLICIT_DATE') from None
@@ -32,6 +34,7 @@ def normalize_dates(text):
 
 
 def normalized_hash(text):
+    """Hash text after bounded date, clock-number and punctuation normalization."""
     value=normalize_dates(text)
     value=re.sub(r'([零〇一二两三四五六七八九十\d]{1,3})点',lambda m:str(number(m[1]))+'点',value)
     # Do not drop names, negations, action words or arbitrary digits.
@@ -40,6 +43,7 @@ def normalized_hash(text):
 
 
 def instant(value):
+    """Parse a timezone-aware batch timestamp or reject it with a stable error code."""
     try:
         result=datetime.fromisoformat(value)
         if result.tzinfo is None:raise ValueError()
@@ -48,6 +52,7 @@ def instant(value):
 
 
 def validate_manifest(value):
+    """Validate the exact synthetic target schema, bounds and no-notification policy."""
     keys=set('version synthetic_batch nonce targets min_read_delay'.split())
     if type(value) is not dict or set(value)!=keys or type(value['version']) is not int or value['version']!=1 or value['synthetic_batch'] is not True:
         raise BridgeError('INVALID_BATCH_MANIFEST')
@@ -68,11 +73,13 @@ def validate_manifest(value):
 
 
 def check_workday_cutoff(end):
+    """Reject batch windows ending after 17:20 on Shanghai weekdays."""
     local_end=end.astimezone(ZoneInfo('Asia/Shanghai'))
     if local_end.weekday()<5 and local_end>local_end.replace(hour=17,minute=20,second=0,microsecond=0):raise BridgeError('BATCH_CUTOFF')
 
 
 def load_batch(state, control):
+    """Load an enabled binding-matched batch with an unexpired three-minute window."""
     from pathlib import Path
     cfg=read_private(Path(state)/'config/test-batch.json',131072)
     if type(cfg) is not dict or cfg.get('enabled') is not True or cfg.get('synthetic_batch') is not True:raise BridgeError('BATCH_DISABLED')
@@ -104,6 +111,7 @@ def parse_search(value, cfg):
             or type(meta.get('count')) is not int or meta['count']!=count):raise BridgeError('DISCOVERY_COUNT_INVALID')
     cursor=page.get('next_token')
     if cursor is not None and (type(cursor) is not str or not cursor or len(cursor)>2048):raise BridgeError('DISCOVERY_CURSOR_INVALID')
+    # Provider completeness, endpoint termination and cursor presence must agree.
     complete=data['complete'];exhausted=page['endpoint_exhausted']
     if complete!=exhausted or (complete and cursor is not None) or (not complete and cursor is None):raise BridgeError('DISCOVERY_PAGINATION_CONFLICT')
     wanted={t['title'] for t in cfg['manifest']['targets']};matches=[];other=[]

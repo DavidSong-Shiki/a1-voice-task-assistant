@@ -1,4 +1,7 @@
-"""Durable local ASR jobs. Provider I/O is restricted to an external signed worker."""
+"""Durable local ASR jobs exposed through leader transcription routes.
+The bounded scheduler publishes signed worker requests and reconciles results;
+provider I/O stays in the external signed worker. Reserve uploads durably before
+publication and never treat an unknown remote outcome as permission to reupload."""
 import hashlib
 from pathlib import Path
 import re
@@ -17,18 +20,24 @@ TERMINAL={'succeeded','needs_review','failed','unknown','cancelled','blocked'}
 IDS=re.compile(r'^[A-Za-z0-9_-]{1,256}$')
 
 class CreateJob(m.Keyed):
+    """Validate the recording version and explicit remote-upload consent for a job."""
     version:int=Field(ge=1)
     remote_upload_consent:bool=False
 
-class Versioned(m.Keyed):version:int=Field(ge=1)
+class Versioned(m.Keyed):"""Require an idempotency key and current version for job mutations.""";version:int=Field(ge=1)
 
 from app import asr_protocol
 
-def root(state=None):return asr_protocol.root(state or settings.state_dir)
+def root(state=None):
+    """Return the private ASR spool for the selected or configured state directory."""
+    return asr_protocol.root(state or settings.state_dir)
 
-def configuration(state=None,instance=None):return asr_protocol.configuration(state or settings.state_dir,instance or settings.instance_id)
+def configuration(state=None,instance=None):
+    """Load ASR settings bound to the selected state and installation."""
+    return asr_protocol.configuration(state or settings.state_dir,instance or settings.instance_id)
 
 def capability():
+    """Describe configured transcription availability and consent requirements."""
     if settings.mode=='personal_pilot':return {'provider':'not_configured','mode':'disabled','configured':False,'verified':False,'enabled':False,'notice':'当前版本仅保存录音并人工核对文字；未启用外部音频或自动转写','per_recording_consent_required':False,'external_upload_enabled':False}
     try:_,cfg=configuration()
     except (BridgeError,OSError,ValueError):
@@ -39,6 +48,7 @@ def capability():
     return {'provider':'synthetic_fixture' if fixture else 'dws_minutes','mode':cfg['mode'],'configured':True,'verified':False if fixture else cfg['verified'],'enabled':bool(enabled),'notice':'合成转写演练，不是真实语音识别' if fixture else ('单样本真实试验，连接尚未完成验收，录音将上传至已绑定账号；仍须人工核对' if trial else ('真实连接尚未完成监督验证，不能上传' if not enabled else '将明确选定的录音上传至已绑定钉钉账号；仍需人工核对任务')),'per_recording_consent_required':not fixture,'external_upload_enabled':bool(enabled and not fixture),'trial_only':trial,'max_uploads':1 if trial else None}
 
 def current_for(db,value):
+    """Validate a job against the current bridge and account binding; return its actor."""
     from app.dws_import import bound
     from app import auth
     control,cfg=configuration()
@@ -49,9 +59,11 @@ def current_for(db,value):
     return control,cfg,user
 
 def may_read(value):
+    """Return whether explicit provider-pending evidence permits another bounded read."""
     return bool(value.get('state')=='pending' and value.get('code')=='ASR_PROVIDER_PENDING' and value.get('remote_task_uuid') and value.get('upload_outcome')=='complete' and value.get('read_resume_allowed') and value['read_attempts']<value['read_limit'] and time.time()<value['deadline'] and time.time()>=value.get('next_read_at',0))
 
 def public(row,db,user):
+    """Project a job and owned input with current binding and read-retry permissions."""
     v=unpack(row);active=False
     try:current_for(db,v);active=True
     except (BridgeError,OSError,ValueError):pass
@@ -65,18 +77,22 @@ def public(row,db,user):
             'allowed_actions':{'refresh':True,'cancel':v['state'] not in ('succeeded','needs_review','failed','cancelled','blocked'),'resume_read':active and may_read(v) and v['state'] in ('pending','unknown')}}
 
 def update(db,row,value,**changes):
+    """Apply a versioned job update, preserving unknown outcomes for reserved uploads."""
     if value.get('upload_reserved') and changes.get('state') in TERMINAL and value.get('upload_outcome')!='complete' and changes.get('upload_outcome')!='complete':changes['upload_outcome']='unknown'
     value.update(changes,updated_at=now());m._cas(db,row,row.version,value)
 
 def stop(db,row,value,state,code,message,**fields):
+    """Persist a stopped job state and its audit entry in one commit."""
     update(db,row,value,state=state,code=code,message=message,**fields)
     m._audit(db,'asr_job_'+state,value['created_by'],row.id,details={'code':code,'phase':value['phase']})
     db.commit()
 
 def emit(row,value,control):
+    """Publish the job's existing signed attempt to the private worker spool."""
     publish(root()/'requests'/(value['pending']['attempt_id']+'.json'),signed(value['pending'],control['key']))
 
 def reserve(db,row,value,control):
+    """Commit a deterministic upload or read attempt before publishing it to the worker."""
     action=value['phase'];number=1 if action=='upload' else value['read_attempts']+1
     if action=='upload' and value.get('upload_reserved'):raise BridgeError('ASR_UPLOAD_OUTCOME_UNKNOWN')
     attempt=hashlib.sha256((row.id+':'+action+':'+str(number)).encode()).hexdigest()[:32]
@@ -85,11 +101,13 @@ def reserve(db,row,value,control):
     fields={'pending':request,'state':'processing','code':None,'message':None,'read_resume_allowed':False}
     if action=='upload':fields.update(upload_reserved=True,upload_attempt_id=attempt,upload_outcome='unknown')
     else:fields.update(read_attempts=number)
+    # Persist the reservation first: a publication failure must reuse this attempt.
     update(db,row,value,**fields);m._audit(db,'asr_'+action+'_reserved',value['created_by'],row.id,details={'attempt_id':attempt});db.commit()
     try:emit(row,value,control)
     except OSError:pass  # same durable request is republished; never a new upload
 
 def import_result(db,row,value,result,user,control):
+    """Verify transcript provenance and atomically attach an input to the recording."""
     from app.leader_console import audio_path
     from app.dws_import import actions
     from app.person_resolution import enrich
@@ -101,6 +119,7 @@ def import_result(db,row,value,result,user,control):
     if type(transcript) is not dict or type(metadata) is not dict or metadata.get('resource_id')!=value['remote_task_uuid'] or transcript.get('pagination_complete') is not True or transcript.get('endpoint_exhausted') is not True:raise BridgeError('ASR_TRANSCRIPT_UNVERIFIED')
     body=transcript.get('text')
     if type(body) is not str or not body.strip() or len(body)>10000 or type(transcript.get('pages')) is not int or not 1<=transcript['pages']<=5:raise BridgeError('ASR_TRANSCRIPT_UNVERIFIED')
+    # Serialize import and recheck binding after file/provider validation to close races.
     db.commit();db.execute(text('BEGIN IMMEDIATE'));db.refresh(row);value=unpack(row)
     if value['state']!='processing':db.rollback();return
     current,_,user=current_for(db,value)
@@ -118,6 +137,7 @@ def import_result(db,row,value,result,user,control):
     m._audit(db,'asr_transcript_imported',user,row.id,details={'input_id':draft.id,'origin':iv['transcript_origin'],'manual_approval_required':True});db.commit()
 
 def reconcile(db,row,value,control,cfg,user):
+    """Consume a bound signed result or republish the same unexpired attempt."""
     request=value['pending'];path=root()/'results'/(request['attempt_id']+'.json')
     if not path.exists():
         if time.time()>=request['expires_at']:
@@ -144,6 +164,7 @@ def reconcile(db,row,value,control,cfg,user):
     stop(db,row,value,'unknown' if unknown else 'failed',code,'远端结果未知，未重新上传' if unknown else '转写未完成，未生成指令草稿',pending=None,remote_outcome_unknown=request['action']=='upload',read_resume_allowed=False,next_read_at=int(time.time())+cfg['read_interval'],**fields)
 
 def tick():
+    """Refresh the binding lease and advance eligible jobs within durable attempt limits."""
     from app.binding_lease import refresh
     refresh()
     with Session() as db:
@@ -168,25 +189,30 @@ def tick():
                 stop(db,row,value,'unknown' if value.get('upload_reserved') and value.get('upload_outcome')!='complete' else 'blocked',code,'来源绑定或本机状态未满足；未重新上传',remote_outcome_unknown=bool(value.get('upload_reserved') and value.get('upload_outcome')!='complete'))
 
 def register(app,*,auth):
+    """Install authenticated leader routes for transcription jobs and read-only recovery."""
     prefix='/api/v1/leader'
 
     @app.get(prefix+'/transcription-jobs')
     def jobs(recording_id:str|None=None,user=Depends(auth),db=Depends(m.dbdep)):
+        """List the caller's ASR jobs, optionally restricted to one recording."""
         from app.leader_console import own_rows
         values=own_rows(db,user,('asr_job',))
         return {'items':[public(r,db,user) for r in values if not recording_id or unpack(r)['recording_id']==recording_id]}
 
     @app.get(prefix+'/transcription-jobs/{identifier}')
     def job(identifier:str,user=Depends(auth),db=Depends(m.dbdep)):
+        """Return one leader-owned transcription job with current capabilities."""
         m._leader(user);return public(m._get(db,identifier,'asr_job',user,creator_only=True),db,user)
 
     @app.post(prefix+'/recordings/{identifier}/transcription-jobs')
     def create(identifier:str,body:CreateJob,user=Depends(auth),db=Depends(m.dbdep)):
+        """Create or recover a recording's job after consent, binding and duplicate checks."""
         from app.leader_console import audio_path,own_rows
         from app.dws_import import bound
         m._leader(user);db.commit();db.execute(text('BEGIN IMMEDIATE'));recording=m._get(db,identifier,'leader_recording',user,creator_only=True);rv=unpack(recording);path=audio_path(recording,rv)
         key,signature,replay=m._request(db,user,'asr-create:'+identifier,body)
         if replay:return public(m._get(db,replay['id'],'asr_job',user,creator_only=True),db,user)
+        # An unresolved upload blocks a new job even when its prior job is terminal.
         existing=own_rows(db,user,('asr_job',))
         for old in existing:
             saved=unpack(old)
@@ -212,6 +238,7 @@ def register(app,*,auth):
 
     @app.post(prefix+'/transcription-jobs/{identifier}/cancel')
     def cancel(identifier:str,body:Versioned,user=Depends(auth),db=Depends(m.dbdep)):
+        """Cancel the local job without assuming an issued remote operation was undone."""
         m._leader(user);row=m._get(db,identifier,'asr_job',user,creator_only=True);key,signature,replay=m._request(db,user,'asr-cancel:'+identifier,body)
         if replay:return public(row,db,user)
         db.commit();db.execute(text('BEGIN IMMEDIATE'));db.refresh(row);v=unpack(row)
@@ -227,6 +254,7 @@ def register(app,*,auth):
 
     @app.post(prefix+'/transcription-jobs/{identifier}/resume-read')
     def resume(identifier:str,body:Versioned,user=Depends(auth),db=Depends(m.dbdep)):
+        """Queue another read only when current binding and explicit pending evidence allow it."""
         m._leader(user);row=m._get(db,identifier,'asr_job',user,creator_only=True);key,signature,replay=m._request(db,user,'asr-resume-read:'+identifier,body)
         if replay:return public(row,db,user)
         v=unpack(row)

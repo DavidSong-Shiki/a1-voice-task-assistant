@@ -1,20 +1,11 @@
-"""Batched auto-archive job for completed/cancelled tasks.
-
-The job runs from the personal_pilot lifespan once per Asia/Shanghai day (see
-`archive_scheduler`) and can also be run manually from
-`backend/tools/auto_archive.py` (dry run by default).
-
-Archive rule: a completed/cancelled task is eligible when its completion stamp
-is strictly older than `auto_archive_days`. The completion stamp is
-`cancelled_at`, else `completed_at`, else the last update timestamp, else
-`created_at`. The scheduled path additionally requires the stamp to be at or
-after `auto_archive_effective_at`, so enabling or shortening the setting never
-archives older history in bulk; an explicit `days` argument (manual tool) is a
-deliberate override and skips that gate. Tasks already archived, acceptance-run
-tasks, and tasks outside the demo-mvp source are skipped. Each batch runs in
-BEGIN IMMEDIATE and uses a version CAS; a conflicting row is skipped, not
-retried, and every applied batch writes one audit event with counts only.
-"""
+"""Batched auto-archive for completed/cancelled demo-mvp tasks, excluding acceptance runs.
+The personal_pilot lifespan calls archive_scheduler once per Shanghai day; the manual
+backend/tools/auto_archive.py entrypoint defaults to a dry run. Completion uses
+cancelled_at, completed_at, updated_at, then created_at, and must be older than
+auto_archive_days. The scheduled auto_archive_effective_at gate prevents bulk
+history archival on enable/shorten; explicit days deliberately bypasses that gate.
+Skip fully archived tasks; use BEGIN IMMEDIATE, version CAS without conflict retries,
+and one counts-only audit event per applied batch."""
 from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import and_, or_, select, text, update
@@ -29,6 +20,7 @@ KINDS = ('task', 'task_request')
 
 
 def _completion_stamp(value, created_at):
+    """Choose the cancellation, completion, update, or creation timestamp in that order."""
     return (value.get('cancelled_at') or value.get('completed_at')
             or value.get('updated_at') or created_at)
 
@@ -45,6 +37,7 @@ def _archived_for_all(value):
 
 
 def _eligible(value, created_at, cutoff, not_before=None):
+    """Check source, terminal status, archive marks, and completion time against the window."""
     if value.get('source_kind') != m.SOURCE or value.get('acceptance_run_id'):
         return False
     if _archived_for_all(value):
@@ -61,6 +54,7 @@ def _eligible(value, created_at, cutoff, not_before=None):
 
 
 def _index_page(db, after, limit, cutoff, not_before=None):
+    """Fetch an ordered index candidate page after the optional keyset cursor."""
     sql = (
         "SELECT record_id, created_at FROM task_index WHERE "
         "organization_id = :organization_id AND kind IN ('task','task_request') "
@@ -81,6 +75,7 @@ def _index_page(db, after, limit, cutoff, not_before=None):
               'cutoff': cutoff.isoformat(), 'limit': limit}
     if not_before is not None:
         params['not_before'] = not_before.isoformat()
+    # The timestamp/ID cursor stays stable as earlier batches add archive marks.
     if after is not None:
         sql += (" AND (created_at < :after_created OR "
                 "(created_at = :after_created AND record_id > :after_id))")
@@ -90,6 +85,7 @@ def _index_page(db, after, limit, cutoff, not_before=None):
 
 
 def _fallback_page(db, after, limit, cutoff):
+    """Fetch a keyset page of task rows when the task index is unavailable."""
     query = select(Record).where(
         Record.organization_id == m.ORG, Record.kind.in_(KINDS),
     ).order_by(Record.created_at.desc(), Record.id.asc()).limit(limit)
@@ -103,8 +99,10 @@ def _fallback_page(db, after, limit, cutoff):
 
 
 def _archive_value(value, archive_at):
+    """Copy a task payload and add missing party marks while retaining legacy archive fields."""
     updated = dict(value)
     marks = dict(value.get('archived_for')) if isinstance(value.get('archived_for'), dict) else {}
+    # Preserve existing party timestamps while filling only missing archive marks.
     for user_id in m.archive_parties(value):
         marks.setdefault(user_id, {'at': archive_at, 'by': AUTO_ACTOR})
     updated['archived_for'] = marks
@@ -180,6 +178,7 @@ def run(db, *, days=None, now_at=None, apply=False, batch_size=BATCH):
             if not apply:
                 changed += 1
                 continue
+            # A lost version race is counted as skipped instead of overwriting newer task data.
             result = db.execute(update(Record).where(
                 Record.id == row.id, Record.organization_id == m.ORG,
                 Record.version == row.version,

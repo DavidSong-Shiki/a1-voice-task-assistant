@@ -1,3 +1,8 @@
+/**
+ * Responsive formal inbox combining leader and employee notification channels.
+ * Validates complete snapshots and persists role-specific bulk operations for receipt recovery.
+ * Do not replace unresolved requests or infer external delivery from message read state.
+ */
 import './messages.css';
 import {useDeferredValue,useEffect,useMemo,useRef,useState,type PointerEvent as ReactPointerEvent} from 'react';
 import {Dialog,Toast} from 'antd-mobile';
@@ -51,15 +56,24 @@ const dayFmt=new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Shanghai',year:'num
 const fullFmt=new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Shanghai',year:'numeric',month:'long',day:'numeric',hour:'2-digit',minute:'2-digit',hour12:false});
 const shortFmt=new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Shanghai',month:'numeric',day:'numeric'});
 
+/** Categorize an event, including departure notifications as attention items. */
 const categoryOf=(kind?:string)=>kind==='member_departed'?'attention':String(messageCategory(kind)||'other');
+/** Return a display type label including the departure-specific label. */
 const typeLabelOf=(kind?:string)=>kind==='member_departed'?'成员离职':String(messageTypeLabel(kind)||CATEGORY_LABEL.other);
+/** Return category icon metadata with an other-category fallback. */
 const iconOf=(kind?:string)=>CATEGORY_ICON[categoryOf(kind)]??CATEGORY_ICON.other;
+/** Build the role-specific pending inbox storage key for an account. */
 const slotFor=(role:Role,binding:string)=>'a1-'+role+'-inbox.v1:'+binding;
+/** Return the message creation timestamp or zero for an invalid date. */
 const at=(item:MessageItem)=>{const t=Date.parse(item.created_at);return Number.isFinite(t)?t:0;};
+/** Return the pin timestamp or zero when absent or invalid. */
 const pinAt=(item:MessageItem)=>{const t=item.pinned_at?Date.parse(item.pinned_at):0;return Number.isFinite(t)?t:0;};
+/** Return readable API or runtime failure text for inbox actions. */
 const errorText=(error:unknown)=>error instanceof ApiError?error.message:error instanceof Error?error.message:'操作未完成，请重试。';
+/** Build normalized searchable text from message and task fields. */
 const haystack=(item:MessageItem)=>[item.title,item.text,item.task_title,item.instruction].join(' ').toLocaleLowerCase();
 
+/** Describe message age with Shanghai calendar-day labels. */
 function relativeTime(iso:string,now:number){
   const t=Date.parse(iso);
   if(!Number.isFinite(t))return '时间未知';
@@ -72,15 +86,18 @@ function relativeTime(iso:string,now:number){
   if(day===dayFmt.format(now-86400000))return '昨天';
   return shortFmt.format(t);
 }
+/** Format the complete event timestamp or an explicit missing-time label. */
 const fullTime=(iso:string)=>{
   const t=Date.parse(iso);
   return Number.isFinite(t)?fullFmt.format(t):'发生时间未提供';
 };
 
+/** Return a structurally valid session account binding for message storage. */
 function actorBinding(session:Session){
   const value=session.actor_binding_sha256;
   return typeof value==='string'&&/^[a-f0-9]{64}$/.test(value)?value:undefined;
 }
+/** Render responsive message lists, selection actions, and task detail navigation. */
 export function MessagesInbox({api,binding,tick,open,query}:{api:FormalApi;binding:string;tick:number;open:(target:Target)=>void;query:string}) {
   const inbox=useInbox(api,binding);
   const {channels}=inbox;
@@ -88,7 +105,7 @@ export function MessagesInbox({api,binding,tick,open,query}:{api:FormalApi;bindi
   const [type,setType]=useState('');
   const [selectedKey,setSelectedKey]=useState<string|null>(null);
   const [selecting,setSelecting]=useState(false);
-  const [selection,setSelection]=useState<ReadonlySet<string>>(()=>new Set());
+  const [selection,setSelection]=useState<ReadonlySet<string>>(/** Initialize recovered or derived state for MessagesInbox. */ ()=>new Set());
   const [bulkBusy,setBulkBusy]=useState(false);
   const [announcement,setAnnouncement]=useState('');
   const wide=useMediaQuery('(min-width:1024px)');
@@ -97,56 +114,62 @@ export function MessagesInbox({api,binding,tick,open,query}:{api:FormalApi;bindi
 
   const refreshRef=useRef(inbox.refreshAll);
   refreshRef.current=inbox.refreshAll;
-  useEffect(()=>{void refreshRef.current();},[tick]);
-  useEffect(()=>{if(wide&&selecting){setSelecting(false);setSelection(new Set());}},[wide,selecting]);
+  useEffect(/** Synchronize browser state for MessagesInbox with the current dependencies. */ ()=>{void refreshRef.current();},[tick]);
+  useEffect(/** Synchronize browser state for MessagesInbox with the current dependencies. */ ()=>{if(wide&&selecting){setSelecting(false);setSelection(new Set());}},[wide,selecting]);
 
-  const scoped=useMemo(()=>mergeRows(channels,segment),[channels,segment]);
-  const available=useMemo(()=>{
+  const scoped=useMemo(/** Create the memoized value for MessagesInbox. */ ()=>mergeRows(channels,segment),[channels,segment]);
+  const available=useMemo(/** Create the memoized value for MessagesInbox. */ ()=>{
     const present=new Set<string>();
     for(const row of scoped)present.add(categoryOf(row.item.message_type));
-    return CATEGORY_ORDER.filter(name=>present.has(name));
+    return CATEGORY_ORDER.filter(/** Test the entry against the MessagesInbox selection condition. */ name=>present.has(name));
   },[scoped]);
   const effectiveType=available.includes(type)?type:'';
-  const visible=useMemo(()=>scoped.filter(row=>
+  const visible=useMemo(/** Create the memoized value for MessagesInbox. */ ()=>scoped.filter(/** Test the entry against the MessagesInbox selection condition. */ row=>
     (!effectiveType||categoryOf(row.item.message_type)===effectiveType)&&(!deferredQuery||haystack(row.item).includes(deferredQuery))
   ),[scoped,effectiveType,deferredQuery]);
-  const groups=useMemo(()=>buildGroups(visible,now),[visible,now]);
-  const rows=useMemo(()=>mergeRows(channels,'all'),[channels]);
-  const byKey=useMemo(()=>new Map(rows.map(row=>[row.key,row])),[rows]);
+  const groups=useMemo(/** Create the memoized value for MessagesInbox. */ ()=>buildGroups(visible,now),[visible,now]);
+  const rows=useMemo(/** Create the memoized value for MessagesInbox. */ ()=>mergeRows(channels,'all'),[channels]);
+  const byKey=useMemo(/** Create the memoized value for MessagesInbox. */ ()=>new Map(rows.map(/** Build one derived entry for MessagesInbox. */ row=>[row.key,row])),[rows]);
   const selected=selectedKey?byKey.get(selectedKey)??null:null;
-  const chosen=rows.filter(row=>selection.has(row.key));
+  const chosen=rows.filter(/** Test the entry against the MessagesInbox selection condition. */ row=>selection.has(row.key));
   const unread=(channels.employee.data?.unread??0)+(channels.leader.data?.unread??0);
   const loading=!channels.employee.data&&!channels.leader.data&&(channels.employee.loading||channels.leader.loading);
-  const loadError=!visible.length&&!loading&&ROLES.some(role=>channels[role].error);
-  const failed=!channels.employee.data&&!channels.leader.data&&ROLES.every(role=>Boolean(channels[role].error));
-  useEffect(()=>{
+  const loadError=!visible.length&&!loading&&ROLES.some(/** Return the error field of this entry. */ role=>channels[role].error);
+  const failed=!channels.employee.data&&!channels.leader.data&&ROLES.every(/** Test the entry against the MessagesInbox selection condition. */ role=>Boolean(channels[role].error));
+  useEffect(/** Synchronize browser state for MessagesInbox with the current dependencies. */ ()=>{
     if(!wide)return;
-    const list=groups.flatMap(group=>group.rows);
+    const list=groups.flatMap(/** Return the rows field of this entry. */ group=>group.rows);
     if(!list.length){if(selectedKey)setSelectedKey(null);return;}
-    if(!selectedKey||!list.some(row=>row.key===selectedKey))setSelectedKey(list[0].key);
+    if(!selectedKey||!list.some(/** Test the entry against the MessagesInbox selection condition. */ row=>row.key===selectedKey))setSelectedKey(list[0].key);
   },[wide,groups,selectedKey]);
 
+  /** Toggle a message key using an independent selection set. */
   const toggleSelect=(key:string)=>{
-    setSelection(previous=>{
+    setSelection(/** Derive the next selection state from its previous value. */ previous=>{
       const next=new Set(previous);
       if(next.has(key))next.delete(key);else next.add(key);
       return next;
     });
   };
+  /** Exit bulk selection and clear selected message keys. */
   const exitSelect=()=>{setSelecting(false);setSelection(new Set());};
+  /** Open the linked task or explain that this message has no task locator. */
   const openRow=(row:Row)=>{
     if(!row.item.task_id){Toast.show({content:'这条消息没有关联任务。',duration:1600});return;}
     open({kind:'task',id:row.item.task_id});
   };
+  /** Mark an unread row as read only outside selection mode. */
   const markViewed=(row:Row)=>{
     if(!row.item.read&&!selecting)void inbox.write(row.role,'read',[row.item.id],{silent:true});
   };
+  /** Select, preview, or open a message according to viewport and selection mode. */
   const onRowClick=(row:Row)=>{
     if(selecting){toggleSelect(row.key);return;}
     if(wide){setSelectedKey(row.key);markViewed(row);return;}
     markViewed(row);
     openRow(row);
   };
+  /** Confirm message deletion and clear selection only after successful bulk writes. */
   const removeRows=async(targets:Row[])=>{
     if(!targets.length)return;
     const confirmed=await Dialog.confirm({content:'删除选中的消息？关联任务与录音会保留。',confirmText:'删除',cancelText:'取消'});
@@ -159,9 +182,11 @@ export function MessagesInbox({api,binding,tick,open,query}:{api:FormalApi;bindi
       setAnnouncement('消息已删除。');
     }
   };
+  /** Apply role-separated message operations in batches of at most 200 identifiers. */
   const writeMany=async(targets:Row[],action:Action)=>{
     for(const role of ROLES){
-      const ids=targets.filter(row=>row.role===role).map(row=>row.item.id);
+      const ids=targets.filter(/** Test the entry against the MessagesInbox selection condition. */ row=>row.role===role).map(/** Return the id field of this entry. */ row=>row.item.id);
+      // Match the server bulk limit and keep leader and employee operations in separate requests.
       for(let index=0;index<ids.length;index+=200){
         const ok=await inbox.write(role,action,ids.slice(index,index+200));
         if(!ok)return true;
@@ -170,6 +195,7 @@ export function MessagesInbox({api,binding,tick,open,query}:{api:FormalApi;bindi
     if(action!=='clear')setSelection(new Set());
     return false;
   };
+  /** Mark unread messages across role snapshots while guarding bulk concurrency. */
   const markAllRead=async()=>{
     if(bulkBusy)return;
     setBulkBusy(true);
@@ -180,7 +206,7 @@ export function MessagesInbox({api,binding,tick,open,query}:{api:FormalApi;bindi
         if(first.blocked||first.pending||!first.data){skipped=skipped||Boolean(first.data?.unread);continue;}
         for(let guard=0;guard<20;guard++){
           const current=inbox.channelOf(role);
-          const ids=(current.data?.items??[]).filter(item=>!item.read).map(item=>item.id).slice(0,200);
+          const ids=(current.data?.items??[]).filter(/** Test the entry against the MessagesInbox selection condition. */ item=>!item.read).map(/** Return the id field of this entry. */ item=>item.id).slice(0,200);
           if(!ids.length)break;
           if(!await inbox.write(role,'read',ids))break;
         }
@@ -193,12 +219,13 @@ export function MessagesInbox({api,binding,tick,open,query}:{api:FormalApi;bindi
   };
   const longPress=useRef<{timer:number;x:number;y:number}|null>(null);
   const suppressClick=useRef(false);
+  /** Start touch long-press selection only outside desktop and selection modes. */
   const startPress=(event:ReactPointerEvent<HTMLElement>,row:Row)=>{
     if(event.pointerType==='mouse')return;
     suppressClick.current=false;
     if(wide||selecting)return;
     longPress.current={
-      timer:window.setTimeout(()=>{
+      timer:window.setTimeout(/** Run the scheduled update for MessagesInbox. */ ()=>{
         longPress.current=null;
         suppressClick.current=true;
         setSelecting(true);
@@ -208,6 +235,7 @@ export function MessagesInbox({api,binding,tick,open,query}:{api:FormalApi;bindi
       x:event.clientX,y:event.clientY,
     };
   };
+  /** Cancel the long press after movement exceeds the gesture tolerance. */
   const movePress=(event:ReactPointerEvent<HTMLElement>)=>{
     const press=longPress.current;
     if(!press)return;
@@ -216,11 +244,13 @@ export function MessagesInbox({api,binding,tick,open,query}:{api:FormalApi;bindi
       longPress.current=null;
     }
   };
+  /** Clear the long-press timer and release click suppression after the pointer event. */
   const endPress=()=>{
     if(longPress.current)window.clearTimeout(longPress.current.timer);
     longPress.current=null;
-    window.setTimeout(()=>{suppressClick.current=false;},0);
+    window.setTimeout(/** Run the scheduled update for MessagesInbox. */ ()=>{suppressClick.current=false;},0);
   };
+  /** Move keyboard focus to a neighboring message row without leaving the list. */
   const focusSibling=(node:HTMLElement,delta:number)=>{
     const root=node.closest('.msg-panel') as HTMLElement|null;
     if(!root)return;
@@ -229,9 +259,9 @@ export function MessagesInbox({api,binding,tick,open,query}:{api:FormalApi;bindi
     if(index<0)return;
     list[index+delta]?.focus();
   };
-  const locked=ROLES.some(role=>channels[role].busy)||channels.employee.blocked||channels.leader.blocked;
+  const locked=ROLES.some(/** Return the busy field of this entry. */ role=>channels[role].busy)||channels.employee.blocked||channels.leader.blocked;
 
-  return <div className="msg-page" onKeyDown={event=>{
+  return <div className="msg-page" onKeyDown={/** Leave bulk selection and clear selected message keys. */ event=>{
     if(event.key!=='Escape')return;
     if(selecting)exitSelect();
     else if(selectedKey)setSelectedKey(null);
@@ -247,7 +277,7 @@ export function MessagesInbox({api,binding,tick,open,query}:{api:FormalApi;bindi
             :unread>0?<><strong>{unread}</strong><span>条未读</span></>
             :<><CheckCheck size={17} aria-hidden="true"/><span>全部已读</span></>}
         </div>
-        <div className="msg-segments" role="tablist" aria-label="消息范围" onKeyDown={event=>{
+        <div className="msg-segments" role="tablist" aria-label="消息范围" onKeyDown={/** Update segment from the current control state. */ event=>{
           if(event.key!=='ArrowLeft'&&event.key!=='ArrowRight')return;
           event.preventDefault();
           const order:('all'|Role)[]=['all','employee','leader'];
@@ -256,10 +286,10 @@ export function MessagesInbox({api,binding,tick,open,query}:{api:FormalApi;bindi
           const buttons=event.currentTarget.querySelectorAll<HTMLElement>('[role="tab"]');
           buttons[order.indexOf(next)]?.focus();
         }}>
-          {(['all','employee','leader'] as const).map(value=>(
+          {(['all','employee','leader'] as const).map(/** Build one derived entry for MessagesInbox. */ value=>(
             <button key={value} type="button" role="tab" aria-selected={segment===value} tabIndex={segment===value?0:-1}
               aria-controls="msg-list-panel"
-              onClick={()=>{setSegment(value);setType('');}}>
+              onClick={/** Update segment from the current control state. */ ()=>{setSegment(value);setType('');}}>
               {value==='all'?'全部':ROLE_LABEL[value]}
               {!loading&&!failed&&<b>{value==='all'?rows.length:(channels[value].data?.items.length??0)}</b>}
             </button>
@@ -267,22 +297,22 @@ export function MessagesInbox({api,binding,tick,open,query}:{api:FormalApi;bindi
         </div>
         <div className="msg-tools">
           <button type="button" className="msg-btn msg-select-toggle" aria-pressed={selecting}
-            onClick={()=>{if(selecting)exitSelect();else setSelecting(true);}}>
+            onClick={/** Leave bulk selection and clear selected message keys. */ ()=>{if(selecting)exitSelect();else setSelecting(true);}}>
             <CheckCircle2 size={16} aria-hidden="true"/><span>{selecting?'退出多选':'选择'}</span>
           </button>
-          <button type="button" className="msg-btn" aria-label="全部标为已读" disabled={unread===0||bulkBusy||loading||failed} onClick={()=>void markAllRead()}>
+          <button type="button" className="msg-btn" aria-label="全部标为已读" disabled={unread===0||bulkBusy||loading||failed} onClick={/** Mark all readable role snapshots as read. */ ()=>void markAllRead()}>
             <CheckCheck size={16} aria-hidden="true"/><span>{bulkBusy?'正在标记…':'全部标为已读'}</span>
           </button>
           <button type="button" className="msg-btn msg-icon-btn" aria-label="读取最新消息"
-            disabled={ROLES.some(role=>channels[role].busy||channels[role].loading)} onClick={()=>void inbox.refreshAll()}>
+            disabled={ROLES.some(/** Test the entry against the MessagesInbox selection condition. */ role=>channels[role].busy||channels[role].loading)} onClick={/** Read fresh snapshots for both inbox roles. */ ()=>void inbox.refreshAll()}>
             <RefreshCw size={16} aria-hidden="true"/>
           </button>
         </div>
       </div>
       {available.length>0&&<div className="msg-chips" role="group" aria-label="消息类型">
-        <button type="button" aria-pressed={!effectiveType} onClick={()=>setType('')}>全部类型</button>
-        {available.map(name=>(
-          <button key={name} type="button" aria-pressed={effectiveType===name} onClick={()=>setType(name)}>{CATEGORY_LABEL[name]??name}</button>
+        <button type="button" aria-pressed={!effectiveType} onClick={/** Update type from the current value or event. */ ()=>setType('')}>全部类型</button>
+        {available.map(/** Build one derived entry for MessagesInbox. */ name=>(
+          <button key={name} type="button" aria-pressed={effectiveType===name} onClick={/** Update type from the current value or event. */ ()=>setType(name)}>{CATEGORY_LABEL[name]??name}</button>
         ))}
       </div>}
       <p className="msg-toolbar-note">消息记录发生时的事件，任务现状请查看关联任务。</p>
@@ -290,21 +320,21 @@ export function MessagesInbox({api,binding,tick,open,query}:{api:FormalApi;bindi
 
     <div className="msg-body">
       <div className="msg-panel" id="msg-list-panel" role="region" aria-label="消息列表" aria-busy={loading}>
-        {ROLES.map(role=>{
+        {ROLES.map(/** Build one derived entry for MessagesInbox. */ role=>{
           const channel=channels[role];
           const alerts:React.ReactNode[]=[];
           if(channel.blocked)alerts.push(<p className="msg-alert is-warn" key="blocked"><Lock size={14} aria-hidden="true"/><span><b>{ROLE_LABEL[role]} · </b>本机原消息证据不可读，仅可查询，不能写入。</span></p>);
           if(channel.pending)alerts.push(<p className="msg-alert is-warn" key="pending"><Clock size={14} aria-hidden="true"/><span><b>{ROLE_LABEL[role]} · </b>原消息操作结果待核对；不自动重试或换请求，请读取最新消息。</span></p>);
           if(channel.notice)alerts.push(<p className="msg-alert is-info" key="notice"><Clock size={14} aria-hidden="true"/><span>{channel.notice}</span></p>);
-          if(channel.error)alerts.push(<p className="msg-alert is-error" key="error" role="alert"><AlertTriangle size={14} aria-hidden="true"/><span><b>{ROLE_LABEL[role]} · </b>{channel.error}<button type="button" className="msg-link" onClick={()=>void inbox.refreshRole(role)}>重新读取</button></span></p>);
+          if(channel.error)alerts.push(<p className="msg-alert is-error" key="error" role="alert"><AlertTriangle size={14} aria-hidden="true"/><span><b>{ROLE_LABEL[role]} · </b>{channel.error}<button type="button" className="msg-link" onClick={/** Refresh the requested role and recover any pending receipt. */ ()=>void inbox.refreshRole(role)}>重新读取</button></span></p>);
           if(channel.actionError)alerts.push(<p className="msg-alert is-error" key="action" role="alert"><AlertTriangle size={14} aria-hidden="true"/><span>{channel.actionError}</span></p>);
           return alerts.length?<div className="msg-alerts" key={role}>{alerts}</div>:null;
         })}
-        {loading?<Skeleton/>:groups.length?groups.map(group=>(
+        {loading?<Skeleton/>:groups.length?groups.map(/** Build one derived entry for MessagesInbox. */ group=>(
           <section className="msg-group" key={group.key}>
             <h3 className="msg-group-head">{group.label}<span>{group.rows.length}</span></h3>
             <ul className="msg-rows">
-              {group.rows.map(row=>{
+              {group.rows.map(/** Build one derived entry for MessagesInbox. */ row=>{
                 const meta=iconOf(row.item.message_type);
                 const Icon=meta.icon;
                 const isSelected=selectedKey===row.key;
@@ -318,14 +348,14 @@ export function MessagesInbox({api,binding,tick,open,query}:{api:FormalApi;bindi
                     aria-current={!selecting&&isSelected?'true':undefined}
                     tabIndex={0}
                     aria-label={[row.item.read?'已读':'未读',typeLabelOf(row.item.message_type),row.item.title,row.item.task_title,row.item.actor?.name,relativeTime(row.item.created_at,now)].filter(Boolean).join('，')}
-                    onClick={()=>{if(suppressClick.current){suppressClick.current=false;return;}onRowClick(row);}}
-                    onFocus={()=>{if(wide&&!selecting)setSelectedKey(row.key);}}
-                    onPointerDown={event=>startPress(event,row)}
+                    onClick={/** Apply the row action appropriate to the current layout. */ ()=>{if(suppressClick.current){suppressClick.current=false;return;}onRowClick(row);}}
+                    onFocus={/** Update selected key from the current control state. */ ()=>{if(wide&&!selecting)setSelectedKey(row.key);}}
+                    onPointerDown={/** Start the touch long-press gesture for this message. */ event=>startPress(event,row)}
                     onPointerMove={movePress}
                     onPointerUp={endPress}
                     onPointerCancel={endPress}
                     onPointerLeave={endPress}
-                    onKeyDown={event=>{
+                    onKeyDown={/** Apply the row action appropriate to the current layout. */ event=>{
                       if(event.key==='Enter'||event.key===' '){event.preventDefault();onRowClick(row);return;}
                       if(event.key==='ArrowDown'){event.preventDefault();focusSibling(event.currentTarget,1);return;}
                       if(event.key==='ArrowUp'){event.preventDefault();focusSibling(event.currentTarget,-1);}
@@ -355,8 +385,8 @@ export function MessagesInbox({api,binding,tick,open,query}:{api:FormalApi;bindi
             error={loadError}
             query={query.trim()}
             filtered={Boolean(effectiveType||deferredQuery)}
-            onRetry={()=>void inbox.refreshAll()}
-            onReset={()=>setType('')}
+            onRetry={/** Read fresh snapshots for both inbox roles. */ ()=>void inbox.refreshAll()}
+            onReset={/** Update type from the current value or event. */ ()=>setType('')}
           />}
       </div>
 
@@ -366,10 +396,10 @@ export function MessagesInbox({api,binding,tick,open,query}:{api:FormalApi;bindi
           <strong>正在读取消息…</strong>
           <p>读取完成后，点按左侧任意一条即可在这里查看全文与操作。</p>
         </div>
-        :selected?<MessageDetail row={selected} locked={locked} onOpen={()=>{markViewed(selected);openRow(selected);}}
-          onRead={()=>void inbox.write(selected.role,'read',[selected.item.id])}
-          onPin={()=>void inbox.write(selected.role,selected.item.pinned_at?'unpin':'pin',[selected.item.id])}
-          onDelete={()=>void removeRows([selected])}/>:
+        :selected?<MessageDetail row={selected} locked={locked} onOpen={/** Mark the selected unread message as viewed. */ ()=>{markViewed(selected);openRow(selected);}}
+          onRead={/** Persist the requested edit or message operation. */ ()=>void inbox.write(selected.role,'read',[selected.item.id])}
+          onPin={/** Persist the requested edit or message operation. */ ()=>void inbox.write(selected.role,selected.item.pinned_at?'unpin':'pin',[selected.item.id])}
+          onDelete={/** Confirm and delete the selected message records. */ ()=>void removeRows([selected])}/>:
           <div className="msg-detail-empty">
             <Inbox size={26} aria-hidden="true"/>
             <strong>选择一条消息查看详情</strong>
@@ -380,10 +410,10 @@ export function MessagesInbox({api,binding,tick,open,query}:{api:FormalApi;bindi
 
     {selecting&&<div className="msg-selectbar" role="region" aria-label="多选操作">
       <span className="msg-selectcount">已选 {chosen.length}</span>
-      <button type="button" className="msg-btn" disabled={!chosen.some(row=>!row.item.read)} onClick={()=>void writeMany(chosen,'read')}>
+      <button type="button" className="msg-btn" disabled={!chosen.some(/** Test the entry against the MessagesInbox selection condition. */ row=>!row.item.read)} onClick={/** Apply the selected role-separated message operation. */ ()=>void writeMany(chosen,'read')}>
         <CheckCheck size={16} aria-hidden="true"/><span>标为已读</span>
       </button>
-      <button type="button" className="msg-btn is-danger" disabled={!chosen.length} onClick={()=>void removeRows(chosen)}>
+      <button type="button" className="msg-btn is-danger" disabled={!chosen.length} onClick={/** Confirm and delete the selected message records. */ ()=>void removeRows(chosen)}>
         <Trash2 size={16} aria-hidden="true"/><span>删除</span>
       </button>
       <button type="button" className="msg-btn" onClick={exitSelect}><span>取消</span></button>
@@ -391,6 +421,7 @@ export function MessagesInbox({api,binding,tick,open,query}:{api:FormalApi;bindi
   </div>;
 }
 
+/** Render inbox read failure or the appropriate empty-search explanation. */
 function EmptyState({error,query,filtered,onRetry,onReset}:{error:boolean;query:string;filtered:boolean;onRetry:()=>void;onReset:()=>void}) {
   if(error)return <div className="msg-empty" role="alert">
     <span className="msg-empty-icon"><AlertTriangle size={20} aria-hidden="true"/></span>
@@ -416,9 +447,10 @@ function EmptyState({error,query,filtered,onRetry,onReset}:{error:boolean;query:
   </div>;
 }
 
+/** Render an accessible loading placeholder for the current list. */
 function Skeleton() {
   return <div className="msg-skeleton" role="status" aria-label="正在读取任务消息">
-    {[0,1,2,3,4,5].map(index=><div className="msg-skeleton-row" key={index}>
+    {[0,1,2,3,4,5].map(/** Render one list entry in Skeleton. */ index=><div className="msg-skeleton-row" key={index}>
       <span className="msg-skeleton-icon"/>
       <span className="msg-skeleton-lines"><span/><span/></span>
       <span className="msg-skeleton-time"/>
@@ -426,6 +458,7 @@ function Skeleton() {
   </div>;
 }
 
+/** Render selected message evidence and its available actions. */
 function MessageDetail({row,locked,onOpen,onRead,onPin,onDelete}:{
   row:Row;locked:boolean;onOpen:()=>void;onRead:()=>void;onPin:()=>void;onDelete:()=>void;
 }) {
@@ -465,13 +498,14 @@ function MessageDetail({row,locked,onOpen,onRead,onPin,onDelete}:{
   </>;
 }
 
+/** Combine role snapshots and sort pinned and recent messages for display. */
 function mergeRows(channels:Channels,segment:'all'|Role):Row[]{
   const rows:Row[]=[];
   for(const role of ROLES){
     if(segment!=='all'&&segment!==role)continue;
     for(const item of channels[role].data?.items??[])rows.push({key:role+':'+item.id,role,item});
   }
-  rows.sort((left,right)=>{
+  rows.sort(/** Compare entries for the display order used by mergeRows. */ (left,right)=>{
     const pinDiff=pinAt(right.item)-pinAt(left.item);
     if(pinDiff)return pinDiff;
     return at(right.item)-at(left.item);
@@ -479,6 +513,7 @@ function mergeRows(channels:Channels,segment:'all'|Role):Row[]{
   return rows;
 }
 
+/** Group messages into pinned and Shanghai calendar-day sections. */
 function buildGroups(rows:Row[],now:number){
   const buckets:{key:string;label:string;rows:Row[]}[]=[
     {key:'pinned',label:'置顶',rows:[]},
@@ -497,21 +532,24 @@ function buildGroups(rows:Row[],now:number){
     else if(key===yesterdayKey)buckets[2].rows.push(row);
     else buckets[3].rows.push(row);
   }
-  return buckets.filter(bucket=>bucket.rows.length>0);
+  return buckets.filter(/** Test the entry against the buildGroups selection condition. */ bucket=>bucket.rows.length>0);
 }
 
+/** Track a browser media query and remove its listener on cleanup. */
 function useMediaQuery(text:string){
-  const [match,setMatch]=useState(()=>typeof window!=='undefined'&&window.matchMedia(text).matches);
-  useEffect(()=>{
+  const [match,setMatch]=useState(/** Initialize recovered or derived state for useMediaQuery. */ ()=>typeof window!=='undefined'&&window.matchMedia(text).matches);
+  useEffect(/** Synchronize browser state for useMediaQuery with the current dependencies. */ ()=>{
     const media=window.matchMedia(text);
+    /** Synchronize the responsive layout state with its media query. */
     const update=()=>setMatch(media.matches);
     update();
     media.addEventListener('change',update);
-    return ()=>media.removeEventListener('change',update);
+    return /** Remove the installed event listener during cleanup. */ ()=>media.removeEventListener('change',update);
   },[text]);
   return match;
 }
 
+/** Read and validate an account-bound role operation from persistent storage. */
 function readPending(storage:Storage,slot:string,binding:string){
   const raw=storage.getItem(slot);
   if(raw===null)return null;
@@ -524,6 +562,7 @@ function readPending(storage:Storage,slot:string,binding:string){
   return value as PendingWrite;
 }
 
+/** Initialize each role channel, blocking writes when its stored evidence is invalid. */
 function initialChannels(binding:string):Channels{
   const channels={} as Channels;
   for(const role of ROLES){
@@ -538,21 +577,25 @@ function initialChannels(binding:string):Channels{
   return channels;
 }
 
+/** Manage independent role snapshots and durable bulk-operation receipt recovery. */
 function useInbox(api:FormalApi,binding:string){
   const stateRef=useRef<Channels|null>(null);
   if(!stateRef.current)stateRef.current=initialChannels(binding);
   const alive=useRef(true);
   const [,bump]=useState(0);
-  useEffect(()=>{
+  useEffect(/** Synchronize browser state for useInbox with the current dependencies. */ ()=>{
     alive.current=true;
-    return ()=>{alive.current=false;};
+    return /** Release the resources and transient state owned by this operation. */ ()=>{alive.current=false;};
   },[]);
+  /** Merge one role channel update and rerender only while the inbox is mounted. */
   const patch=(role:Role,next:Partial<Channel>)=>{
     const current=stateRef.current!;
     stateRef.current={...current,[role]:{...current[role],...next}};
-    if(alive.current)bump(value=>value+1);
+    if(alive.current)bump(/** Advance the refresh counter to invalidate the previous read. */ value=>value+1);
   };
+  /** Return the current state for one inbox role. */
   const channelOf=(role:Role)=>stateRef.current![role];
+  /** Recover a role receipt before reading a fresh validated inbox snapshot. */
   const refreshRole=async(role:Role)=>{
     const current=channelOf(role);
     if(current.busy||!api.current)return;
@@ -584,11 +627,14 @@ function useInbox(api:FormalApi,binding:string){
       patch(role,{loading:false,error:errorText(error),pending,blocked,notice});
     }
   };
-  const refreshAll=()=>Promise.all(ROLES.map(role=>refreshRole(role))).then(()=>undefined);
+  /** Refresh both role channels and resolve when both reads settle. */
+  const refreshAll=()=>Promise.all(ROLES.map(/** Build one derived entry for useInbox. */ role=>refreshRole(role))).then(/** Return the current undefined value. */ ()=>undefined);
+  /** Persist a revision-bound role operation and preserve its original body on unknown results. */
   const write=async(role:Role,action:Action,ids:string[],options?:{silent?:boolean})=>{
     const current=channelOf(role);
     if(current.busy||current.blocked||current.pending||!api.current||!current.data)return false;
     if(!ids.length||ids.length>200)return false;
+    // Keep the operation tied to this inbox revision and request key until its outcome is verified.
     const body={idempotency_key:crypto.randomUUID(),revision:current.data.revision,action,ids};
     const record:PendingWrite={binding,body};
     try{

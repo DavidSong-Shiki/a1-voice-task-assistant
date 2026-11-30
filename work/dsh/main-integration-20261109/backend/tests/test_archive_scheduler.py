@@ -17,10 +17,12 @@ TZ = ZoneInfo('Asia/Shanghai')
 
 
 def at(day, hour, minute=0):
+    """Return a fixed November fixture timestamp in the Shanghai timezone."""
     return datetime(2026, 11, day, hour, minute, tzinfo=TZ)
 
 
 def test_due_day_and_next_run_are_shanghai_local(setup):
+    """Verify the 03:30 boundary and next-run calculation use the Shanghai calendar day."""
     from app import archive_scheduler
     assert archive_scheduler.due_day(at(13, 3, 29)) is None
     assert archive_scheduler.due_day(at(13, 3, 30)) == '2026-11-13'
@@ -32,6 +34,7 @@ def test_due_day_and_next_run_are_shanghai_local(setup):
 
 
 def test_tick_is_idempotent_per_day_and_audits_counts(admin, monkeypatch):
+    """Verify one daily run writes a marker and count-only audit, then skips repeated ticks."""
     from app import archive_scheduler
     from app.models import Record, Session
     pilot, client = admin
@@ -41,6 +44,7 @@ def test_tick_is_idempotent_per_day_and_audits_counts(admin, monkeypatch):
     calls = []
 
     def fake(db, *, now_at=None, apply=False):
+        """Record the archive invocation and return deterministic synthetic archive counts."""
         calls.append((now_at, apply))
         return {'enabled': True, 'days': 90, 'apply': True, 'archived': 2,
                 'skipped': 1, 'effective_missing': False}
@@ -58,6 +62,7 @@ def test_tick_is_idempotent_per_day_and_audits_counts(admin, monkeypatch):
             kind=archive_scheduler.MARKER_KIND, dedup='2026-11-13').one()
         from app.service import unpack
         assert unpack(marker)['archived'] == 2
+        # A new tick on the same Shanghai day must observe the persisted completion marker.
         second = archive_scheduler.tick(db, at(13, 4, 0))
     assert second['reason'] == 'already-ran' and len(calls) == 1
     with Session() as db:
@@ -69,6 +74,7 @@ def test_tick_is_idempotent_per_day_and_audits_counts(admin, monkeypatch):
 
 
 def test_tick_establishes_effective_start_for_the_default_setting(admin):
+    """Verify the first tick establishes the default effective start and disabled settings skip work."""
     from app import archive_scheduler
     from app.models import Session
     pilot, client = admin
@@ -86,6 +92,7 @@ def test_tick_establishes_effective_start_for_the_default_setting(admin):
 
 
 def test_tick_failure_leaves_no_marker_for_retry(admin, monkeypatch):
+    """Verify a failed archive job leaves no daily marker so a later tick can retry."""
     from app import archive_scheduler
     from app.models import Session
     pilot, client = admin
@@ -94,6 +101,7 @@ def test_tick_failure_leaves_no_marker_for_retry(admin, monkeypatch):
     calls = []
 
     def broken(db, *, now_at=None, apply=False):
+        """Record the archive attempt and raise a synthetic job failure."""
         calls.append(now_at)
         raise RuntimeError('synthetic failure')
 
@@ -101,5 +109,6 @@ def test_tick_failure_leaves_no_marker_for_retry(admin, monkeypatch):
     with Session() as db:
         with pytest.raises(RuntimeError):
             archive_scheduler.tick(db, at(13, 3, 30))
+        # Failed work must not consume the daily slot and prevent a later retry.
         assert archive_scheduler.marker_exists(db, '2026-11-13') is False
     assert len(calls) == 1

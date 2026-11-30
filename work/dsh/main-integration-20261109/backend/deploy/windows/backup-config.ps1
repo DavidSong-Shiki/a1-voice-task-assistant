@@ -1,3 +1,9 @@
+<#
+.SYNOPSIS
+    Snapshot local private configuration into two verified copies.
+.DESCRIPTION
+    Calls config_backup.py without stopping or starting services. Protect backup ACLs before copying secrets and clean up only owned paths.
+#>
 # Windows PowerShell 5.1. Local only; does not stop or start services.
 param([string]$BackupId)
 $ErrorActionPreference = 'Stop'
@@ -21,6 +27,7 @@ $Second = $null
 $Failed = $false
 $Complete = $false
 
+# Reject reparse points in the target path and all existing ancestors.
 function Assert-RealPath([string]$Path) {
     $probe = [IO.Path]::GetFullPath($Path)
     while ($probe) {
@@ -30,6 +37,7 @@ function Assert-RealPath([string]$Path) {
         $probe = $parent
     }
 }
+# Build a protected directory ACL for SYSTEM and Administrators only.
 function New-PrivateAcl {
     $acl = New-Object Security.AccessControl.DirectorySecurity
     $acl.SetAccessRuleProtection($true, $false)
@@ -41,6 +49,7 @@ function New-PrivateAcl {
     $acl.SetOwner((New-Object Security.Principal.SecurityIdentifier('S-1-5-32-544')))
     return $acl
 }
+# Verify the exact private directory owner and inheritable access rules.
 function Test-PrivateAcl([string]$Path) {
     if (-not (Get-Item -LiteralPath $Path -Force).PSIsContainer) { throw 'Backup parent is not a directory' }
     $acl = Get-Acl -LiteralPath $Path
@@ -61,6 +70,7 @@ function Test-PrivateAcl([string]$Path) {
     }
     return $true
 }
+# Replace directory and file ACLs throughout the verified backup tree.
 function Protect-Backup([string]$Path) {
     Assert-RealPath $Path
     Set-Acl -LiteralPath $Path -AclObject (New-PrivateAcl)
@@ -81,6 +91,7 @@ function Protect-Backup([string]$Path) {
         }
     }
 }
+# Run the configuration helper quietly and require both exit and JSON success.
 function Invoke-ConfigTool([string[]]$Arguments) {
     $null = Get-Command -Name $Python -CommandType Application -ErrorAction Stop
     $ErrorActionPreference = 'Continue'
@@ -104,6 +115,7 @@ try {
         if (-not (Test-PrivateAcl $parent)) { Set-Acl -LiteralPath $parent -AclObject (New-PrivateAcl) }
         if (-not (Test-PrivateAcl $parent)) { throw 'Backup parent ACL verification failed' }
     }
+    # Share the deployment lock so configuration snapshots cannot race a release.
     $stream = [IO.File]::Open($LockPath, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
     $OwnLock = $true
     try {
@@ -114,6 +126,7 @@ try {
     if ((Test-Path -LiteralPath $First) -or (Test-Path -LiteralPath $Second)) { throw 'Backup ID already exists' }
     $TempRoot = 'C:\A1\backups\.config-export-' + [Guid]::NewGuid().ToString('N')
     if (Test-Path -LiteralPath $TempRoot) { throw 'Temporary path exists' }
+    # Create the temporary export directory with private permissions before writing sensitive task XML.
     $null = [IO.Directory]::CreateDirectory($TempRoot, (New-PrivateAcl))
     $OwnTemp = $true
     $TaskRoot = Join-Path $TempRoot 'tasks'

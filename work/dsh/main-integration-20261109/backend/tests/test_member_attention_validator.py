@@ -1,4 +1,7 @@
-"""Offline validation of synthetic members' app-written attention state."""
+"""Offline validation of synthetic members' app-written attention state.
+Test offline validation of attention records created by member notification reads.
+The members fixture supplies synthetic directory identities; the real state validator must reject malformed owner IDs.
+"""
 import pytest
 from sqlalchemy import select
 
@@ -9,6 +12,7 @@ from test_state_validator_app_writes import _validate_state
 
 
 def test_member_notifications_state_validates(members):
+    """Accept app-written member attention state through the offline state validator."""
     from app.models import Record, Session
     from app.service import unpack
 
@@ -23,6 +27,7 @@ def test_member_notifications_state_validates(members):
 
 
 def test_member_attention_with_bad_owner_still_rejected(members):
+    """Reject a malformed attention owner even when the creator ID is changed to match."""
     from app import demo_mvp as m
     from app.models import Record, Session
     from app.personal_backup import personal_scope
@@ -37,6 +42,7 @@ def test_member_attention_with_bad_owner_still_rejected(members):
         rows = db.scalars(select(Record).where(Record.kind == 'leader_attention_state')).all()
         row = next(row for row in rows if unpack(row)['owner_id'] == lab['ids']['MEMBER-A'])
         value = unpack(row)
+        # Corrupt both identity fields so validation must check owner format, not just equality.
         value['owner_id'] = 'dt-user-notahex'
         value['created_by']['id'] = 'dt-user-notahex'
         m._cas(db, row, row.version, value)

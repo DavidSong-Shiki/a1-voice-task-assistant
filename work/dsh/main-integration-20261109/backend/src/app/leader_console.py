@@ -1,4 +1,8 @@
-"""Scoped leader views and private local audio intake. No ASR or external I/O."""
+"""Serve scoped leader views and private local audio intake for the workbench.
+Local upload intake does not run ASR; committed audio is queued through recording_workflow.
+Native recording routes use the shared DingTalk configuration and download helpers.
+Keep creator checks, content hashes and exclusive file publication intact.
+"""
 from app import platform_fs as pfs
 from datetime import datetime,timedelta,timezone
 import hashlib
@@ -28,20 +32,24 @@ TZ=ZoneInfo('Asia/Shanghai')
 from app.directory_recipients import RecipientKeyed
 
 class RecordingCreate(RecipientKeyed):
+    """Validate recording metadata and optional recipient selection before draft creation."""
     title:str=Field(min_length=1,max_length=200)
     filename:str=Field(min_length=1,max_length=200)
     mime_type:str=Field(min_length=1,max_length=100)
     duration_ms:int|None=Field(default=None,ge=0,le=3600000)
 
 class NativeAudio(m.Keyed):
+    """Validate a versioned native-media upload request with an idempotency key."""
     version:int=Field(ge=1,strict=True)
     media_id:str=Field(min_length=1,max_length=512,pattern=r'^@',strict=True)
 
 class Transcript(m.Keyed):
+    """Validate a versioned manual transcript submission."""
     version:int=Field(ge=1)
     text:str=Field(min_length=1,max_length=10000)
 
 class Upload(m.Keyed):
+    """Represent verified upload metadata used to bind the idempotency request signature."""
     version:int=Field(ge=1)
     sha256:str
     size:int
@@ -68,13 +76,16 @@ def own_rows(db,user,kinds,*,indexed=True,archived=None):
             and (archived is None or (m.archive_mark(unpack(r),user) is not None)==archived)]
 
 def boundary(value,end=False):
+    """Parse a date filter as a Shanghai day boundary or an aware timestamp."""
     if value is None:return None
     if re.fullmatch(r'\d{4}-\d{2}-\d{2}',value):
+        # Date-only filters cover the Shanghai calendar day, including its final microsecond.
         try:return datetime.fromisoformat(value).replace(tzinfo=TZ)+(timedelta(days=1,microseconds=-1) if end else timedelta())
         except ValueError:m.fail('INVALID_DATE_FILTER')
     return m.aware(value)
 
 def updated(value,created):
+    """Return the latest known task, progress, review or reply timestamp."""
     stamps=[created,value.get('confirmed_at'),value.get('updated_at')]
     for entry in [*value.get('progress',[]),*value.get('reviews',[]),*value.get('report_history',[])]:
         stamps.extend([entry.get('updated_at'),entry.get('at'),entry.get('submitted_at'),entry.get('reviewed_at')])
@@ -82,6 +93,7 @@ def updated(value,created):
     return max((s for s in stamps if s),key=lambda s:m.aware(s))
 
 def attention(value):
+    """Return overdue, due-soon and blocker flags for active work."""
     flags=[];active=value.get('status') not in ('completed','cancelled')
     if active and value.get('due_at'):
         due=m.aware(value['due_at']);at=datetime.now(timezone.utc)
@@ -91,6 +103,7 @@ def attention(value):
     return flags
 
 def source(db,user,value):
+    """Resolve creator-scoped input/recording provenance and any local audio link."""
     ident=value.get('input_id');result={'input_id':ident,'recording_id':None,'source_type':None,'source_id':None,'recorded_at':None,'recording_time_verified':False,'audio_url':None}
     if ident:
         row=m._get(db,ident,'input',user,creator_only=True);v=unpack(row)
@@ -102,14 +115,17 @@ def source(db,user,value):
     return result
 
 def item(db,user,row):
+    """Project a task/request with personal archive state, attention and source details."""
     value=m._view(row);value['kind']='execution' if row.kind=='task' else value['request_kind']
     value.update(m.archive_state(value,user))
     value['attention']=attention(value);value['updated_at']=updated(value,row.created_at);value['source']=source(db,user,value)
     return value
 
+# Return projected tasks and requests created by the current workspace actor.
 def scoped_items(db,user,archived=None):return [item(db,user,r) for r in own_rows(db,user,('task','task_request'),archived=archived)]
 
 def counts(db,user,items):
+    """Count work kinds, attention flags and draft inputs within the actor's scope."""
     result={k:0 for k in ('execution','report','confirmation','overdue','due_soon','blocked','needs_review')}
     for v in items:
         result[v['kind']]+=1
@@ -118,6 +134,7 @@ def counts(db,user,items):
     return result
 
 def recording_view(row,db=None,user=None,*,detail=False):
+    """Project recording workflow, recipient selection and optional queue position."""
     value=m._view(row)
     value.update(deleted=bool(value.get('deleted')),deleted_at=value.get('deleted_at'),deleted_by=value.get('deleted_by'),capture_pair_id=value.get('capture_pair_id'),capture_owner_confirmation_required=bool(value.get('capture_owner_confirmation_required')))
     if db is not None:
@@ -137,15 +154,18 @@ def recording_view(row,db=None,user=None,*,detail=False):
             value['workflow']['queue_position']=next(index for index,(_,identifier) in enumerate(queued) if identifier==row.id)
     return value
 
+# Return the private local media directory, creating it when needed.
 def audio_dir():return private_dir(Path(settings.state_dir)/'media',create=True)
 
 def audio_path(row,value):
+    """Resolve the bound audio file and require its recorded byte size."""
     if not value.get('sha256'):m.fail('AUDIO_NOT_SAVED',409)
     path=safe_path(audio_dir()/(row.id+'-'+value['sha256']+'.audio'))
     if not path.is_file() or path.stat().st_size!=value['byte_size']:m.fail('AUDIO_FILE_UNAVAILABLE',409)
     return path
 
 def magic(prefix,mime):
+    """Check a supported MIME type against its expected audio container signature."""
     if mime in ('audio/wav','audio/x-wav'):return len(prefix)>=12 and prefix[:4]==b'RIFF' and prefix[8:12]==b'WAVE'
     if mime=='audio/webm':return prefix[:4]==b'\x1aE\xdf\xa3'
     if mime=='audio/ogg':return prefix[:4]==b'OggS'
@@ -153,6 +173,7 @@ def magic(prefix,mime):
     return prefix[:3]==b'ID3' or len(prefix)>=2 and prefix[0]==255 and prefix[1]&224==224
 
 def history(db,user):
+    """Return audit entries whose resources are visible to this creator."""
     visible={r.id for r in own_rows(db,user,('input','task','task_request','leader_recording','mvp_minutes_import','mvp_source_policy','mvp_batch'))}
     result=[]
     for r in db.scalars(select(Record).where(Record.organization_id==m.ORG,Record.kind=='audit').order_by(Record.created_at.desc(),Record.id)):
@@ -161,6 +182,7 @@ def history(db,user):
     return result
 
 def save_audio(app,db,user,row,value,version,key,signature,temp,size,digest,background_tasks,*,source=None):
+    """Publish content exclusively, persist its binding and queue eligible transcription work."""
     folder=temp.parent
     if value.get('sha256'):
         if value['sha256']!=digest:m.fail('AUDIO_CONTENT_CONFLICT',409)
@@ -183,6 +205,7 @@ def save_audio(app,db,user,row,value,version,key,signature,temp,size,digest,back
     return recording_view(row,db,user)
 
 def register(app,*,auth):
+    """Mount the workbench and register authenticated leader views and audio endpoints."""
     prefix='/api/v1/leader'
 
     app_static=m.ROOT/'web/app'
@@ -190,12 +213,14 @@ def register(app,*,auth):
 
     @app.get(prefix+'/native-audio/config')
     def native_config(url:str=Query(''),user=Depends(auth)):
+        """Return native-recording JSAPI configuration for an authenticated workspace actor."""
         m._workspace(user)
         from app.native_audio import config_response
         return config_response(url)
 
     @app.get(prefix+'/config')
     def config(user=Depends(auth),db=Depends(m.dbdep)):
+        """Describe actor-scoped capabilities and current guards for recording/text workflows."""
         m._workspace(user)
         from app.asr_jobs import capability
         cap=capability()
@@ -233,11 +258,13 @@ def register(app,*,auth):
 
     @app.get(prefix+'/tasks')
     def tasks(q:str=Query('',max_length=200),status:str='all',person_id:str|None=None,department:str|None=None,due_from:str|None=None,due_to:str|None=None,attention_filter:str=Query('all',alias='attention'),kind:str='all',scope:str='all',page:int=Query(1,ge=1),page_size:int=Query(50,ge=1,le=100),user=Depends(auth),db=Depends(m.dbdep)):
+        """Filter and paginate creator-scoped work while returning scope-wide summary counts."""
         archived=m.scope_archived(scope)
         values=scoped_items(db,user,archived);summary=counts(db,user,values);lower=boundary(due_from);upper=boundary(due_to,True)
         if lower and upper and lower>upper:m.fail('INVALID_DATE_FILTER')
         if kind not in ('all','execution','report','confirmation') or attention_filter not in ('all','overdue','due_soon','blocked'):m.fail('INVALID_TASK_FILTER')
         def match(v):
+            """Apply the requested search, assignee, kind, attention and deadline filters."""
             a=v.get('assignee',{});due=m.aware(v['due_at']) if v.get('due_at') else None
             return ((not q or q.casefold() in '\n'.join(str(x) for x in [v['id'],v['title'],a.get('name','')]).casefold())
                     and (status=='all' or v['status']==status) and (not person_id or a.get('id')==person_id)
@@ -249,12 +276,14 @@ def register(app,*,auth):
 
     @app.get(prefix+'/overview')
     def overview(user=Depends(auth),db=Depends(m.dbdep)):
+        """Return creator-scoped work counts and visibility metadata."""
         return {'counts':counts(db,user,scoped_items(db,user)),'scope':{'organization_id':m.ORG,'visibility':'created_by_current_member' if user.get('role')=='member' else 'created_by_current_leader'},'transcription_provider':'not_configured'}
 
     @app.get(prefix+'/trend')
     def trend(user=Depends(auth),db=Depends(m.dbdep)):
         # The fixed range the leader screen shows is the current Monday-Sunday
         # week, so this endpoint takes no days parameter.
+        """Return this actor's current-week completion trend using recorded completion timestamps."""
         m._workspace(user)
         result=task_trend.leader(db,user)
         return {'contract_version':'leader.trend.v1','range':'current_week',
@@ -266,6 +295,7 @@ def register(app,*,auth):
 
     @app.get(prefix+'/attention')
     def needs_attention(drafts_only:bool=Query(False),user=Depends(auth),db=Depends(m.dbdep)):
+        """Return flagged work and draft inputs requiring review."""
         all_items=scoped_items(db,user);values=[] if drafts_only else [{**v,'reason':v['attention']} for v in all_items if v['attention']]
         for r in own_rows(db,user,('input',)):
             v=m._view(r)
@@ -274,12 +304,14 @@ def register(app,*,auth):
 
     @app.get(prefix+'/tasks.csv')
     def export_tasks(scope:str='all',date_from:str|None=Query(None,alias='from'),date_to:str|None=Query(None,alias='to'),user=Depends(auth)):
+        """Prepare and stream a creator-scoped CSV through the shared export service."""
         from app import task_export
         params=task_export.prepare(user,'leader',scope=scope,date_from=date_from,date_to=date_to)
         return task_export.response(params,user)
 
     @app.get(prefix+'/tasks/{identifier}')
     def detail(identifier:str,user=Depends(auth),db=Depends(m.dbdep)):
+        """Return creator-scoped work with its audit timeline and supported attachment details."""
         m._workspace(user);row=db.get(Record,identifier)
         if row is None or row.kind not in ('task','task_request'):m.fail('NOT_FOUND',404)
         row=m._get(db,identifier,row.kind,user,creator_only=True);value=item(db,user,row)
@@ -291,11 +323,13 @@ def register(app,*,auth):
 
     @app.post(prefix+'/tasks/{identifier}/review')
     def review_task(identifier:str,body:m.Review,req:Request,user=Depends(auth),db=Depends(m.dbdep)):
+        """Submit a workspace review through the existing business/session checks."""
         m._workspace(user)
         return m.review_business(identifier,body,req,user,db,require_leader=False)
 
     @app.post(prefix+'/tasks/{identifier}/archive')
     def archive_task(identifier:str,body:m.KeyedVersion,user=Depends(auth),db=Depends(m.dbdep)):
+        """Archive this creator's view with version and idempotency protection."""
         m._workspace(user)
         replay,context=m.archive_apply(db,user,identifier,body,archived=True,creator_only=True,route_prefix='leader')
         if replay is not None:return replay
@@ -304,6 +338,7 @@ def register(app,*,auth):
 
     @app.post(prefix+'/tasks/{identifier}/restore')
     def restore_task(identifier:str,body:m.KeyedVersion,user=Depends(auth),db=Depends(m.dbdep)):
+        """Restore this creator's view with version and idempotency protection."""
         m._workspace(user)
         replay,context=m.archive_apply(db,user,identifier,body,archived=False,creator_only=True,route_prefix='leader')
         if replay is not None:return replay
@@ -312,18 +347,21 @@ def register(app,*,auth):
 
     @app.get(prefix+'/history')
     def dispatch_history(q:str=Query('',max_length=200),page:int=Query(1,ge=1),page_size:int=Query(50,ge=1,le=100),user=Depends(auth),db=Depends(m.dbdep)):
+        """Search and paginate audit history for the current creator's visible resources."""
         values=history(db,user)
         if q:values=[v for v in values if q.casefold() in m.canonical(v).casefold()]
         return {'items':values[(page-1)*page_size:page*page_size],'total':len(values),'page':page,'page_size':page_size}
 
     @app.get(prefix+'/recordings')
     def recordings(visibility:str=Query('active',max_length=16),user=Depends(auth),db=Depends(m.dbdep)):
+        """List creator-owned recordings in the requested deletion visibility scope."""
         if visibility not in ('active','deleted','all'):m.fail('INVALID_RECORDING_VISIBILITY',422)
         rows=own_rows(db,user,('leader_recording',))
         return {'items':[recording_view(r,db,user) for r in rows if visibility=='all' or bool(unpack(r).get('deleted'))==(visibility=='deleted')],'visibility':visibility}
 
     @app.post(prefix+'/recordings')
     def create(body:RecordingCreate,user=Depends(auth),db=Depends(m.dbdep)):
+        """Create or replay a recording draft bound to recipient and directory context."""
         m._workspace(user);m.nonblank(body.title);m.nonblank(body.filename)
         mime=body.mime_type.split(';')[0].strip().lower()
         if mime not in MIMES:m.fail('AUDIO_MIME_UNSUPPORTED')
@@ -345,13 +383,16 @@ def register(app,*,auth):
 
     @app.get(prefix+'/recordings/{identifier}')
     def get_recording(identifier:str,user=Depends(auth),db=Depends(m.dbdep)):
+        """Return a creator-owned recording with detailed workflow state."""
         m._workspace(user);return recording_view(m._get(db,identifier,'leader_recording',user,creator_only=True),db,user,detail=True)
 
     @app.put(prefix+'/recordings/{identifier}/audio')
     async def upload(identifier:str,req:Request,background_tasks:BackgroundTasks,user=Depends(auth),db=Depends(m.dbdep)):
+        """Stream a bounded local upload, verify its content and publish it idempotently."""
         m._workspace(user);row=m._get(db,identifier,'leader_recording',user,creator_only=True);value=unpack(row)
         from app.recording_management import active
         active(value)
+        # Paired captures have a separate ownership/confirmation protocol.
         if value.get('capture_pair_id'):m.fail('CAPTURE_UPLOAD_ROUTE_REQUIRED',409)
         from app.synthetic_validation import approved_audio,require_isolated
         synthetic_header=req.headers.get('X-A1-Synthetic-Audio')
@@ -370,6 +411,7 @@ def register(app,*,auth):
         try:length=int(req.headers.get('content-length','0'))
         except ValueError:m.fail('INVALID_AUDIO_SIZE')
         if length>MAX_BYTES:m.fail('AUDIO_TOO_LARGE',413)
+        # Exclusive no-follow temporary files prevent following an existing path.
         folder=audio_dir();temp=folder/('.upload-'+secrets.token_hex(16));fd=os.open(temp,os.O_CREAT|os.O_EXCL|os.O_WRONLY|pfs.NOFOLLOW,0o600)
         size=0;digest=hashlib.sha256();prefix_bytes=b''
         try:
@@ -394,15 +436,18 @@ def register(app,*,auth):
 
     @app.post(prefix+'/recordings/{identifier}/native-audio')
     def native_upload(identifier:str,body:NativeAudio,background_tasks:BackgroundTasks,user=Depends(auth),db=Depends(m.dbdep)):
+        """Download bounded DingTalk audio, normalize its Ogg ending and save the verified bytes."""
         m._workspace(user);row=m._get(db,identifier,'leader_recording',user,creator_only=True);value=unpack(row)
         from app.recording_management import active
         active(value)
+        # Paired captures have a separate ownership/confirmation protocol.
         if value.get('capture_pair_id'):m.fail('CAPTURE_UPLOAD_ROUTE_REQUIRED',409)
         if value['mime_type']!='audio/ogg':m.fail('AUDIO_MIME_UNSUPPORTED')
         key,signature,replay=m._request(db,user,'recording-native:'+identifier,body)
         if replay:return recording_view(row,db,user)
         from app.native_audio import download_chunks
         import httpx
+        # Exclusive no-follow temporary files prevent following an existing path.
         folder=audio_dir();temp=folder/('.upload-'+secrets.token_hex(16))
         normalized_temp=None
         fd=os.open(temp,os.O_CREAT|os.O_EXCL|os.O_WRONLY|pfs.NOFOLLOW,0o600)
@@ -428,6 +473,7 @@ def register(app,*,auth):
             from app.ogg_normalize import normalize_trailing_empty_eos
             original=temp.read_bytes()
             normalized=normalize_trailing_empty_eos(original)
+            # Stored size and hash must describe normalized bytes, not the downloaded original.
             if normalized!=original:
                 candidate=folder/('.upload-'+secrets.token_hex(16))
                 fd=os.open(candidate,os.O_CREAT|os.O_EXCL|os.O_WRONLY|pfs.NOFOLLOW,0o600)
@@ -444,12 +490,14 @@ def register(app,*,auth):
 
     @app.get(prefix+'/recordings/{identifier}/audio')
     def audio(identifier:str,user=Depends(auth),db=Depends(m.dbdep)):
+        """Serve creator-owned audio only after verifying its stored content hash."""
         m._workspace(user);row=m._get(db,identifier,'leader_recording',user,creator_only=True);v=unpack(row);path=audio_path(row,v)
         if hashlib.sha256(path.read_bytes()).hexdigest()!=v['sha256']:m.fail('AUDIO_FILE_UNAVAILABLE',409)
         return FileResponse(path,media_type=v['mime_type'],headers={'Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff'})
 
     @app.post(prefix+'/recordings/{identifier}/transcript')
     def transcript(identifier:str,body:Transcript,user=Depends(auth),db=Depends(m.dbdep)):
+        """Bind manual text to saved audio and create or reuse a human-review draft."""
         m._workspace(user);row=m._get(db,identifier,'leader_recording',user,creator_only=True);value=unpack(row)
         from app.recording_management import active
         active(value)

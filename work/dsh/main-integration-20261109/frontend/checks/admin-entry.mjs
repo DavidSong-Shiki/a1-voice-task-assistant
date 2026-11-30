@@ -1,3 +1,8 @@
+/**
+ * Check admin entry visibility and return navigation with admin-entry-server.mjs.
+ * Playwright covers capability changes, failed probes, themes, keyboard use, and viewport sizes.
+ * Late or failed permission probes must never preserve a stale allowed entry.
+ */
 // Admin entry + return navigation checks against the isolated fixture server.
 // Covers capability true/false/missing/revoked/probe-failure, themes, 390px and desktop.
 import {chromium} from '/Users/shiki/.cache/codex-runtimes/codex-primary-runtime/dependencies/node/node_modules/playwright/index.mjs';
@@ -11,18 +16,19 @@ const here = dirname(fileURLToPath(import.meta.url));
 const evidence = resolve(here, '../../../outputs/handoff/admin-parallel-20261109/front_end/evidence');
 await mkdir(evidence, {recursive: true});
 
+/** Start the selected fixture server and resolve only after its readiness output. */
 function start(mode, port) {
   const child = spawn(process.execPath, [resolve(here, 'admin-entry-server.mjs')], {
     env: {...process.env, CAPABILITY_MODE: mode, PORT: String(port)},
     stdio: ['ignore', 'pipe', 'pipe'],
   });
-  return new Promise((ok, fail) => {
-    const timer = setTimeout(() => fail(new Error('fixture start timeout: ' + mode)), 10000);
-    child.stdout.on('data', (chunk) => {
+  return new Promise(/** Wire fixture readiness, timeout, and process-exit events into the startup promise. */(ok, fail) => {
+    const timer = setTimeout(/** Reject fixture startup on a timeout or premature process exit. */() => fail(new Error('fixture start timeout: ' + mode)), 10000);
+    child.stdout.on('data', /** Resolve fixture startup after the server announces readiness. */(chunk) => {
       if (String(chunk).includes('listening')) { clearTimeout(timer); ok(child); }
     });
-    child.stderr.on('data', (chunk) => process.stderr.write(chunk));
-    child.on('exit', (code) => fail(new Error(`fixture ${mode} exited ${code}`)));
+    child.stderr.on('data', /** Forward fixture process diagnostics to the check output. */(chunk) => process.stderr.write(chunk));
+    child.on('exit', /** Reject fixture startup on a timeout or premature process exit. */(code) => fail(new Error(`fixture ${mode} exited ${code}`)));
   });
 }
 
@@ -30,26 +36,28 @@ const browser = await chromium.launch({channel: 'chrome', headless: true});
 const errors = [];
 const results = {};
 
+/** Create a themed browser context and page with console and page error collection. */
 async function openPage(port, {theme = 'light', viewport = {width: 390, height: 844}} = {}) {
   const context = await browser.newContext({viewport, locale: 'zh-CN'});
-  await context.addInitScript((value) => {
+  await context.addInitScript(/** Set the requested theme before the workbench initializes. */(value) => {
     localStorage.setItem('a1-leader-theme-preference', value);
     localStorage.setItem('a1-admin-theme', value);
   }, theme);
   const page = await context.newPage();
-  page.on('pageerror', (error) => errors.push(`${theme}:${error.message}`));
-  page.on('console', (message) => { if (message.type() === 'error') errors.push(`${theme}:console:${message.text()}`); });
+  page.on('pageerror', /** Collect page errors so the check fails on unexpected browser exceptions. */(error) => errors.push(`${theme}:${error.message}`));
+  page.on('console', /** Collect themed console errors for the final unexpected-error assertion. */(message) => { if (message.type() === 'error') errors.push(`${theme}:console:${message.text()}`); });
   return {context, page};
 }
 
+/** Open the fixture More page and wait for its initial capability probe. */
 async function morePage(page, port) {
   await page.goto(`http://127.0.0.1:${port}/leader/#page=more`, {waitUntil: 'domcontentloaded'});
   await page.locator('.more-page').waitFor({timeout: 20000});
   await page.waitForTimeout(400);
 }
 
-const noOverflow = async (page) => assert.ok(
-  await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1),
+const noOverflow = /** Assert that the page stays within the viewport with one pixel of rounding tolerance. */async (page) => assert.ok(
+  await page.evaluate(/** Return whether document width fits the viewport within the asserted tolerance. */() => document.documentElement.scrollWidth <= innerWidth + 1),
   'horizontal overflow',
 );
 
@@ -71,7 +79,7 @@ const noOverflow = async (page) => assert.ok(
     assert.equal(await entry.getAttribute('href'), '/admin/');
     const box = await entry.boundingBox();
     assert.ok(box && box.height >= 44, `touch height ${box?.height}`);
-    assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), theme);
+    assert.equal(await page.evaluate(/** Read the active root theme for the current scenario. */() => document.documentElement.dataset.theme), theme);
     await noOverflow(page);
     await page.screenshot({path: `${evidence}/admin-entry-${name}.png`, fullPage: true});
     results[name] = {theme, viewport, entryHeight: box.height, href: '/admin/'};
@@ -83,7 +91,7 @@ const noOverflow = async (page) => assert.ok(
   await morePage(page, port);
   const entry = page.locator('a.more-admin-link');
   await entry.focus();
-  assert.equal(await page.evaluate(() => document.activeElement?.className), 'more-admin-link');
+  assert.equal(await page.evaluate(/** Return the active element state used to verify keyboard focus. */() => document.activeElement?.className), 'more-admin-link');
   await page.keyboard.press('Enter');
   await page.waitForURL('**/admin/', {timeout: 20000});
   await page.locator('.workbench-return').waitFor({state: 'visible', timeout: 20000});
@@ -107,7 +115,7 @@ const noOverflow = async (page) => assert.ok(
     const {context, page} = await openPage(port, {theme, viewport});
     await page.goto(`http://127.0.0.1:${port}/admin/`, {waitUntil: 'domcontentloaded'});
     await page.locator('.workbench-return').waitFor({state: 'visible', timeout: 20000});
-    assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), theme);
+    assert.equal(await page.evaluate(/** Read the active root theme for the current scenario. */() => document.documentElement.dataset.theme), theme);
     await noOverflow(page);
     await page.screenshot({path: `${evidence}/${name}.png`, fullPage: true});
     await context.close();
@@ -146,6 +154,7 @@ for (const [mode, port] of [['deny', 5312], ['missing', 5313], ['revoke', 5314],
   await morePage(page, port);
   await page.waitForTimeout(300);
   assert.equal(await page.locator('a.more-admin-link').count(), 0, 'hidden while revalidating');
+  // Wait beyond the client probe timeout to prove a stale permission cannot reappear.
   await page.waitForTimeout(16200);
   assert.equal(await page.locator('a.more-admin-link').count(), 0, 'timeout must clear stale true');
   const state = await (await fetch(`http://127.0.0.1:${port}/__state`)).json();
@@ -196,6 +205,6 @@ for (const [mode, port] of [['deny', 5312], ['missing', 5313], ['revoke', 5314],
 
 await browser.close();
 // probe-failure (503) and expired-session (401) scenarios intentionally log one network error.
-const unexpected = errors.filter((item) => !/status of (?:401|503)/.test(item));
+const unexpected = errors.filter(/** Exclude the expected 401 and 503 network errors from unexpected browser failures. */(item) => !/status of (?:401|503)/.test(item));
 assert.deepEqual(unexpected, [], 'console/page errors');
 console.log(JSON.stringify({ok: true, results}, null, 2));

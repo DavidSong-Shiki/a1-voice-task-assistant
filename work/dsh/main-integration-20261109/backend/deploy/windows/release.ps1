@@ -1,3 +1,9 @@
+<#
+.SYNOPSIS
+    Install a verified application package by whole-directory replacement.
+.DESCRIPTION
+    Uses release-lib.ps1 and release_tool.py to drain services, create two server-side state backups and verify the switch. Recover the prior code tree on failure without restoring business state or replaying sends.
+#>
 param(
     [Parameter(Mandatory=$true)][string]$Package,
     [Parameter(Mandatory=$true)][ValidatePattern('^[a-fA-F0-9]{64}$')][string]$PackageSha256,
@@ -94,6 +100,7 @@ with tarfile.open(archive, 'r:gz') as tar:
     Remove-EmptyGate $c
     Write-Status 'BACKUPS_VERIFIED; swapping whole directories'
     $stage='swap'
+    # Mark entry into the rename phase before either move so partial swaps take the recovery path.
     $swapPhase=$true
     [IO.Directory]::Move($c.app_root,$prev); $oldMoved=$true
     [IO.Directory]::Move($candidate,$c.app_root); $newMoved=$true
@@ -117,6 +124,7 @@ with tarfile.open(archive, 'r:gz') as tar:
 } catch {
     $failureStage=$stage
     Write-Status ('RELEASE_FAILED: ' + (Get-SafeReason $_)) -Recovery
+    # Recover code directories only; state remains current and sends must never be replayed.
     if ($swapPhase) {
         try {
             Write-Status 'ROLLING_BACK' -Recovery

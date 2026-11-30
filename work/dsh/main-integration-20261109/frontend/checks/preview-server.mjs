@@ -1,3 +1,8 @@
+/**
+ * Serve the built workbench with in-memory task, recording, and directory fixtures.
+ * Uses unifiedFixture and independentFixture for local interaction and manual previews.
+ * Mock mutations and lost-response recovery must remain separate from real backend data.
+ */
 import {unifiedFixture} from './unified-fixture.mjs';
 import {createServer} from 'node:http';
 import {mkdir,readFile,writeFile} from 'node:fs/promises';
@@ -35,21 +40,21 @@ let task={id:taskId,version:4,title:'校对电力巡检',kind:'execution',status
 let record,reviewBody,expired=false,wrongRole=false,force401=false,uploads=0;
 const requests=[];
 const fixture=useRecordingFixture?independentFixture({task,recId,stamp,expanded:manual}):null;
-const contrastTasks=[0,10,25,49,50,60,72,85,100].map((progress_percent,index)=>({
+const contrastTasks=[0,10,25,49,50,60,72,85,100].map(/** Build a task at the selected progress percentage for contrast sampling. */(progress_percent,index)=>({
   ...task,id:'contrast-'+index,title:'进度检查 '+progress_percent,progress_percent,created_at:stamp,
 }));
-const designTasks=['open','in_progress','in_progress','awaiting_acceptance','awaiting_acceptance','completed','returned','deferred'].map((status,index)=>({
+const designTasks=['open','in_progress','in_progress','awaiting_acceptance','awaiting_acceptance','completed','returned','deferred'].map(/** Build a task at the selected status for visual coverage. */(status,index)=>({
   ...task,status,id:index===0?taskId:'design-row-'+index,created_at:`2026-11-0${Math.max(2,8-index)}T08:00:00+08:00`,
   attention:index<6?['blocked']:[],
   ...(status==='completed'&&{reviews:[{decision:'accept',updated_at:'2026-11-07T17:30:00+08:00'}]}),
 }));
-const editorTasks=Array.from({length:102},(_,index)=>({...task,id:index===0?taskId:'editor-task-'+index,title:index===0?task.title:'对照事项 '+index,
+const editorTasks=Array.from({length:102},/** Build enough editor fixture tasks to exercise paging and exceptional rows. */(_,index)=>({...task,id:index===0?taskId:'editor-task-'+index,title:index===0?task.title:'对照事项 '+index,
   created_at:stamp,status:index===101?'awaiting_acceptance':'open',
   no_due:index===101,due_at:index===101?null:'2026-11-10T00:00:00+08:00',attention:index===0?['blocked']:index===1?['overdue']:index===2?['due_soon']:[],
 }));
 const currentDate=new Date();
 const trendTime=new Date(currentDate.getTime()-3600000).toISOString();
-const trendTasks=Array.from({length:102},(_,index)=>({...task,id:index===0?taskId:'trend-row-'+index,
+const trendTasks=Array.from({length:102},/** Build a paged task fixture with one completed item for trend recovery checks. */(_,index)=>({...task,id:index===0?taskId:'trend-row-'+index,
   title:index===0?task.title:'巡检事项 '+index,created_at:trendTime,...(index===101&&{status:'completed',reviews:[{decision:'accept',updated_at:trendTime}]})}));
 let trendState='complete',resumeWrites=0;
 let directoryReady=editors||progressContrast||manual&&process.argv.includes('--directory-ready');
@@ -78,10 +83,11 @@ const messageId='55555555-5555-4555-8555-555555555555';
 const noticeId='66666666-6666-4666-8666-666666666666';
 const confirmation={id:requestId,version:2,title:'确认巡检情况',kind:'confirmation',status:'completed',reply:{content:'发现异常细节',confirmation_outcome:'exception',outcome_recorded:true},attachments:[]};
 let noticeRead=false,messagePinned=false;
-const messages=()=>({complete:true,total:1,revision:messagePinned?'r2':'r1',unread:1,items:[{id:messageId,title:'收到确认结果',text:'工作台事件',read:false,task_id:requestId,message_type:'task_request_replied',created_at:stamp,...(messagePinned&&{pinned_at:stamp})}]});
-const sha=value=>createHash('sha256').update(value).digest('hex');
+const messages=/** Return the synthetic message snapshot with its current pin state and revision. */()=>({complete:true,total:1,revision:messagePinned?'r2':'r1',unread:1,items:[{id:messageId,title:'收到确认结果',text:'工作台事件',read:false,task_id:requestId,message_type:'task_request_replied',created_at:stamp,...(messagePinned&&{pinned_at:stamp})}]});
+const sha=/** Return the SHA-256 hex digest used to bind fixture content or receipts. */value=>createHash('sha256').update(value).digest('hex');
+/** Send the fixture response as JSON with the supplied status. */
 function json(res,status,value){res.writeHead(status,{'Content-Type':'application/json'});res.end(JSON.stringify(value));}
-const server=createServer(async(req,res)=>{
+const server=createServer(/** Serve built pages and synthetic API routes, returning fixture errors for unexpected failures. */async(req,res)=>{
   try{
     const url=new URL(req.url,'http://localhost');
     const path=url.pathname;
@@ -119,6 +125,7 @@ const server=createServer(async(req,res)=>{
     if(recovery&&path==='/api/v1/leader/transcription-jobs/'+jobId)return json(res,200,job);
     if(recovery&&path==='/api/v1/leader/transcription-jobs/'+jobId+'/resume-read'){
       assert.equal(req.headers['x-csrf-token'],'local-contract');assert.equal(body.version,7);assert.ok(body.idempotency_key);
+      // Model a committed resume with a lost response; recovery must read state rather than repeat it.
       resumeWrites++;job={...job,version:8,state:'queued',allowed_actions:{resume_read:false}};return json(res,503,{error:{code:'MOCK_RESPONSE_LOST'}});
     }
     if(path==='/api/v1/leader/tasks')return json(res,200,{items:[task],total:41,page:Number(url.searchParams.get('page')),page_size:20});
@@ -134,10 +141,12 @@ const server=createServer(async(req,res)=>{
     if(path==='/api/v1/demo-mvp/tasks/'+taskId+'/review'){
       assert.equal(req.headers['x-csrf-token'],'local-contract');
       assert.equal(body.version,4);assert.equal(body.decision,'accept');assert.ok(body.idempotency_key);
+      // Commit the review before returning an error so the client must query its receipt.
       reviewBody=body;task={...task,version:5,status:'completed'};
       return json(res,503,{error:{code:'MOCK_RESPONSE_LOST'}});
     }
     if(path==='/api/v1/leader/tasks/'+taskId+'/review-receipts/'+reviewBody?.idempotency_key){
+      // The receipt digest binds the recovered result to the original sorted request payload.
       const hash=sha(JSON.stringify(Object.fromEntries(Object.entries(reviewBody).sort())));
       return json(res,200,{contract_version:'review-receipt.v1',task_id:taskId,idempotency_key:reviewBody.idempotency_key,state:'committed',request_sha256:hash,response:task});
     }
@@ -160,17 +169,17 @@ const server=createServer(async(req,res)=>{
     if(path==='/api/v1/leader/departments')return json(res,200,{items:[{id:'root',name:'本地设施部',parent_id:null},{id:'ops',name:'本地运维组',parent_id:'root'}],roster_revision:'roster-1',authorization_revision:1});
     if((alignment||progressContrast)&&path==='/api/v1/leader/employees'){
       assert.equal(url.searchParams.get('roster_revision'),'roster-1');assert.equal(url.searchParams.get('authorization_revision'),'1');
-      const all=Array.from({length:25},(_,index)=>({id:'visual-person-'+index,name:'目录测试员工 '+index,assignable:true,account_activated:true,
+      const all=Array.from({length:25},/** Build an assignable synthetic directory member for paging and layout checks. */(_,index)=>({id:'visual-person-'+index,name:'目录测试员工 '+index,assignable:true,account_activated:true,
         departments:[{id:'ops',name:'本地运维组',path:[{id:'root',name:'本地设施部'},{id:'ops',name:'本地运维组'}]}]}));
       const q=url.searchParams.get('q')||'';
-      const items=all.filter(item=>item.name.includes(q));
+      const items=all.filter(/** Filter synthetic directory members by the requested search text. */item=>item.name.includes(q));
       return json(res,200,{items,total:items.length,has_more:false,page:1,roster_revision:'roster-1',authorization_revision:1});
     }
     if((alignment||progressContrast)&&path==='/api/v1/leader/employees/visual-person-0'){
       assert.equal(url.searchParams.get('roster_revision'),'roster-1');assert.equal(url.searchParams.get('authorization_revision'),'1');
       return json(res,200,{employee:{id:'visual-person-0',name:'目录测试员工 0',assignable:true,account_activated:true,
         departments:[{id:'ops',name:'本地运维组',path:[{id:'root',name:'本地设施部'},{id:'ops',name:'本地运维组'}]}]},
-        tasks:{scope:'created_by_current_owner',items:progressContrast?contrastTasks:Array.from({length:12},(_,index)=>({...task,id:index?taskId.slice(0,-2)+String(index).padStart(2,'0'):taskId,title:index?'其他关联事项 '+index:task.title}))},
+        tasks:{scope:'created_by_current_owner',items:progressContrast?contrastTasks:Array.from({length:12},/** Build a uniquely identified linked task for the employee detail fixture. */(_,index)=>({...task,id:index?taskId.slice(0,-2)+String(index).padStart(2,'0'):taskId,title:index?'其他关联事项 '+index:task.title}))},
         roster_revision:'roster-1',authorization_revision:1});
     }
     if(path==='/api/v1/leader/employees'){
@@ -188,6 +197,7 @@ const server=createServer(async(req,res)=>{
     if(path==='/api/v1/leader/recordings/'+recId+'/audio'&&req.method==='PUT'){
       assert.equal(req.headers['x-csrf-token'],'local-contract');assert.equal(req.headers['x-a1-version'],'1');assert.ok(req.headers['x-a1-idempotency-key']);
       assert.equal(raw.subarray(0,4).toString('hex'),'1a45dfa3');assert.ok(raw.length>100);uploads++;
+      // Retain uploaded audio despite the lost response so recovery does not re-upload the bytes.
       record={...record,version:2,sha256:sha(raw),audio_url:path,workflow:{state:'blocked',phase:'asr',code:'ASR_NOT_CONFIGURED'}};
       return json(res,503,{error:{code:'MOCK_RESPONSE_LOST'}});
     }
@@ -212,7 +222,7 @@ const server=createServer(async(req,res)=>{
     if(writes&&path==='/api/v1/demo-mvp/inputs/draft-one/confirm'){
       assert.equal(req.headers['x-csrf-token'],'local-contract');
       assert.equal(body.version,1);assert.equal(body.manual_text_usable,true);assert.ok(body.idempotency_key);
-      assert.deepEqual(body.actions.map(({action_id,category,notify,assignee_id,linked_task_id,no_due})=>({action_id,category,notify,assignee_id,linked_task_id,no_due})),[
+      assert.deepEqual(body.actions.map(/** Project only the action fields required by the draft-confirmation contract. */({action_id,category,notify,assignee_id,linked_task_id,no_due})=>({action_id,category,notify,assignee_id,linked_task_id,no_due})),[
         {action_id:'action-execution',category:'execution',notify:false,assignee_id:'worker',linked_task_id:null,no_due:true},
         {action_id:'action-query',category:'query',notify:false,assignee_id:null,linked_task_id:taskId,no_due:false}
       ]);
@@ -228,12 +238,12 @@ const server=createServer(async(req,res)=>{
   }catch(error){json(res,500,{error:{code:String(error)}});}
 });
 const port=manual?Number(process.env.A1_MOCK_PORT??5198):0;
-await new Promise(resolve=>server.listen(port,'0.0.0.0',resolve));
+await new Promise(/** Resolve when the synthetic HTTP server has started listening. */resolve=>server.listen(port,'0.0.0.0',resolve));
 const url='http://127.0.0.1:'+server.address().port+'/app/';
 if(manual){
   console.log('现有领导端增量合并预览 · 演示数据 · '+url);
   console.log('录音入口 · '+url+' · 工作台内打开录音指令');
-  await new Promise(resolve=>process.once('SIGINT',resolve));
+  await new Promise(/** Keep the manual preview alive until it receives an interrupt. */resolve=>process.once('SIGINT',resolve));
   server.close();
   process.exit(0);
 }

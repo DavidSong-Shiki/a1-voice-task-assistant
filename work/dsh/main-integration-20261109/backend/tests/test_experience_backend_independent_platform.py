@@ -1,10 +1,16 @@
-"""Non-author workflow improvement API/legacy checks, fresh synthetic state only."""
+"""Independently test workflow improvements and legacy APIs in fresh synthetic state.
+prepare_state and invoke run isolated subprocess scenarios using the shared
+COMMON source string and existing authentication setup.
+Confirmation receipts must agree across views, and legacy reads and replays
+must not mutate stored history or duplicate business writes.
+"""
 import os
 import pytest
 import json
 import textwrap
 from test_auth_independent_platform import prepare_state, invoke, SETUP
 
+# This executable fixture string defines draft, confirm, task and request helpers plus a record counter.
 COMMON='''
 from uuid import uuid4
 from app.models import Record,Session
@@ -32,7 +38,9 @@ def count(kind):
 '''
 
 def code(root,body):
+ """Run a scenario body after the shared subprocess setup and helper source."""
  assert body.startswith(COMMON)
+ # A separate process prevents imported application state from leaking between legacy scenarios.
  setup=SETUP.replace('__STATE__',repr(str(root)))
  tail=textwrap.dedent(body[len(COMMON):])
  return invoke(['-c',setup+COMMON+'\nasync def test():\n'+textwrap.indent(tail,' ')+'\nasyncio.run(test())\n'])
@@ -40,6 +48,7 @@ def code(root,body):
 
 @pytest.mark.skipif(os.name == 'nt', reason='依赖未纳入 git 的旧 bridge/runner 脚本（import fcntl），用户 2026-11-24 决定 Windows 跳过')
 def test_all_confirmation_outcomes_agree_across_reply_receipt_history_query(tmp_path):
+ """Preserve each confirmation outcome across reply replay, receipt, history and query views."""
  root=prepare_state(tmp_path)
  code(root,COMMON+'''
  leader=await client('leader');employee=await client('employee-a');t=await task(leader)
@@ -65,6 +74,7 @@ def test_all_confirmation_outcomes_agree_across_reply_receipt_history_query(tmp_
 
 @pytest.mark.skipif(os.name == 'nt', reason='依赖未纳入 git 的旧 bridge/runner 脚本（import fcntl），用户 2026-11-24 决定 Windows 跳过')
 def test_confirmation_validation_report_free_text_and_acl(tmp_path):
+ """Reject invalid or foreign confirmations while retaining free-text report results."""
  root=prepare_state(tmp_path)
  code(root,COMMON+'''
  leader=await client('leader');employee=await client('employee-a');other=await client('employee-b');t=await task(leader)
@@ -80,8 +90,10 @@ def test_confirmation_validation_report_free_text_and_acl(tmp_path):
  ''')
 
 
+# The embedded progress helper sends explicit blocker actions; its executable string is kept unchanged.
 @pytest.mark.skipif(os.name == 'nt', reason='依赖未纳入 git 的旧 bridge/runner 脚本（import fcntl），用户 2026-11-24 决定 Windows 跳过')
 def test_blocker_keep_clear_eta_and_submission_never_auto_resolve(tmp_path):
+ """Preserve blockers and ETA unless explicitly changed, including submission and acceptance."""
  root=prepare_state(tmp_path)
  code(root,COMMON+'''
  leader=await client('leader');employee=await client('employee-a');t=await task(leader);tid=t['id']
@@ -111,6 +123,7 @@ def test_blocker_keep_clear_eta_and_submission_never_auto_resolve(tmp_path):
 
 @pytest.mark.skipif(os.name == 'nt', reason='依赖未纳入 git 的旧 bridge/runner 脚本（import fcntl），用户 2026-11-24 决定 Windows 跳过')
 def test_legacy_null_does_not_clear_and_get_is_read_only(tmp_path):
+ """Project legacy blockers and ETA without writes and preserve them on null updates."""
  root=prepare_state(tmp_path)
  code(root,COMMON+'''
  leader=await client('leader');employee=await client('employee-a');t=await task(leader);tid=t['id']
@@ -130,8 +143,10 @@ def test_legacy_null_does_not_clear_and_get_is_read_only(tmp_path):
  ''')
 
 
+# The embedded fixture reconstructs the historical canonical hash to exercise pre-upgrade replay.
 @pytest.mark.skipif(os.name == 'nt', reason='依赖未纳入 git 的旧 bridge/runner 脚本（import fcntl），用户 2026-11-24 决定 Windows 跳过')
 def test_real_legacy_progress_signature_replays_unchanged_and_new_action_conflicts(tmp_path):
+ """Replay the exact legacy progress response and reject a changed action without new receipts."""
  root=prepare_state(tmp_path)
  code(root,COMMON+'''
  leader=await client('leader');employee=await client('employee-a');t=await task(leader);tid=t['id']
@@ -150,6 +165,7 @@ def test_real_legacy_progress_signature_replays_unchanged_and_new_action_conflic
 
 @pytest.mark.skipif(os.name == 'nt', reason='依赖未纳入 git 的旧 bridge/runner 脚本（import fcntl），用户 2026-11-24 决定 Windows 跳过')
 def test_legacy_confirmation_free_text_read_and_reply_signature_not_reclassified(tmp_path):
+ """Keep legacy confirmations free-text and replay old reply signatures unchanged."""
  root=prepare_state(tmp_path)
  code(root,COMMON+'''
  leader=await client('leader');employee=await client('employee-a');t=await task(leader);r=await request(leader,'confirmation',t['id'])
@@ -178,6 +194,7 @@ def test_legacy_confirmation_free_text_read_and_reply_signature_not_reclassified
 
 @pytest.mark.skipif(os.name == 'nt', reason='依赖未纳入 git 的旧 bridge/runner 脚本（import fcntl），用户 2026-11-24 决定 Windows 跳过')
 def test_invalid_clear_and_concurrent_progress_are_atomic(tmp_path):
+ """Reject invalid blocker updates atomically and converge concurrent replay on one progress record."""
  root=prepare_state(tmp_path)
  code(root,COMMON+'''
  leader=await client('leader');employee=await client('employee-a');t=await task(leader);tid=t['id']

@@ -1,4 +1,9 @@
-"""New ACK + transactional two-role inbox/outbox seams only; all enterprise I/O fake."""
+"""Test acknowledgment and transactional two-role inbox/outbox lifecycle seams.
+The employee fixture provides fake identity, directory and profile data;
+MockTransport and fake senders replace all enterprise I/O.
+Business writes, events and receipts must commit together, and unknown sends
+must never be replayed.
+"""
 import asyncio,json,hashlib
 from uuid import uuid4
 from datetime import datetime,timedelta,timezone
@@ -10,6 +15,7 @@ from test_leader_console import ok
 E='/api/v1/employee';L='/api/v1/leader';P='/api/v1/demo-mvp'
 
 def assignment(employee):
+ """Confirm an owner-assigned synthetic task through the existing input API."""
  c=employee['c'];pilot=employee['pilot']
  response,_=pilot.draft(c,text='请合成本人完成合成任务，不设截止时间。')
  d=ok(response)
@@ -18,11 +24,13 @@ def assignment(employee):
  return ok(c.get(E+'/tasks/'+result['results'][0]['resource_id']))
 
 def outboxes():
+ """Return persisted owner-push outbox IDs, versions and decoded payloads."""
  from app.models import Session,Record
  from app.service import unpack
  with Session() as db:return [(r.id,r.version,unpack(r)) for r in db.scalars(select(Record).where(Record.kind=='mvp_notice')) if unpack(r).get('owner_push_outbox')]
 
 def enable(employee,*,employee_limit=1):
+ """Approve the fixture's assignment, acknowledgment and progress push limits."""
  from test_owner_dual_push import grant
  return grant(employee,allowed_events=['assignment','acknowledged','progress'],
               authorized_after=(datetime.now(timezone.utc)-timedelta(seconds=15)).isoformat(),
@@ -30,6 +38,7 @@ def enable(employee,*,employee_limit=1):
 
 
 def test_ack_full_two_role_chain_transactional_events_and_receipts(employee):
+ """Complete acknowledgment, progress and review with unique events and exact replay receipts."""
  c=employee['c'];t=assignment(employee)
  assert t['receipt']['state']=='unacknowledged'
  assert c.post(E+'/tasks/'+t['id']+'/progress',json=body(t,progress_percent=1)).status_code==409
@@ -47,6 +56,7 @@ def test_ack_full_two_role_chain_transactional_events_and_receipts(employee):
  returned=ok(c.post(P+'/tasks/'+t['id']+'/review',json=original));assert returned['status']=='returned'
  receipt=ok(c.get(L+'/tasks/'+t['id']+'/review-receipts/'+original['idempotency_key']))
  assert receipt['response']==returned and receipt['state']=='committed'
+ # Canonical JSON binds the receipt to the exact original request for replay lookup.
  assert receipt['request_sha256']==hashlib.sha256(json.dumps(original,ensure_ascii=False,sort_keys=True,separators=(',',':')).encode()).hexdigest()
  assert c.get(L+'/tasks/'+t['id']+'/review-receipts/'+str(uuid4())).status_code==404
  assert ok(c.post(P+'/tasks/'+t['id']+'/review',json=original))==returned
@@ -66,6 +76,7 @@ def test_ack_full_two_role_chain_transactional_events_and_receipts(employee):
 
 
 def test_ack_foreign_task_repeat_key_and_session_fence(employee,monkeypatch):
+ """Reject a foreign acknowledgment and roll back all effects when the final session guard fails."""
  c=employee['c'];foreign=employee['seed'](employee['other']);b={'idempotency_key':uuid4().hex,'version':foreign['version']}
  assert c.post(E+'/tasks/'+foreign['id']+'/ack',json=b).status_code==404
  t=assignment(employee);b={'idempotency_key':uuid4().hex,'version':t['version']}
@@ -74,7 +85,10 @@ def test_ack_foreign_task_repeat_key_and_session_fence(employee,monkeypatch):
  from app.service import unpack
  before=len(outboxes());original=m._finish
  def fail_final(db,key,sig,result,**kw):
+  """Install a failing employee commit guard before completing acknowledgment."""
+  # Reject the final employee commit as unauthenticated.
   def deny():m.fail('AUTH_REQUIRED',401)
+  # Fail at the final guard to require task, inbox and outbox writes to roll back together.
   db.info['employee_commit_guard']=deny
   return original(db,key,sig,result,**kw)
  monkeypatch.setattr(m,'_finish',fail_final)
@@ -84,6 +98,7 @@ def test_ack_foreign_task_repeat_key_and_session_fence(employee,monkeypatch):
 
 
 def test_owner_push_dedup_accept_query_and_employee_hard_off(employee):
+ """Enforce role limits, deduplicate physical recipients and query an accepted send without resending."""
  c=employee['c'];t=assignment(employee);enable(employee,employee_limit=0)
  t=ok(c.post(E+'/tasks/'+t['id']+'/ack',json={'idempotency_key':uuid4().hex,'version':t['version']}))
  from app import owner_push as push
@@ -92,6 +107,7 @@ def test_owner_push_dedup_accept_query_and_employee_hard_off(employee):
  boxes=outboxes();employee_box=next(x for x in boxes if x[2]['roles']==['employee']);leader_box=next(x for x in boxes if x[2]['roles']==['leader'])
  requests=[]
  def transport(req):
+  """Emulate token, send and read-result endpoints for the fixed owner."""
   requests.append(req)
   if req.url.path.endswith('/accessToken'):return httpx.Response(200,json={'accessToken':'SYNTHETIC-TOKEN'})
   data=json.loads(req.content)
@@ -114,11 +130,13 @@ def test_owner_push_dedup_accept_query_and_employee_hard_off(employee):
 
 
 def test_unknown_never_resends_and_known_rejection_can_explicitly_recover(employee):
+ """Allow explicit recovery of known failures while unknown sends halt further dispatch."""
  c=employee['c'];t=assignment(employee);enable(employee)
  t=ok(c.post(E+'/tasks/'+t['id']+'/ack',json={'idempotency_key':uuid4().hex,'version':t['version']}))
  from app import owner_push as push
  box=next(x for x in outboxes() if x[2]['roles']==['leader']);posts=[]
  def rejected(req):
+  """Emulate token success followed by a known platform rejection."""
   if req.url.path.endswith('/accessToken'):return httpx.Response(200,json={'accessToken':'SYNTHETIC-TOKEN'})
   return httpx.Response(200,json={'errcode':60011,'errmsg':'synthetic rejected'})
  assert asyncio.run(push.dispatch_one(box[0],box[1],sender=push.DingTalkNotice(transport=httpx.MockTransport(rejected))))['state']=='failed'
@@ -129,6 +147,7 @@ def test_unknown_never_resends_and_known_rejection_can_explicitly_recover(employ
  ok(c.post(E+'/tasks/'+t['id']+'/progress',json=body(t,progress_percent=10)))
  new=next(x for x in outboxes() if x[2]['event_type']=='progress')
  def timeout(req):
+  """Record one message attempt and simulate an unknown transport outcome."""
   if req.url.path.endswith('/accessToken'):return httpx.Response(200,json={'accessToken':'SYNTHETIC-TOKEN'})
   posts.append(req);raise httpx.ReadTimeout('synthetic unknown')
  sender=push.DingTalkNotice(transport=httpx.MockTransport(timeout))
@@ -141,6 +160,7 @@ def test_unknown_never_resends_and_known_rejection_can_explicitly_recover(employ
 
 
 def test_exact_bulk_receipts_are_role_bound_and_preserve_original_response(employee):
+ """Keep bulk receipts private to their role and preserve the original response and request hash."""
  c=employee['c'];t=assignment(employee)
  ok(c.post(E+'/tasks/'+t['id']+'/ack',json={'idempotency_key':uuid4().hex,'version':t['version']}))
  for prefix,role,other in ((E,'employee',L),(L,'leader',E)):
@@ -155,6 +175,7 @@ def test_exact_bulk_receipts_are_role_bound_and_preserve_original_response(emplo
 
 
 def test_new_event_outbox_backup_restore_and_interrupted_sender_never_resend(employee,tmp_path):
+ """Preserve events and unknown send state across rebuild and restore without carrying sessions or grants."""
  import sqlite3
  from app import owner_push as push,demo_mvp as m
  from app.personal_backup import backup_personal,validate_backup_personal,restore_personal
@@ -162,8 +183,11 @@ def test_new_event_outbox_backup_restore_and_interrupted_sender_never_resend(emp
  c=employee['c'];t=assignment(employee);enable(employee)
  ok(c.post(E+'/tasks/'+t['id']+'/ack',json={'idempotency_key':uuid4().hex,'version':t['version']}))
  box=next(x for x in outboxes() if x[2]['roles']==['leader'])
+ # Represent process termination outside ordinary exception handling.
  class SimulatedProcessExit(BaseException):pass
  class Interrupted:
+  """Simulate a sender that exits before returning a provider result."""
+  # Raise simulated process termination without returning a send result.
   async def send(self,*args):raise SimulatedProcessExit()
  with pytest.raises(SimulatedProcessExit):asyncio.run(push.dispatch_one(box[0],box[1],sender=Interrupted()))
  pending=next(x for x in outboxes() if x[0]==box[0]);assert pending[2]['state']=='sending' and pending[2]['attempts']==1
@@ -185,12 +209,14 @@ def test_new_event_outbox_backup_restore_and_interrupted_sender_never_resend(emp
 
 
 def test_outbox_rechecks_grant_after_token_and_preserves_late_known_result(employee):
+ """Recheck grants after token acquisition and retain late known results under the sender lease."""
  c=employee['c'];t=assignment(employee);policy_path=enable(employee)
  t=ok(c.post(E+'/tasks/'+t['id']+'/ack',json={'idempotency_key':uuid4().hex,'version':t['version']}))
  from app import owner_push as push
  from app.models import Session
  box=next(x for x in outboxes() if x[2]['roles']==['leader']);calls=[]
  def revoke_before_send(req):
+  """Revoke push permission while returning the synthetic access token."""
   calls.append(req.url.path)
   assert req.url.path.endswith('/accessToken')
   p=json.loads(policy_path.read_text());p['enabled']=False;policy_path.write_text(json.dumps(p))
@@ -201,7 +227,10 @@ def test_outbox_rechecks_grant_after_token_and_preserves_late_known_result(emplo
  ok(c.post(E+'/tasks/'+t['id']+'/progress',json=body(t,progress_percent=10)))
  new=next(x for x in outboxes() if x[2]['roles']==['leader'] and x[0]!=box[0])
  class LateKnown:
+  """Simulate a known provider result arriving after sender recovery."""
   async def send(self,cfg,p,event,guard):
+   """Recover the sending row under the held lease, then return a late known provider ID."""
+   # Authorization and the active sender lease must still hold before the simulated send.
    guard()
    reserved=next(x for x in outboxes() if x[0]==new[0])
    with pytest.raises(push.Rejected,match='SENDER_ALREADY_RUNNING'):

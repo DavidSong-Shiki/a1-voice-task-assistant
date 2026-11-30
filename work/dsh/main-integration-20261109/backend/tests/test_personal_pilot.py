@@ -1,8 +1,7 @@
-"""Necessary personal-pilot gates using HTTPS ASGI clients and fake identities.
-
-No real identity exchange, secret, organization, provider or network is used.
-The existing setup fixture supplies only a fresh temporary DB/member seed; all
-personal settings/policy/identity injection are local to this test module.
+"""Exercise personal-pilot authentication, owner isolation, policy fencing, and backups.
+HTTPS ASGI clients use fake identities and a fresh temporary DB/member seed.
+Personal settings, policy, and identity injection stay local to this module.
+No real identity exchange, secret, organization, provider, or external network is used.
 """
 import copy
 from dataclasses import replace
@@ -31,10 +30,13 @@ CSRF = '__Host-a1_personal_csrf'
 
 
 class Pilot:
+    """Hold isolated policy, fake identity, and tracked HTTPS clients for personal tests."""
     def __repr__(self):
+        """Return a safe fixture label without exposing secrets or configuration."""
         return '<Pilot: temporary policy, mock identity, no external network>'
 
     def client(self, *, base_url=ORIGIN, peer='127.0.0.1'):
+        """Create and track an ASGI client with a configured peer and trusted origin."""
         from fastapi.testclient import TestClient
         client = TestClient(self.app, base_url=base_url, client=(peer, 45678))
         client.headers['Origin'] = ORIGIN
@@ -42,10 +44,12 @@ class Pilot:
         return client
 
     def bootstrap(self, client=None):
+        """Return a client and its validated authentication bootstrap response."""
         client = client or self.client()
         return client, ok(client.get('/api/v1/auth/config'))
 
     def login(self, client=None, *, code=None):
+        """Exchange a synthetic code and install the returned CSRF token on the client."""
         client, cfg = self.bootstrap(client)
         response = client.post('/api/v1/auth/dingtalk', json={
             'code': code or 'synthetic-code-' + uuid4().hex,
@@ -56,6 +60,7 @@ class Pilot:
         return client, response
 
     def draft(self, client, **overrides):
+        """Submit uniquely keyed synthetic input and return its response and request body."""
         body = {'text': '请安装部王志明在2026-10-28下午3点前完成合成本人设备检查。',
                 'entered_at': datetime.now(timezone(timedelta(hours=8))).isoformat(),
                 'source_id': 'synthetic-personal-' + uuid4().hex, 'idempotency_key': uuid4().hex,
@@ -63,6 +68,7 @@ class Pilot:
         return client.post(P + '/inputs', json=body), body
 
     def confirm(self, client, draft, *, notify=False, key=None):
+        """Confirm the first draft action for the fixture employee with optional notification."""
         return client.post(P + '/inputs/' + draft['id'] + '/confirm', json={
             'idempotency_key': key or uuid4().hex, 'version': draft['version'],
             'manual_text_usable': True,
@@ -74,6 +80,7 @@ class Pilot:
 
 @pytest.fixture
 def pilot(setup, tmp_path, monkeypatch):
+    """Yield fake identity and owner-bound policy on temporary state, then close clients and remove policy files."""
     from app import config, demo_mvp as m, personal_auth, personal_policy, leader_console, asr_jobs, auth as trial_auth
     from app.models import Session, Record
     from app.service import unpack, dump
@@ -121,18 +128,22 @@ def pilot(setup, tmp_path, monkeypatch):
             monkeypatch.setattr(module, 'settings', current)
 
     async def resolver(code, configured, policy):
+        """Record the synthetic code and return copied identity or raise the injected exchange failure."""
         lab.exchange_calls.append(code)
         if lab.exchange_error:
             raise RuntimeError('TEST-PRIVATE-PROVIDER-TOKEN-MUST-NOT-LEAK')
         return copy.deepcopy(lab.identity)
 
     async def forbid_async(*_args, **_kwargs):
+        """Fail if a test attempts native identity or external asynchronous HTTP."""
         pytest.fail('Personal tests must never call native identity or external HTTP')
 
     def forbid_sync(*_args, **_kwargs):
+        """Fail if a test attempts real synchronous HTTP transport."""
         pytest.fail('Personal tests must never use a real HTTP transport')
 
     from app.personal_identity import NativeIdentity
+    # Block both identity and HTTP transport seams so injected adapters cannot escape the fixture.
     monkeypatch.setattr(NativeIdentity, 'resolve', forbid_async)
     monkeypatch.setattr(httpx.AsyncHTTPTransport, 'handle_async_request', forbid_async)
     monkeypatch.setattr(httpx.HTTPTransport, 'handle_request', forbid_sync)
@@ -155,6 +166,7 @@ def pilot(setup, tmp_path, monkeypatch):
 
 
 def test_bootstrap_and_mock_login_hide_owner_secret_and_use_secure_host_cookies(pilot):
+    """Verify mock login hides private owner settings and issues secure host cookies."""
     client, cfg = pilot.bootstrap()
     assert cfg['mode'] == 'personal_pilot' and cfg['status'] == 'ready'
     assert cfg['features']['recording'] is True and cfg['features']['audio_upload'] is True
@@ -180,6 +192,7 @@ def test_bootstrap_and_mock_login_hide_owner_secret_and_use_secure_host_cookies(
     {'organization_id': 'TEST-FIXED-CORP', 'user_id': 'TEST-OTHER-UID'},
 ])
 def test_only_fixed_org_and_single_owner_identity_are_accepted(pilot, identity):
+    """Reject identities outside the configured organization and single-owner binding."""
     pilot.identity = identity
     client, cfg = pilot.bootstrap()
     response = client.post('/api/v1/auth/dingtalk', json={'code': uuid4().hex, 'login_nonce': cfg['login_nonce']})
@@ -189,6 +202,7 @@ def test_only_fixed_org_and_single_owner_identity_are_accepted(pilot, identity):
 
 @pytest.mark.parametrize('extra', [{'role': 'leader'}, {'organization_id': 'TEST-FIXED-CORP'}, {'userId': 'TEST-ONLY-OWNER-UID'}])
 def test_browser_cannot_supply_role_or_external_identity(pilot, extra):
+    """Reject browser-supplied roles or identities before invoking identity exchange."""
     client, cfg = pilot.bootstrap()
     response = client.post('/api/v1/auth/dingtalk', json={'code': uuid4().hex, 'login_nonce': cfg['login_nonce'], **extra})
     assert response.status_code == 422 and pilot.exchange_calls == []
@@ -196,6 +210,7 @@ def test_browser_cannot_supply_role_or_external_identity(pilot, extra):
 
 @pytest.mark.parametrize('case', ['wrong_nonce', 'missing_login_cookie', 'expired'])
 def test_login_nonce_is_bound_to_cookie_and_five_minute_challenge(pilot, case):
+    """Reject wrong, missing-cookie, or expired login challenges before exchange."""
     from app.models import Session, Record
     from app.service import unpack, dump
     client, cfg = pilot.bootstrap()
@@ -215,6 +230,7 @@ def test_login_nonce_is_bound_to_cookie_and_five_minute_challenge(pilot, case):
 
 
 def test_code_and_nonce_cannot_be_replayed_even_with_new_challenge(pilot):
+    """Reject replayed codes and nonces even after a fresh challenge is issued."""
     client, cfg = pilot.bootstrap()
     code = uuid4().hex
     body = {'code': code, 'login_nonce': cfg['login_nonce']}
@@ -223,10 +239,12 @@ def test_code_and_nonce_cannot_be_replayed_even_with_new_challenge(pilot):
     client, fresh = pilot.bootstrap(client)
     response = client.post('/api/v1/auth/dingtalk', json={'code': code, 'login_nonce': fresh['login_nonce']})
     assert response.status_code == 409 and response.json()['error']['code'] == 'LOGIN_REPLAY'
+    # A fresh challenge cannot authorize a code already consumed by an earlier exchange.
     assert pilot.exchange_calls == [code]
 
 
 def test_failed_exchange_reserves_code_and_never_exposes_provider_error(pilot):
+    """Reserve failed exchange codes and hide private provider errors."""
     pilot.exchange_error = True
     client, cfg = pilot.bootstrap()
     code = uuid4().hex
@@ -240,6 +258,7 @@ def test_failed_exchange_reserves_code_and_never_exposes_provider_error(pilot):
 
 @pytest.mark.parametrize('bad_csrf', [None, 'invalid-csrf'])
 def test_writes_require_session_bound_csrf(pilot, bad_csrf):
+    """Reject writes without the correct session-bound CSRF token."""
     client, _ = pilot.login()
     if bad_csrf is None: del client.headers['X-CSRF-Token']
     else: client.headers['X-CSRF-Token'] = bad_csrf
@@ -249,6 +268,7 @@ def test_writes_require_session_bound_csrf(pilot, bad_csrf):
 
 @pytest.mark.parametrize('origin', [None, 'https://foreign.example.invalid'])
 def test_exact_https_origin_is_required_for_writes(pilot, origin):
+    """Reject writes without the exact configured HTTPS Origin."""
     client, _ = pilot.login()
     if origin is None: del client.headers['Origin']
     else: client.headers['Origin'] = origin
@@ -257,6 +277,7 @@ def test_exact_https_origin_is_required_for_writes(pilot, origin):
 
 
 def test_forwarded_headers_from_untrusted_peer_cannot_claim_https_or_identity(pilot):
+    """Reject an untrusted peer forging forwarding and identity headers."""
     client = pilot.client(base_url='http://pilot.example.invalid', peer='203.0.113.20')
     client.headers.update({'X-Forwarded-Proto': 'https', 'X-Forwarded-For': '127.0.0.1',
                            'X-User-Id': pilot.cfg['owner_user_id'], 'X-Corp-Id': pilot.cfg['organization_id']})
@@ -265,6 +286,7 @@ def test_forwarded_headers_from_untrusted_peer_cannot_claim_https_or_identity(pi
 
 
 def test_valid_old_trial_cookie_and_identity_headers_are_not_personal_authentication(pilot):
+    """Reject old trial cookies and identity headers as personal authentication."""
     client = pilot.client()
     for name, value in pilot.trial_cookies.items(): client.cookies.set(name, value)
     client.headers.update({'X-User-Id': 'pilot-owner', 'X-Role': 'leader',
@@ -278,6 +300,7 @@ def test_valid_old_trial_cookie_and_identity_headers_are_not_personal_authentica
     ('POST', '/api/v1/trial/auth/demo-login'), ('GET', '/web/demo-mvp.js'),
 ])
 def test_old_trial_demo_routes_and_assets_are_server_side_404(pilot, method, path):
+    """Keep old trial demo routes and assets unavailable to personal clients."""
     client = pilot.client()
     response = client.request(method, path, json={} if method == 'POST' else None)
     assert response.status_code == 404
@@ -290,12 +313,14 @@ def test_old_trial_demo_routes_and_assets_are_server_side_404(pilot, method, pat
     ('POST', L + '/transcription-jobs/' + '0' * 36 + '/read-reviews'),
 ])
 def test_unaccepted_asr_import_review_and_source_features_are_server_disabled(pilot, method, path):
+    """Reject unaccepted ASR, import, review, and source features on the server."""
     client, _ = pilot.login()
     response = client.request(method, path, json={} if method == 'POST' else None)
     assert response.status_code == 403 and response.json()['error']['code'] == 'FEATURE_DISABLED'
 
 
 def test_owner_recording_save_replay_and_playback_stay_local(pilot):
+    """Preserve local audio bytes across upload replay and authenticated playback."""
     client, _ = pilot.login()
     draft = recording(client)
     key = uuid4().hex
@@ -307,6 +332,7 @@ def test_owner_recording_save_replay_and_playback_stay_local(pilot):
 
 
 def test_failed_audio_save_can_retry_without_duplicate_recording(pilot):
+    """Allow valid audio retry after failure without creating a duplicate recording."""
     client, _ = pilot.login()
     draft = recording(client)
     assert upload(client, draft, b'not-audio').status_code in (400, 415, 422)
@@ -317,6 +343,7 @@ def test_failed_audio_save_can_retry_without_duplicate_recording(pilot):
 
 
 def test_foreign_creator_resource_cannot_be_read_even_with_forged_identity_header(pilot):
+    """Hide foreign recordings, audio, inputs, and tasks despite forged headers."""
     from app import demo_mvp as m
     from app.models import Session, Record
     from app.service import unpack, dump
@@ -348,6 +375,7 @@ def test_foreign_creator_resource_cannot_be_read_even_with_forged_identity_heade
 
 
 def test_manual_confirm_is_idempotent_simulation_and_notify_true_is_disabled(pilot):
+    """Keep manual confirmation idempotent and reject notification-enabled confirmation."""
     client, _ = pilot.login()
     response, body = pilot.draft(client)
     draft = ok(response)
@@ -361,6 +389,7 @@ def test_manual_confirm_is_idempotent_simulation_and_notify_true_is_disabled(pil
 
 
 def test_logout_revokes_server_session_including_stolen_cookie_replay(pilot):
+    """Revoke logged-out sessions so copied cookies cannot authenticate."""
     client, _ = pilot.login()
     token = client.cookies.get(SESSION)
     assert client.post('/api/v1/auth/logout', json={}).status_code == 200
@@ -369,6 +398,7 @@ def test_logout_revokes_server_session_including_stolen_cookie_replay(pilot):
 
 
 def test_stop_and_old_policy_json_restore_cannot_revive_generation_but_same_owner_can_activate(pilot):
+    """Fence stopped generations after policy restore and preserve same-owner tasks on reactivation."""
     from app.personal_admin import stop_personal, activate_personal
     from app.bridge_protocol import publish
     client, _ = pilot.login()
@@ -376,6 +406,7 @@ def test_stop_and_old_policy_json_restore_cannot_revive_generation_but_same_owne
     task_id = ok(pilot.confirm(client, draft))['results'][0]['resource_id']
     stop_personal(pilot.state)
     assert client.get('/api/v1/auth/session').status_code == 503
+    # Restoring old policy bytes must not undo the durable generation fence.
     publish(pilot.state / 'config/personal-policy.json', pilot.policy, replace=True)
     assert client.get('/api/v1/auth/config').json()['status'] == 'stopped'
     new = activate_personal(pilot.state, private_config=pilot.private_config)
@@ -386,6 +417,7 @@ def test_stop_and_old_policy_json_restore_cannot_revive_generation_but_same_owne
 
 
 def test_secret_rotation_permanently_fences_old_policy_even_when_old_secret_is_restored(pilot):
+    """Keep old policy stopped after secret rotation even if the old secret returns."""
     client, _ = pilot.login()
     original = pilot.secret_file.read_text()
     pilot.secret_file.write_text('TEST-ROTATED-SECRET')
@@ -395,6 +427,7 @@ def test_secret_rotation_permanently_fences_old_policy_even_when_old_secret_is_r
 
 
 def test_business_state_cannot_be_activated_for_different_actual_owner_scope(pilot):
+    """Reject activation for a different owner while retaining existing business records."""
     from app.personal_admin import activate_personal
     from app.personal_policy import PolicyError
     from app.bridge_protocol import publish
@@ -410,6 +443,7 @@ def test_business_state_cannot_be_activated_for_different_actual_owner_scope(pil
 
 
 def test_rebuilt_app_keeps_saved_audio_and_business_without_new_task(pilot):
+    """Preserve saved audio and one task when rebuilding the app."""
     from app.demo_mvp import build_app
     from app.config import settings
     client, _ = pilot.login()
@@ -436,6 +470,7 @@ def prepare_in_fresh_local_process(pilot, target):
 
 
 def test_real_personal_initializer_creates_backup_valid_owner_scope(pilot, tmp_path):
+    """Verify the offline initializer creates an owner scope accepted by backup validation."""
     from app.personal_backup import validate_personal_state
     target = tmp_path / 'fresh-personal-initialized'
     prepare_in_fresh_local_process(pilot, target)
@@ -444,6 +479,7 @@ def test_real_personal_initializer_creates_backup_valid_owner_scope(pilot, tmp_p
 
 
 def test_personal_business_and_audio_backup_restore_strip_sessions_and_keep_owner_binding(pilot, tmp_path):
+    """Preserve owner-bound business and audio while stripping sessions from backup and restore."""
     from tools.state_cli import backup, restore, validate_backup, ro_db, StateError
     from app.personal_backup import backup_personal, restore_personal, validate_backup_personal
     from contextlib import closing
@@ -485,6 +521,7 @@ def test_personal_business_and_audio_backup_restore_strip_sessions_and_keep_owne
 
 
 def test_personal_backup_rejects_wrong_corp_owner_and_app_scope(pilot, tmp_path):
+    """Reject export, validation, and restore when corporation, owner, or app scope differs."""
     from app.personal_backup import backup_personal, validate_backup_personal, restore_personal
     from app.bridge_protocol import publish
     from tools.state_cli import StateError

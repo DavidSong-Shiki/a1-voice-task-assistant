@@ -1,4 +1,4 @@
-"""Admin-center revoke of a personal 负责人 grant.
+"""Admin-center revoke of a personal delegate grant.
 
 All identities, directories, tasks and audit rows are synthetic and isolated in
 the test state.  No external provider is called.
@@ -24,6 +24,7 @@ PEOPLE = [
 
 
 def seed(pilot):
+    """Publish the fake directory and persist two active synthetic delegate slots."""
     from app import demo_mvp as m
     from app.delegate_grant import KIND, actor_id, key
     from app.models import Session
@@ -41,6 +42,7 @@ def seed(pilot):
 
 
 def enable(client, identifier):
+    """Create an enabled member policy only if the member has no explicit policy row."""
     from app.admin_center import _policy_row
     from app.models import Session
     with Session() as db:
@@ -69,6 +71,7 @@ def make_task(pilot, ids, assignee, title='合成撤销检查'):
 
 
 def delegate_client(pilot, native):
+    """Log in as the selected synthetic delegate and restore the pilot owner identity."""
     pilot.identity['user_id'] = native
     client, _ = pilot.login()
     pilot.identity['user_id'] = pilot.cfg['owner_user_id']
@@ -76,11 +79,13 @@ def delegate_client(pilot, native):
 
 
 def member(client, identifier):
+    """Return the requested member projection from the admin listing."""
     result = ok(client.get(A + '/members?page_size=100'))
     return next(item for item in result['items'] if item['id'] == identifier)
 
 
 def outbox_count():
+    """Count external owner-push notice rows without dispatching them."""
     from app.models import Record, Session
     from app.service import unpack
     with Session() as db:
@@ -89,6 +94,7 @@ def outbox_count():
 
 
 def test_admin_revoke_delegate_keeps_member_login_and_audits(admin):
+    """Verify revoke invalidates the delegate session, permits fresh member login, and records audits."""
     pilot, client = admin
     ids = seed(pilot)
     enable(client, ids['employee-a'])
@@ -145,6 +151,7 @@ def test_admin_revoke_delegate_keeps_member_login_and_audits(admin):
 
 
 def test_admin_revoke_is_idempotent_and_rejects_stale_version(admin):
+    """Verify revoke replay avoids duplicate work and a stale version produces no extra audit."""
     pilot, client = admin
     ids = seed(pilot)
     person = member(client, ids['peer1'])
@@ -171,6 +178,7 @@ def test_admin_revoke_is_idempotent_and_rejects_stale_version(admin):
 
 
 def test_admin_revoke_refuses_owner_and_non_admin(admin):
+    """Verify owner grants are immutable and delegates cannot revoke other delegates."""
     pilot, client = admin
     ids = seed(pilot)
     owner_id = ids[pilot.cfg['owner_user_id']]
@@ -188,6 +196,7 @@ def test_admin_revoke_refuses_owner_and_non_admin(admin):
 
 
 def test_admin_revoke_requires_handover_and_can_reassign(admin):
+    """Verify open tasks block revoke until an explicit handover reassigns them without push."""
     pilot, client = admin
     ids = seed(pilot)
     enable(client, ids['employee-a'])
@@ -216,6 +225,7 @@ def test_admin_revoke_requires_handover_and_can_reassign(admin):
 
 
 def test_admin_revoke_keep_leaves_tasks_assigned(admin):
+    """Verify keep mode revokes the delegate without changing the task assignee."""
     pilot, client = admin
     ids = seed(pilot)
     task_id = make_task(pilot, ids, 'peer1')

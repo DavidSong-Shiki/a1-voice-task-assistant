@@ -1,4 +1,7 @@
-"""Allowed text models and integer cents per million tokens."""
+"""Define allowed text models, provider endpoints and per-million-token prices.
+Admin settings and live analysis use this catalog to constrain model selection.
+Prices are integer CNY cents; response model aliases must be explicitly listed.
+"""
 PROVIDERS = {
     'deepseek': {'label': 'DeepSeek', 'url': 'https://api.deepseek.com/chat/completions',
                  'models': [{'id': 'deepseek-flash', 'in_cents': 200, 'out_cents': 800}]},
@@ -25,6 +28,7 @@ PROVIDERS = {
 
 
 def lookup(provider, model):
+    """Return an explicitly allowed provider/model entry, or None."""
     if not isinstance(provider, str) or not isinstance(model, str):
         return None
     return next((entry for entry in PROVIDERS.get(provider, {}).get('models', [])
@@ -32,6 +36,7 @@ def lookup(provider, model):
 
 
 def response_model_ok(provider, requested, returned):
+    """Accept an exact response model or an explicitly configured requested-model alias."""
     if not isinstance(returned, str):
         return False
     entry = lookup(provider, requested)
@@ -39,6 +44,8 @@ def response_model_ok(provider, requested, returned):
 
 
 def payload_fields(provider):
+    """Return the provider-specific fields that disable model thinking output."""
+    # Providers use different wire fields for the same no-thinking request policy.
     if provider in ('deepseek', 'doubao', 'hunyuan', 'ernie', 'minimax'):
         return {'thinking': {'type': 'disabled'}}
     if provider == 'qwen':

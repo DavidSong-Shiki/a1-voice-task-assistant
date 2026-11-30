@@ -1,4 +1,7 @@
-"""Manual person selection preserves the model title and capture-time deadline."""
+"""Test title and capture-time deadline preservation during person selection and owner edits.
+Synthetic directory names, a reference calendar, and mocked recording providers isolate the workflow.
+Exclude deadline phrases from titles and reject unresolved multi-action edits without tasks.
+"""
 from datetime import datetime
 from uuid import uuid4
 
@@ -12,6 +15,7 @@ from test_leader_console import ok
 
 
 def test_selection_title_excludes_work_deadline(pilot):
+    """Keep model titles free of timing text after manual recipient selection."""
     install(pilot, ('郝灵', '测试别名'))
     c, item, calls, _ = flow(
         pilot, '让浩林今天下班前提交一份测试计划。', '浩林',
@@ -29,6 +33,7 @@ def test_selection_title_excludes_work_deadline(pilot):
     task = ok(c.get('/api/v1/demo-mvp/tasks/' + task_id))
     assert task['title'] == '提交一份测试计划'
     assert datetime.fromisoformat(task['due_at']) == datetime.fromisoformat('2026-10-29T17:00:00+08:00')
+    # Manual person selection must reuse the captured plan and deadline without another provider request.
     assert calls == ['asr', 'model']
 
 
@@ -38,6 +43,7 @@ def test_selection_title_excludes_work_deadline(pilot):
     ('让郝灵提交一份测试计划，不设截止时间。', None),
 ])
 def test_owner_text_title_excludes_deadline(pilot, text, due_at):
+    """Strip timing from owner-text titles while preserving deadlines or explicit no-deadline state."""
     from test_recording_workflow_author import body, client, details, L
     from test_leader_console import recording, upload
 
@@ -58,6 +64,7 @@ def test_owner_text_title_excludes_deadline(pilot, text, due_at):
 
 
 def test_owner_text_multiple_card_actions(pilot):
+    """Reject multi-action owner edits with unresolved timing without tasks."""
     from test_recording_workflow_author import body, client, details, L
     from test_leader_console import recording, upload
 

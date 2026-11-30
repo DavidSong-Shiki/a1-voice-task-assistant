@@ -1,3 +1,7 @@
+"""Test weekday deadlines, recipient recovery, and self-assignment access.
+Mocked recording/model workflows use synthetic directory members and delegated leaders.
+Keep ambiguous identities and past deadlines blocked rather than guessing.
+"""
 from datetime import datetime
 import pytest
 from fastapi import HTTPException
@@ -8,12 +12,15 @@ from test_leader_console import ok
 
 @pytest.mark.parametrize('phrase',['周五下班前','星期五下班前','礼拜五下班前'])
 def test_bare_weekday_fixed_deadline(phrase):
+ """Normalize bare weekday work deadlines to the same week at 17:00."""
  from app.work_time import normalize_work_deadline
  assert normalize_work_deadline(phrase,'2026-11-09T13:00:00+08:00',source='让宋正良'+phrase+'给我提交一份工作周报。')=='2026-11-13下午05:00'
 
 @pytest.mark.parametrize('missing',[[],['assignee_mention']])
 def test_missing_mention_recovered_from_explicit_source(pilot,tmp_path,missing):
+ """Recover an omitted model recipient from an explicit unambiguous source mention."""
  def candidate(text):
+  """Build a plan with an omitted recipient and partial evidence to test source-based recovery."""
   a=action('检查设备电源',text,due='明天下班之前');a['assignee_mention']=None
   a['evidence']=['明天下班之前检查设备电源'];a['missing_fields']=missing
   return plan(a,attention=bool(missing))
@@ -23,6 +30,7 @@ def test_missing_mention_recovered_from_explicit_source(pilot,tmp_path,missing):
  assert len(item['dispatch']['resource_ids'])==1
 
 def test_self_task_markers():
+ """Keep self-assignment delegate markers unique and readable by the same actor."""
  from app.delegate_grant import task_marker,task_delegates,actor_for_employee
  recipient='dt-user-'+'a'*64;actor=actor_for_employee(recipient)
  assert task_marker(actor,recipient,'owner')==[actor]
@@ -30,6 +38,7 @@ def test_self_task_markers():
 
 
 def test_self_assignment_access_and_progress_all_three(pilot,tmp_path):
+ """Allow three leaders to progress their own self-tasks while denying other leaders access."""
  from uuid import uuid4
  from app import demo_mvp as m,enterprise_directory as directory
  from app.delegate_grant import actor_id,key
@@ -63,8 +72,10 @@ def test_self_assignment_access_and_progress_all_three(pilot,tmp_path):
 
 
 def test_weekday_and_unique_toned_name_full_workflow(pilot,tmp_path):
+ """Resolve a unique toned-name variant and dispatch a Friday deadline at 17:00."""
  from datetime import datetime,timezone,timedelta
  now=datetime.now(timezone(timedelta(hours=8)))
+ # Choose a future Friday so this workflow case tests name resolution rather than past-deadline rejection.
  phrase='周五下班前' if now.weekday()<4 or (now.weekday()==4 and now.hour<17) else '下周五下班前'
  lab=setup_live(pilot,tmp_path,extra_install_members=[{'userid':'synthetic-song','name':'宋政良'}],plan_factory=lambda text:plan(action('给我提交一份工作周报',text,person='宋正良',due=phrase)))
  clip=speak(lab,f'让宋正良{phrase}给我提交一份工作周报。')
@@ -76,6 +87,7 @@ def test_weekday_and_unique_toned_name_full_workflow(pilot,tmp_path):
 
 
 def test_bare_weekday_in_past_never_rolls_forward(pilot,tmp_path):
+ """Reject a past bare weekday instead of rolling it into another week."""
  setup_live(pilot,tmp_path)
  from app.recording_workflow import model_deadline
  with pytest.raises(HTTPException) as error:
@@ -84,6 +96,7 @@ def test_bare_weekday_in_past_never_rolls_forward(pilot,tmp_path):
 
 
 def test_homophone_collision_still_requires_selection(pilot,tmp_path):
+ """Keep colliding homophones in review without dispatching tasks."""
  lab=setup_live(pilot,tmp_path,extra_install_members=[{'userid':'synthetic-song1','name':'宋政良'},{'userid':'synthetic-song2','name':'宋正梁'}],plan_factory=lambda text:plan(action('给我提交一份工作周报',text,person='宋正良',due='周五下班前')))
  clip=speak(lab,'让宋正良周五下班前给我提交一份工作周报。')
  assert clip['workflow']['state']=='needs_attention'
@@ -92,6 +105,7 @@ def test_homophone_collision_still_requires_selection(pilot,tmp_path):
 
 @pytest.mark.parametrize('source',['不要李晓峰明天下班之前检查设备电源。','如果李晓峰明天下班之前检查设备电源。','要李晓峰和王志明明天下班之前检查设备电源。'])
 def test_missing_mention_does_not_bypass_uncertainty(pilot,tmp_path,source):
+ """Do not let omitted-recipient recovery bypass negation, conditions, or multiple people."""
  lab=setup_live(pilot,tmp_path,plan_factory=lambda text:plan(action('检查设备电源',text,person=None,due='明天下班之前')))
  clip=speak(lab,source)
  assert clip['workflow']['state']=='needs_attention'

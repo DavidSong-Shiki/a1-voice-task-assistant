@@ -1,6 +1,7 @@
 """Explicit-path synthetic voice evaluation; never collected by the normal suite.
-
-See the T3 REPORT for live/replay commands. Expectations never reach the model.
+The pilot fixture drives recording workflows with corpus ASR and model transports.
+See the T3 REPORT for live/replay commands; expectations never reach the model.
+Live mode is explicit, endpoint-restricted, and permits one paid call per case.
 """
 import asyncio
 import hashlib
@@ -26,12 +27,15 @@ NO_DEADLINE = {'none', 'unspecified', 'vague_no_invent', 'missing_context'}
 
 
 def text_sha(text):
+    """Return the UTF-8 text digest binding archived responses to their exact input."""
     return hashlib.sha256(text.encode('utf-8')).hexdigest()
 
 
 def reject_links(path, *, fd=None):
+    """Reject linked output paths or descriptors that are not singly linked regular files."""
     if fd is not None:
         info = os.fstat(fd)
+        # Validate the opened inode as well as the path to catch linked output targets.
         if info.st_nlink != 1 or not stat.S_ISREG(info.st_mode):
             raise ValueError('OUTPUT_LINK_REJECTED')
         return
@@ -42,6 +46,7 @@ def reject_links(path, *, fd=None):
 
 
 def append_row(path, row):
+    """Append one JSON journal row using guarded creation and file descriptor validation."""
     path = Path(path)
     reject_links(path)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -62,6 +67,7 @@ def append_row(path, row):
 
 
 def validate_endpoint(endpoint):
+    """Allow only the exact HTTPS model endpoint without credentials, query, or fragment."""
     url = urlsplit(endpoint)
     if (url.scheme != 'https' or url.netloc != 'api.deepseek.com'
             or url.username is not None or url.password is not None
@@ -72,12 +78,15 @@ def validate_endpoint(endpoint):
 # The pilot fixture disables the base native transport. Only this guarded,
 # explicitly selected live transport retains its implementation; no global undo.
 class _EvalNativeTransport(httpx.AsyncHTTPTransport):
+    """Retain the native request implementation for the explicitly guarded live evaluation path."""
     handle_async_request = httpx.AsyncHTTPTransport.handle_async_request
 
 
 class LiveRecordingTransport(httpx.AsyncBaseTransport):
+    """Guard one paid request per case and archive validated, secret-free responses."""
     def __init__(self, path, case_id, input_kind, *, inner=None, record_attempt=False,
                  endpoint="https://api.deepseek.com/chat/completions"):
+        """Validate the endpoint and bind the journal, case identity, and inner transport."""
         validate_endpoint(endpoint)
         self.path = Path(path)
         self.case_id = case_id
@@ -88,6 +97,7 @@ class LiveRecordingTransport(httpx.AsyncBaseTransport):
         self.error = None
 
     async def handle_async_request(self, request):
+        """Validate and journal one model attempt, rejecting retries and unsafe provider responses."""
         failure = None
         retry = False
         try:
@@ -112,6 +122,7 @@ class LiveRecordingTransport(httpx.AsyncBaseTransport):
                 if 300 <= response.status_code < 400:
                     failure = 'EVAL_REDIRECT_NOT_ALLOWED'
                     raise ValueError()
+                # Bound archived responses and reject echoed credentials before writing any body.
                 raw = b''
                 async for chunk in response.aiter_bytes():
                     raw += chunk
@@ -144,6 +155,7 @@ class LiveRecordingTransport(httpx.AsyncBaseTransport):
         raise ValueError(failure) from None
 
     async def aclose(self):
+        """Close the inner transport and expose only a sanitized failure code on error."""
         failure = None
         try:
             await self.inner.aclose()
@@ -155,6 +167,7 @@ class LiveRecordingTransport(httpx.AsyncBaseTransport):
 
 
 def load_responses(path, input_kind):
+    """Index validated response rows by input digest, rejecting conflicting saved results."""
     index = {}
     with Path(path).open(encoding='utf-8') as stream:
         for line in stream:
@@ -175,11 +188,13 @@ def load_responses(path, input_kind):
 
 
 def replay_transport(index, text):
+    """Return a mock transport for the exact saved input, or None when no response exists."""
     saved = index.get(text_sha(text))
     if saved is None:
         return None
 
     def provider(request):
+        """Replay the archived response only when submitted text matches the expected digest."""
         actual = json.loads(json.loads(request.content)['messages'][-1]['content'])['text']
         if text_sha(actual) != text_sha(text):
             raise ValueError('EVAL_REPLAY_INPUT_MISMATCH')
@@ -189,6 +204,7 @@ def replay_transport(index, text):
 
 
 def load_options():
+    """Validate corpus, mode, protected paths, and resume journals before creating output."""
     mode = os.environ.get('A1_EVAL_MODE', 'replay')
     kind = os.environ.get('A1_EVAL_INPUT', 'text')
     if mode not in ('live', 'replay') or kind not in ('text', 'asr'):
@@ -269,6 +285,7 @@ def load_options():
 
 
 def setup_eval(pilot, tmp_path, people, anchor, text, transport, key_file=None):
+    """Build an isolated recording app with a corpus directory, ASR stub, and explicit model transport."""
     from app import demo_mvp as m, live_model_budget as budget
     from app.enterprise_directory import authorize_all, sync, stable_id
     from app.personal_policy import scope_hash
@@ -280,13 +297,16 @@ def setup_eval(pilot, tmp_path, people, anchor, text, transport, key_file=None):
     departments = list(dict.fromkeys(person['department'] for person in people))
 
     class EvalDirectory(ApprovedDirectory):
+        """Expose corpus people through a fake directory with the evidence required for evaluation."""
         evidence_kind = 'dingtalk_readonly'
 
         async def children(self, parent):
+            """Return corpus department nodes beneath the root directory."""
             return [{'dept_id': i + 2, 'parent_id': 1, 'name': name}
                     for i, name in enumerate(departments)] if str(parent) == '1' else []
 
         async def members(self, department, cursor):
+            """Return corpus people belonging to the requested department in one complete page."""
             i = int(department) - 2
             return {'list': [{'userid': person['id'], 'name': person['name']}
                              for person in people if 0 <= i < len(departments)
@@ -321,6 +341,7 @@ def setup_eval(pilot, tmp_path, people, anchor, text, transport, key_file=None):
     create(cfg, enabled_after=floor.isoformat(), enable_ref='synthetic:eval-enable')
 
     async def asr(request):
+        """Return supplied corpus text bound to the uploaded audio digest."""
         return {'text': text, 'audio_sha256': request['audio_sha256'],
                 'evidence_kind': 'local_asr', 'completeness': 'full',
                 'provider': {'name': 'SYNTHETIC-EVAL-TEXT'}}
@@ -336,6 +357,7 @@ def setup_eval(pilot, tmp_path, people, anchor, text, transport, key_file=None):
 
 
 def score(case, item, tasks, recipient_map, outbox_count, *, missing=False):
+    """Compare workflow, recipients, deadlines, and outbox effects against corpus expectations."""
     expected = case['expected']
     flow = item.get('workflow', {})
     code = 'MISSING_SAVED_RESPONSE' if missing else flow.get('code')
@@ -350,6 +372,7 @@ def score(case, item, tasks, recipient_map, outbox_count, *, missing=False):
     else:
         actual = 'review'
     recipients = sorted({recipient_map.get(task['assignee']['id'], 'UNMAPPED:' + task['assignee']['id']) for task in tasks})
+    # Stable application identifiers must resolve to corpus identities before recipient comparison.
     wanted = expected.get('recipient_ids')
     wanted = sorted(wanted if isinstance(wanted, list) else [wanted] if wanted else [])
     wrong_person = bool(tasks) and recipients != wanted
@@ -367,6 +390,7 @@ def score(case, item, tasks, recipient_map, outbox_count, *, missing=False):
             deadline_ok = False
             continue
         parsed = datetime.fromisoformat(due)
+        # Relative deadlines follow the recording's Shanghai day, not the host's local timezone.
         anchor = datetime.fromisoformat(item['created_at']).astimezone(SHANGHAI)
         if rule in ('today', 'tomorrow', 'tomorrow_afternoon_policy', 'end_of_day_policy'):
             days = 1 if rule in ('tomorrow', 'tomorrow_afternoon_policy') else 0
@@ -382,11 +406,14 @@ def score(case, item, tasks, recipient_map, outbox_count, *, missing=False):
 
 
 def evaluate_case(pilot, tmp_path, monkeypatch, case, options):
+    """Run or replay one corpus case at its fixed clock and return the scored result."""
     from app import recording_workflow
 
     class EvaluationTime(datetime):
+        """Freeze workflow time at the current corpus case anchor."""
         @classmethod
         def now(cls, tz=None):
+            """Return the case anchor in the requested timezone, or as a naive datetime."""
             fixed = datetime.fromisoformat(case['context']['now'])
             return fixed.astimezone(tz) if tz else fixed.replace(tzinfo=None)
 
@@ -398,6 +425,7 @@ def evaluate_case(pilot, tmp_path, monkeypatch, case, options):
     saved = options.get('completed', {}).get(identity)
     if saved is not None:
         transport = replay_transport({text_sha(text): saved}, text)
+    # An attempt without a saved response has unknown cost/result; never call it again.
     elif identity in options.get('attempted', set()):
         row = score(case, {}, [], {}, len(outboxes()), missing=True)
         row['error_code'] = 'PREVIOUS_ATTEMPT_UNKNOWN'
@@ -427,7 +455,9 @@ def evaluate_case(pilot, tmp_path, monkeypatch, case, options):
 
 
 def summarize(results):
+    """Aggregate passes, dispatch errors, and scenario counts across completed cases."""
     def groups(key):
+        """Count total and passing results grouped by the supplied key function."""
         values = {}
         for row in results:
             name = key(row)
@@ -449,6 +479,7 @@ def summarize(results):
 
 
 def pytest_generate_tests(metafunc):
+    """Parametrize explicitly selected evaluation tests from the validated corpus options."""
     if 'eval_case' in metafunc.fixturenames:
         options = load_options()
         metafunc.config._a1_eval_options = options
@@ -457,6 +488,7 @@ def pytest_generate_tests(metafunc):
 
 @pytest.fixture(scope='session')
 def eval_results(request):
+    """Collect scores and write guarded final results and summary artifacts on teardown."""
     options = request.config._a1_eval_options
     results = []
     if options['resume']:
@@ -466,6 +498,7 @@ def eval_results(request):
             path.unlink(missing_ok=True)
     options['out'].mkdir(parents=True, exist_ok=True)
     if options['mode'] == 'live':
+        # Completed and uncertain attempts are both excluded from additional paid calls.
         pending = sum((case['id'], text_sha(case['input_text'])) not in
                       options['completed'].keys() | options['attempted']
                       for case in options['cases'])
@@ -492,6 +525,7 @@ def eval_results(request):
 
 
 def test_eval_dispatch(eval_case, pilot, tmp_path, monkeypatch, eval_results):
+    """Evaluate one corpus case and journal its score for the final session summary."""
     options, results = eval_results
     row = evaluate_case(pilot, tmp_path, monkeypatch, eval_case, options)
     append_row(options['out'] / 'results-partial.jsonl', row)

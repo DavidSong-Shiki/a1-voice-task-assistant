@@ -1,4 +1,6 @@
-"""Read-only admin aggregates over the existing model attempt ledger."""
+"""Read-only admin aggregates over the existing model attempt ledger.
+The admin center registers this route with its administrator dependency.
+Read the budget SQLite file without migration; report usage in Shanghai days."""
 import json
 import sqlite3
 from datetime import datetime, timedelta, timezone
@@ -17,10 +19,12 @@ BEIJING = ZoneInfo('Asia/Shanghai')
 
 
 def _totals():
+    """Return a fresh counter set with integer micro-CNY cost units."""
     return {'calls': 0, 'tokens': 0, 'cost_micro_cny': 0, 'unknown_calls': 0}
 
 
 def _attempt(row):
+    """Validate one ledger attempt and return its timestamp and accountable usage counters."""
     at = datetime.fromisoformat(row['started_at'])
     if at.tzinfo is None or row['state'] not in ('settled', 'unknown', 'reserved'):
         raise ValueError('invalid attempt')
@@ -33,6 +37,7 @@ def _attempt(row):
         if not isinstance(usage, dict) or any(type(usage.get(k)) is not int or usage[k] < 0
                 for k in ('prompt_tokens', 'completion_tokens', 'total_tokens')):
             raise ValueError('invalid usage')
+    # Reserved and unknown attempts count as calls, but their holds are not settled spend.
     settled = row['state'] == 'settled'
     if settled and usage is None:
         raise ValueError('missing usage')
@@ -48,6 +53,7 @@ def _attempt(row):
 
 
 def _member(db, recording_id):
+    """Resolve a ledger source to its creator, with a placeholder for missing records."""
     text = recording_id.startswith('text-command:')
     identifier = recording_id[len('text-command:'):] if text else recording_id.split(':retry', 1)[0]
     row = db.get(Record, identifier)
@@ -59,21 +65,26 @@ def _member(db, recording_id):
 
 
 def _add(target, counts):
+    """Accumulate counter fields shared by the target and source."""
     for key in target.keys() & counts.keys():
         target[key] += counts[key]
 
 
 def register(app, admin_user):
+    """Register the read-only AI usage endpoint with the supplied admin dependency."""
     @app.get('/api/v1/admin/ai-usage')
     def ai_usage(days: str = '30', user=Depends(admin_user)):
+        """Aggregate valid attempts into Shanghai-day, source, and member usage summaries."""
         if days not in ('7', '30', '90'):
             admin._problem('INVALID_RANGE', 400)
         days = int(days)
 
         def response(value):
+            """Return usage JSON with caching disabled."""
             return JSONResponse(value, headers={'Cache-Control': 'no-store'})
 
         def unavailable(reason):
+            """Return an explicit unavailable reason for the requested reporting range."""
             return response({'available': False, 'reason': reason, 'days': days})
 
         state = getattr(getattr(app.state, 'recording_analyzer', None), 'budget_state', None)
@@ -83,6 +94,7 @@ def register(app, admin_user):
         try:
             if not file.exists():
                 return unavailable('LEDGER_MISSING')
+            # Read-only URI mode also prevents creating a missing ledger as an empty database.
             connection = sqlite3.connect('file:' + quote(str(file.resolve())) + '?mode=ro', uri=True, timeout=2)
             try:
                 connection.row_factory = sqlite3.Row
@@ -98,6 +110,7 @@ def register(app, admin_user):
             return unavailable('LEDGER_UNREADABLE')
 
         now = datetime.now(timezone.utc)
+        # Bucket by the business timezone rather than the host timezone or UTC date.
         today = now.astimezone(BEIJING).date()
         first = today - timedelta(days=days - 1)
         month = today.replace(day=1)

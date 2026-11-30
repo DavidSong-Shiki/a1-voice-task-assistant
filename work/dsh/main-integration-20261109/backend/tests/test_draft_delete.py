@@ -1,8 +1,8 @@
-"""Draft soft-delete contract: creator scope, lifecycle, idempotency and no revival.
-
+"""Check draft soft deletion: creator scope, lifecycle, idempotency and no revival.
 Only temporary synthetic DB/auth/directory fixtures are used; no real task,
 message, recording, provider or production request is created.
-"""
+Pilot/employee clients and linked recordings exercise version and policy fences,
+concurrent deletion and recovery from stale directory bindings."""
 import threading
 from uuid import uuid4
 
@@ -16,6 +16,7 @@ P = '/api/v1/demo-mvp'
 
 
 def delete(client, draft, *, key=None, version=None):
+    """Post soft deletion with the draft version and a supplied or fresh idempotency key."""
     return client.post(P + '/inputs/' + draft['id'] + '/delete', json={
         'version': draft['version'] if version is None else version,
         'idempotency_key': key or uuid4().hex,
@@ -23,10 +24,12 @@ def delete(client, draft, *, key=None, version=None):
 
 
 def error_code(response):
+    """Extract the structured application error code from a response."""
     return response.json()['error']['code']
 
 
 def stored(kind):
+    """Return unpacked persisted records of one kind from the isolated database."""
     from app.models import Record, Session
     from app.service import unpack
     from sqlalchemy import select
@@ -35,6 +38,7 @@ def stored(kind):
 
 
 def audits(event, resource_id):
+    """Select audit payloads matching the event and resource identifier."""
     return [value for value in stored('audit')
             if value.get('event') == event and value.get('resource_id') == resource_id]
 
@@ -82,6 +86,7 @@ def linked_draft(pilot_lab, client, *, link='recording_id', workflow='processing
 
 
 def test_delete_soft_deletes_replays_same_key_and_stays_readable(pilot):
+    """Soft-delete once, replay the same response and keep draft history readable."""
     client, _ = pilot.login()
     draft = ok(pilot.draft(client)[0])
     assert draft['state'] == 'draft' and draft['can_delete'] is True
@@ -110,6 +115,7 @@ def test_delete_soft_deletes_replays_same_key_and_stays_readable(pilot):
 
 
 def test_same_key_for_a_different_body_conflicts(pilot):
+    """Reject reuse of a deletion key with a different request body."""
     client, _ = pilot.login()
     draft = ok(pilot.draft(client)[0])
     key = uuid4().hex
@@ -119,6 +125,7 @@ def test_same_key_for_a_different_body_conflicts(pilot):
 
 
 def test_delete_rejects_stale_version_without_touching_the_row(pilot):
+    """Reject stale versions without modifying the stored draft."""
     client, _ = pilot.login()
     draft = ok(pilot.draft(client)[0])
     stale = delete(client, draft, version=draft['version'] + 1)
@@ -132,6 +139,7 @@ def test_delete_rejects_stale_version_without_touching_the_row(pilot):
 
 
 def test_deleted_draft_cannot_confirm_or_be_recreated_from_same_source(pilot):
+    """Prevent deleted drafts from being confirmed or revived by the same source."""
     client, _ = pilot.login()
     response, create_body = pilot.draft(client)
     draft = ok(response)
@@ -153,6 +161,7 @@ def test_deleted_draft_cannot_confirm_or_be_recreated_from_same_source(pilot):
 
 
 def test_confirm_response_has_can_delete_false_and_delete_then_conflicts(pilot):
+    """Remove delete capability from confirmed drafts and reject deletion."""
     allow_employee(pilot)
     client, _ = pilot.login()
     draft = ok(pilot.draft(client)[0])
@@ -166,6 +175,7 @@ def test_confirm_response_has_can_delete_false_and_delete_then_conflicts(pilot):
 
 @pytest.mark.parametrize('case', ['confirmed', 'results', 'confirmed_actions'])
 def test_delete_rejects_non_editable_lifecycle(pilot, case):
+    """Reject deletion when lifecycle or confirmation results make a draft non-editable."""
     from app import demo_mvp as m
     from app.models import Session
     with Session() as db:
@@ -186,12 +196,14 @@ def test_delete_rejects_non_editable_lifecycle(pilot, case):
 
 
 def _delegate_session(employee, monkeypatch):
+    """Grant and authenticate a synthetic delegate, returning its client and actor ID."""
     lab = employee['pilot']
     lab.identity['user_id'] = 'OTHER-SYNTHETIC-USER'
     import delegate_admin
     import sys
 
     def operator(action, version):
+        """Apply a versioned delegate operation through fixture configuration."""
         monkeypatch.setattr(delegate_admin, 'configure', lambda args: lab.cfg)
         arguments = ['delegate_admin.py', action, '--state-dir', 'unused', '--private-config', 'unused',
                      '--organization-id', 'synthetic', '--owner-scope-sha256', 'unused',
@@ -209,6 +221,7 @@ def _delegate_session(employee, monkeypatch):
 
 
 def test_delete_is_creator_only_for_owner_delegate_and_foreign_organization(employee, monkeypatch):
+    """Allow deletion only by the creator within the same organization."""
     from app import demo_mvp as m
     from app.models import Session
     from app.service import record
@@ -236,6 +249,7 @@ def test_delete_is_creator_only_for_owner_delegate_and_foreign_organization(empl
 @pytest.mark.parametrize('workflow', ['processing', 'unknown'])
 @pytest.mark.parametrize('link', ['recording_id', 'source_ref'])
 def test_delete_rejects_busy_linked_recording(employee, workflow, link):
+    """Reject deletion linked to busy or unknown work until the recording is deleted."""
     lab, owner = employee['pilot'], employee['c']
     draft, recording_id = linked_draft(lab, owner, link=link, workflow=workflow)
     assert draft['can_delete'] is False
@@ -258,6 +272,7 @@ def test_delete_rejects_busy_linked_recording(employee, workflow, link):
 
 
 def test_delete_allows_missing_or_detached_recording_and_terminal_workflows(employee):
+    """Allow deletion for missing, detached or terminal linked recordings."""
     lab, owner = employee['pilot'], employee['c']
     missing, _ = linked_draft(lab, owner, recording_exists=False)
     assert missing['can_delete'] is True
@@ -271,6 +286,7 @@ def test_delete_allows_missing_or_detached_recording_and_terminal_workflows(empl
 
 
 def test_concurrent_same_version_delete_has_exactly_one_winner(employee):
+    """Allow one concurrent same-version deletion and persist a single audit."""
     lab, owner = employee['pilot'], employee['c']
     draft = ok(lab.draft(owner)[0])
     clients = []
@@ -279,11 +295,13 @@ def test_concurrent_same_version_delete_has_exactly_one_winner(employee):
         client.cookies.update(dict(owner.cookies))
         client.headers['X-CSRF-Token'] = owner.headers['X-CSRF-Token']
         clients.append(client)
+    # Start both requests from one version so only the atomic mutation can choose a winner.
     barrier = threading.Barrier(2)
     results = []
     lock = threading.Lock()
 
     def run(index):
+        """Synchronize one delete request and append its result under the shared lock."""
         barrier.wait()
         response = delete(clients[index], draft, key='concurrent-delete-' + uuid4().hex)
         with lock:
@@ -380,10 +398,12 @@ def test_delete_fences_policy_generation_change_mid_request(pilot, monkeypatch):
     from app import demo_mvp as m, personal_auth
     client, _ = pilot.login()
     draft = ok(pilot.draft(client)[0])
+    # Inject the generation change after authentication but before the transaction commits.
     original_audit = m._audit
     original_policy = personal_auth.policy
 
     def audit_after_change(*args, **kwargs):
+        """Change policy generation after auditing to exercise the transaction's final fence."""
         result = original_audit(*args, **kwargs)
         cfg, control = original_policy()
         monkeypatch.setattr(personal_auth, 'policy',

@@ -1,12 +1,17 @@
-"""DWS v1.0.65 recorded wire contract. Separate from personal MCP/Dvi."""
+"""Validate the recorded DWS v1.0.65 wire contract for the signed read bridge.
+This contract is separate from personal MCP/Dvi and rejects incomplete results.
+Provider timestamps and exhausted pagination do not prove recording time or meaning.
+"""
 from app.bridge_protocol import BridgeError
 
 
 def integer(value, lo, hi):
+    """Return whether the value is an integer, excluding booleans, within the bounds."""
     return type(value) is int and lo <= value <= hi
 
 
 def basic_result(value, resource_id, expected=None):
+    """Validate source-bound metadata and return its conservative local projection."""
     if type(value) is not dict:
         raise BridgeError('DWS_RESPONSE_INVALID')
     if 'ok' in value or 'outcome' in value:
@@ -32,12 +37,14 @@ def basic_result(value, resource_id, expected=None):
     start = data.get('startTime')
     if start is not None and not integer(start, 0, 4102444800000):
         raise BridgeError('DWS_METADATA_INVALID')
+    # Preserve provider timing as metadata without treating it as verified recording time.
     return {'resource_id': resource_id, 'title': data['title'], 'source_url': data['url'],
             'duration_ms': data['duration'], 'provider_start_time_ms': start,
             'recorded_at': None, 'recording_time_verified': False}
 
 
 def transcript_result(value, resource_id):
+    """Require exhausted, consistent pagination and return bounded joined paragraph text."""
     if type(value) is not dict or value.get('ok') is not True or value.get('outcome') != 'success':
         raise BridgeError('DWS_TRANSCRIPT_FAILED')
     data = value.get('data'); meta = value.get('meta')
@@ -50,6 +57,7 @@ def transcript_result(value, resource_id):
         raise BridgeError('DWS_TRANSCRIPT_INCOMPLETE')
     if type(pagination) is not dict or pagination.get('endpoint_exhausted') is not True or type(pagination.get('pages')) is not int or pagination['pages'] != data['pages']:
         raise BridgeError('DWS_TRANSCRIPT_INCOMPLETE')
+    # A leftover cursor contradicts an exhausted transcript, even if complete is true.
     if any(pagination.get(k) not in (None, '') for k in ('next_token', 'nextToken', 'cursor')):
         raise BridgeError('DWS_TRANSCRIPT_INCOMPLETE')
     if value.get('partial') or value.get('failures') or data.get('failures'):

@@ -1,13 +1,17 @@
-"""Private, fail-closed owner policy. No credentials in public configuration."""
+"""Private, fail-closed owner policy shared by personal authentication and state tools.
+Validate private configuration, bind activation to its digest and permanently fence revocations.
+A short filesystem gate serializes authorization changes against business commits.
+Credentials never belong in public configuration; provider I/O stays outside the gate."""
 from app import platform_fs as pfs
 import hashlib,ipaddress,json,os,re,stat
 from pathlib import Path
 from urllib.parse import urlsplit
 
 FEATURES={'manual_text':True,'simulated_tasks':True,'browser_recording':True,'recording':True,'recording_management':True,'external_capture_pairing':False,'audio_upload':True,'external_audio_upload':False,'asr':False,'read_review':False,'enterprise_directory':False,'external_notifications':False,'fixture':False,'internal_attention_notifications':True,'person_selection':True,'assignable_employees':True,'recipient_selection':True}
-class PolicyError(ValueError):pass
+class PolicyError(ValueError):"""Report invalid private configuration, revoked policy or an unavailable authorization gate.""";pass
 
 def private_bytes(path,limit=16384):
+    """Read a bounded absolute private regular file while rejecting symbolic-link paths."""
     path=Path(path)
     if not path.is_absolute() or any(p.is_symlink() for p in (path,*path.parents)):raise PolicyError('AUTH_NOT_CONFIGURED')
     with os.fdopen(os.open(path,os.O_RDONLY|pfs.NOFOLLOW),'rb') as stream:
@@ -18,9 +22,12 @@ def private_bytes(path,limit=16384):
     return raw
 
 def decode(raw):
+    """Decode policy JSON while rejecting duplicate object keys and malformed input."""
     def pairs(items):
+        """Build one JSON object, rejecting repeated keys instead of silently overriding them."""
         out={}
         for k,v in items:
+            # Duplicate policy keys must not let parsers disagree about the approved value.
             if k in out:raise PolicyError('AUTH_NOT_CONFIGURED')
             out[k]=v
         return out
@@ -28,11 +35,13 @@ def decode(raw):
     except (ValueError,TypeError):raise PolicyError('AUTH_NOT_CONFIGURED') from None
 
 def secret(cfg):
+    """Read and validate the private app secret without exposing it in public settings."""
     value=private_bytes(cfg['app_secret_file'],4096).decode().strip()
     if not value or len(value)>2048:raise PolicyError('AUTH_NOT_CONFIGURED')
     return value
 
 def configuration(path,*,verify_secret=True):
+    """Validate exact private settings and return them with a configuration-and-secret digest."""
     raw=private_bytes(path);cfg=decode(raw)
     keys={'version','enabled','organization_id','owner_user_id','client_id','app_secret_file','app_corp_binding_ref','owner_identity_binding_ref','public_origin','display_name','session_seconds','trusted_proxy_ips'}
     if type(cfg) is not dict or set(cfg)!=keys or type(cfg['version']) is not int or cfg['version']!=1 or cfg['enabled'] is not True:raise PolicyError('AUTH_NOT_CONFIGURED')
@@ -55,9 +64,12 @@ def configuration(path,*,verify_secret=True):
     value=secret(cfg) if verify_secret else None
     return cfg,hashlib.sha256(raw+(b'\0'+hashlib.sha256(value.encode()).digest() if value is not None else b'')).hexdigest()
 
-def scope_hash(cfg):return hashlib.sha256(json.dumps([cfg['organization_id'],cfg['owner_user_id'],cfg['client_id']],ensure_ascii=False,separators=(',',':')).encode()).hexdigest()
+def scope_hash(cfg):
+    """Hash the organization, owner and app identifiers into a stable identity scope."""
+    return hashlib.sha256(json.dumps([cfg['organization_id'],cfg['owner_user_id'],cfg['client_id']],ensure_ascii=False,separators=(',',':')).encode()).hexdigest()
 
 def fence(state,generation):
+    """Create the generation's durable revocation marker idempotently."""
     if type(generation) is not str or not re.fullmatch('[a-f0-9]{32}',generation):raise PolicyError('AUTH_NOT_CONFIGURED')
     p=Path(state)/'config'/('personal-revoked-'+generation+'.json')
     try:
@@ -66,6 +78,7 @@ def fence(state,generation):
     except FileExistsError:pass
 
 def active(state,path):
+    """Return matching active policy and configuration, permanently fencing changed credentials."""
     policy=decode(private_bytes(Path(state)/'config/personal-policy.json'))
     keys={'version','generation','configuration_sha256','owner_scope_sha256','instance_id'}
     if type(policy) is not dict or set(policy)!=keys or policy['version']!=1 or type(policy['generation']) is not str or not re.fullmatch('[a-f0-9]{32}',policy['generation']):raise PolicyError('AUTH_NOT_CONFIGURED')
@@ -73,6 +86,7 @@ def active(state,path):
     try:cfg,digest=configuration(path)
     except (PolicyError,OSError,ValueError,TypeError):
         fence(state,policy['generation']);raise PolicyError('PILOT_STOPPED') from None
+    # Once configuration drifts, restoring old bytes must not revive the fenced generation.
     if policy['configuration_sha256']!=digest or policy['owner_scope_sha256']!=scope_hash(cfg):
         fence(state,policy['generation']);raise PolicyError('PILOT_STOPPED')
     return cfg,policy
@@ -85,6 +99,7 @@ import time
 
 @contextmanager
 def authorization_commit(state):
+    """Hold a bounded filesystem gate around authorization-sensitive commits or policy changes."""
     root=Path(state)
     if not root.is_absolute() or any(p.is_symlink() for p in (root,*root.parents)):raise PolicyError('AUTHORIZATION_COMMIT_BUSY')
     config=root/'config'
@@ -100,7 +115,9 @@ def authorization_commit(state):
     finally:gate.rmdir()
 
 def serialized_authorization(function):
+    """Decorate a state operation so it runs under the authorization commit gate."""
     @wraps(function)
     def wrapped(state,*args,**kwargs):
+        """Invoke the decorated state operation while holding its authorization gate."""
         with authorization_commit(state):return function(state,*args,**kwargs)
     return wrapped

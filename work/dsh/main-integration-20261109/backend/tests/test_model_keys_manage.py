@@ -1,4 +1,7 @@
-"""Synthetic v2 key lifecycle; all provider probes use MockTransport."""
+"""Synthetic v2 key lifecycle; all provider probes use MockTransport.
+Test admin_model key management and model_settings schema migration.
+Synthetic settings directories, admin sessions, and MockTransport probes protect secret redaction, provider binding, and locked version checks.
+"""
 import hashlib
 import json
 
@@ -12,6 +15,7 @@ from test_admin_password_login import configured, login  # noqa: F401
 
 @pytest.fixture
 def managed(pilot, tmp_path, monkeypatch):
+    """Prepare isolated model settings, admin permission, and a recording mock probe."""
     lab = setup_switch(pilot, tmp_path, monkeypatch)
     grant(pilot)
     lab['probes'] = mock_probe(monkeypatch)
@@ -19,6 +23,7 @@ def managed(pilot, tmp_path, monkeypatch):
 
 
 def test_two_keys_selection_snapshot_status_and_redaction(managed):
+    """Switch between stored keys while keeping snapshots current and public responses secret-free."""
     from app import model_settings
     c = managed['c']; c.headers['Content-Type'] = 'application/json'
     first = c.get(A).json()['keys'][0]['id']
@@ -41,6 +46,7 @@ def test_two_keys_selection_snapshot_status_and_redaction(managed):
 
 @pytest.mark.parametrize('name', ['', '   ', 'x' * 31, ' SECOND '])
 def test_rename_validation_and_success(managed, name):
+    """Reject invalid or duplicate names and audit a trimmed rename without probing again."""
     from app import model_settings
     c = managed['c']; c.headers['Content-Type'] = 'application/json'
     first = c.get(A).json()['keys'][0]['id']
@@ -60,6 +66,7 @@ def test_rename_validation_and_success(managed, name):
 
 
 def test_delete_in_use_unused_stale_and_not_found(managed):
+    """Protect the active key and distinguish successful removal, stale versions, and missing keys."""
     from app import model_settings
     c = managed['c']; c.headers['Content-Type'] = 'application/json'; first = c.get(A).json()['active']['key_id']
     response = c.delete(A + '/keys/' + first, params={'version': 1})
@@ -82,6 +89,7 @@ def test_delete_in_use_unused_stale_and_not_found(managed):
 
 
 def test_legacy_immutable(pilot, tmp_path, monkeypatch):
+    """Refuse rename and deletion of the unsaved legacy key without creating settings."""
     lab = setup_switch(pilot, tmp_path, monkeypatch, activate=True); grant(pilot)
     c = lab['c']; c.headers['Content-Type'] = 'application/json'
     assert c.get(A).json()['keys'][0]['id'] == 'legacy'
@@ -92,6 +100,7 @@ def test_legacy_immutable(pilot, tmp_path, monkeypatch):
 
 
 def test_v1_read_migrates_stably_and_next_save_writes_v2(tmp_path, monkeypatch):
+    """Migrate v1 settings deterministically in memory and write v2 only on a later save."""
     from app import model_settings
     folder = configure(tmp_path, monkeypatch)
     value = json.loads((folder / 'settings.json').read_text())
@@ -105,12 +114,14 @@ def test_v1_read_migrates_stably_and_next_save_writes_v2(tmp_path, monkeypatch):
     assert migrated['schema_version'] == 2 and migrated == model_settings.load()
     assert migrated['active']['key_id'] == 'k_' + hashlib.sha256(b'qwen').hexdigest()[:12]
     assert migrated['keys'][0]['name'] == '默认' and migrated['audit'][0]['action'] == 'activate'
+    # Reading may project v1 data into v2, but must not rewrite secrets on disk.
     assert file.read_bytes() == before and model_settings.snapshot(None)['key'] == KEY
     migrated['version'] += 1; model_settings.save(migrated, expected_version=1)
     assert json.loads(file.read_text()) == migrated
 
 
 def test_limit_twenty_and_new_name_validation(managed):
+    """Cap stored keys at twenty and reject invalid names before additional probes."""
     c = managed['c']; c.headers['Content-Type'] = 'application/json'
     for version in range(1, 20):
         response = c.post(A + '/activate', json=body(version=version, key_name=f'Key {version}'))
@@ -123,6 +134,7 @@ def test_limit_twenty_and_new_name_validation(managed):
 
 
 def test_selection_must_match_provider(managed):
+    """Reject missing or cross-provider key selections without probing."""
     c = managed['c']; c.headers['Content-Type'] = 'application/json'; first = c.get(A).json()['active']['key_id']
     for payload, code in [(body(version=1, api_key=''), 'MODEL_KEY_INVALID'),
                           (body(version=1, api_key='', key_id='k_' + '0' * 12), 'MODEL_KEY_NOT_FOUND'),
@@ -133,6 +145,7 @@ def test_selection_must_match_provider(managed):
 
 
 def test_patch_delete_admin_csrf_and_password_session(configured, tmp_path, monkeypatch):
+    """Require an authenticated admin password session and CSRF for key mutations."""
     from app.personal_auth import allowed
     pilot, _ = configured; configure(tmp_path, monkeypatch)
     c = pilot.client(); key_id = 'k_' + hashlib.sha256(b'qwen').hexdigest()[:12]
@@ -154,11 +167,14 @@ def test_patch_delete_admin_csrf_and_password_session(configured, tmp_path, monk
 
 
 def test_manage_rechecks_version_inside_save_lock(managed, monkeypatch):
+    """Reject stale rename and delete operations after an intervening locked save."""
     from app import model_settings
     c = managed['c']; c.headers['Content-Type'] = 'application/json'; first = c.get(A).json()['active']['key_id']
     assert c.post(A + '/activate', json=body(version=1)).status_code == 200
     original = model_settings.save
+    # Inject the race at save time so the write lock must enforce the version again.
     def concurrent_save(value, *, expected_version):
+        """Commit a competing version before attempting the caller's stale save."""
         current = model_settings.load(); current['version'] += 1
         original(current, expected_version=expected_version)
         original(value, expected_version=expected_version)

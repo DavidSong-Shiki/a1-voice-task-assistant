@@ -1,4 +1,6 @@
-"""One owner, one outbox, and an explicit cutover for the robot transport."""
+"""Robot direct-message transport for the owner-bound push outbox and sender.
+Channel changes require an explicit daily-policy cutover with a new channel epoch.
+Keep one outbox and preserve unknown-result semantics across both transports."""
 import hashlib
 import json
 import re
@@ -26,6 +28,7 @@ REJECTED_CODES = {
 
 
 def selection(db):
+    """Return the validated notice channel, cutover epoch and robot binding from control."""
     from app.owner_push_daily import control
 
     _, value = control(db)
@@ -47,6 +50,7 @@ def selection(db):
 
 
 def robot_config():
+    """Validate private robot configuration against the active owner and app binding."""
     cfg, ctl, scope, _ = context()
     try:
         data = decode(private_bytes(m.settings.state_dir / 'config/owner-robot.json'))
@@ -67,6 +71,7 @@ def robot_config():
 
 
 def switch(channel):
+    """Explicitly change channel under the sender lock after refusing unresolved sending claims."""
     from app.owner_push import policy
     from app.owner_push_daily import approved, assert_owner_not_halted
     from app.owner_push_lock import sender_lock
@@ -89,6 +94,7 @@ def switch(channel):
         binding = robot_config()[1] if channel == ROBOT else None
         if channel == before and binding == prior_binding:
             return {'channel': channel, 'channel_epoch': epoch, 'state': 'already_selected'}
+        # A new epoch fences queued events from the previous channel or robot binding.
         epoch = m.uid()
         value.update(notice_channel=channel, notice_channel_epoch=epoch,
                      notice_robot_binding=binding, notice_channel_changed_at=now())
@@ -105,12 +111,9 @@ def switch(channel):
 
 
 def microapp_url(cfg, grant, page_url):
-    """Open robot cards in the bound enterprise H5 app, retaining the task route.
-
-    Robot chats do not supply a micro-app context for ordinary HTTPS links.
-    Encode the entire inner URL once so its query reaches the app unchanged.
-    Only trusted, policy-bound configuration supplies the enterprise/app IDs.
-    """
+    """Open robot cards in the bound H5 app; ordinary HTTPS links lack robot-chat app context.
+    Encode the full inner URL once to preserve its task route and query.
+    Enterprise and app IDs must come only from trusted, policy-bound configuration."""
     agent_id = grant.get('agent_id')
     corp_id = cfg.get('organization_id')
     if (type(agent_id) is not int or not 0 < agent_id < 2**63
@@ -126,6 +129,7 @@ def microapp_url(cfg, grant, page_url):
 
 
 def robot_payload(cfg, grant, event, code):
+    """Convert the validated work card into a single-recipient robot payload and H5 link."""
     work = wire_payload(cfg, grant, event)
     card = work['msg']['action_card']
     return {'robotCode': code, 'userIds': [work['userid_list']], 'msgKey': 'sampleActionCard',
@@ -135,15 +139,19 @@ def robot_payload(cfg, grant, event, code):
 
 
 class RobotNotice(DingTalkNotice):
+    """Implement guarded robot sends and exact receipt queries using the shared app token."""
     def __init__(self, code, *, transport=None):
+        """Store the bound robot code and optional HTTP transport."""
         super().__init__(transport=transport)
         self.code = code
 
     def client(self):
+        """Create a bounded HTTP client with redirects, environment proxies and retries disabled."""
         return httpx.AsyncClient(transport=self.transport or httpx.AsyncHTTPTransport(retries=0),
                                  timeout=8, follow_redirects=False, trust_env=False)
 
     async def send(self, cfg, grant, event, guard):
+        """Send one robot card and return its query key, preserving ambiguous outcomes as unknown."""
         data = robot_payload(cfg, grant, event, self.code)
         async with self.client() as client:
             token = await self.client_token(client, cfg)
@@ -162,6 +170,7 @@ class RobotNotice(DingTalkNotice):
             raise PushError('SEND_RESULT_UNKNOWN')
         if any(items and items != [owner] for items in failures):
             raise PushError('SEND_RESULT_UNKNOWN')
+        # A query key plus reported failure is ambiguous, so it cannot prove no send.
         if any(failures):
             if key:
                 raise PushError('SEND_RESULT_UNKNOWN')
@@ -171,6 +180,7 @@ class RobotNotice(DingTalkNotice):
         return key
 
     async def query(self, cfg, grant, key, guard=lambda: None):
+        """Query the exact robot receipt key and recognize only the intended recipient's read state."""
         async with self.client() as client:
             token = await self.client_token(client, cfg)
             guard()

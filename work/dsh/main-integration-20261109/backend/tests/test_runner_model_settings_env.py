@@ -1,4 +1,7 @@
-"""Runner environment boundary; no server, real state, or external writes."""
+"""Test the personal runner environment boundary for model-settings storage.
+Temporary state and fake app/server modules avoid real state, serving, and external writes.
+Only an absolute settings directory outside business state may survive environment pruning.
+"""
 from contextlib import nullcontext
 import importlib.util
 import os
@@ -14,6 +17,7 @@ import pytest
     ('state', 2), ('state-child', 2),
 ])
 def test_runner_model_settings_env(tmp_path, monkeypatch, settings_case, expected):
+    """Keep valid external absolute settings paths and block invalid paths before serving."""
     root = Path(__file__).resolve().parents[1]
     monkeypatch.setattr(sys, 'path', sys.path.copy())
     spec = importlib.util.spec_from_file_location('runner_model_settings_test', root / 'personal_runner.py')
@@ -50,6 +54,7 @@ def test_runner_model_settings_env(tmp_path, monkeypatch, settings_case, expecte
     built, served = [], []
     application = object()
     def build_app(**kwargs):
+        """Capture the pruned environment and return the inert fixture application."""
         built.append(dict(os.environ))
         return application
 
@@ -58,6 +63,7 @@ def test_runner_model_settings_env(tmp_path, monkeypatch, settings_case, expecte
     server = ModuleType('uvicorn')
     server.run = lambda app, **kwargs: served.append(app)
     monkeypatch.setitem(sys.modules, 'app.demo_mvp', demo)
+    # Use an inert server to inspect startup environment pruning without opening a listener.
     monkeypatch.setitem(sys.modules, 'uvicorn', server)
 
     assert runner.main() == expected

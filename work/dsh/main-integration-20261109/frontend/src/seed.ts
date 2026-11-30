@@ -1,3 +1,7 @@
+/**
+ * Supplies synthetic people, tasks, drafts, and notices for local workbench demonstrations.
+ * The demo model extends these records; identifiers and sample dates are fixture data.
+ */
 export type Status='open'|'in_progress'|'awaiting_acceptance'|'completed'|'returned'|'deferred';
 export type Kind='执行任务'|'请求汇报'|'请求确认'|'查询';
 export type Person={id:string,name:string,dept:string,job:string};
@@ -5,7 +9,9 @@ export type Task={id:string,title:string,person:string,kind:Kind,status:Status,d
 export type Draft={id:string,text:string,actions:Action[],source:string};
 export type Action={title:string,person:string,kind:Kind,due:string,linked:string};
 export type Notice={id:string,title:string,text:string,task?:string,read:boolean,category:string};
+/** Synthetic directory entries shared by the demo task fixtures. */
 export const people:Person[]=[{id:'p1',name:'林知远',dept:'运维部',job:'设备运维'},{id:'p2',name:'陈悦',dept:'工程部',job:'项目工程师'},{id:'p3',name:'周明',dept:'运维部',job:'现场负责人'},{id:'p4',name:'许安',dept:'综合部',job:'行政协调'}];
+/** Fixed scenarios covering active, completed, returned, and deferred demo tasks. */
 export const initialTasks:Task[]=[
 {id:'A1-1024',title:'完成 B 区配电设备巡检',person:'p1',kind:'执行任务',status:'awaiting_acceptance',due:'2026-11-08T18:00',progress:100,description:'完成 B 区配电设备例行巡检，重点核对接线、温升与告警记录，提交检查清单及现场照片。',events:['09:20 · 你通过语音发起任务','09:28 · 林知远已接收','14:30 · 已提交成果，等待你验收'],result:'已完成 12 台设备检查。运行正常，2 处标签已补齐。巡检清单已提交，请验收。',files:['B区巡检清单.pdf','配电柜现场照片.jpg'],source:'今天 09:20 的语音指令'},
 {id:'A1-1023',title:'协调冷却系统检修窗口',person:'p2',kind:'执行任务',status:'in_progress',due:'2026-11-07T17:00',progress:60,description:'与现场确认检修时间和影响范围，在检修前完成人员协调及通知。',blocked:true,events:['昨天 10:10 · 你发起任务','昨天 11:00 · 陈悦已接收','今天 10:40 · 等待供应商确认备件到货时间'],files:[],source:'文字指令'},

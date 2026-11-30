@@ -1,4 +1,7 @@
-"""Only fake native identities, directory and transport are used."""
+"""Check delegate isolation, recording confirmation and role-routed notices.
+Employee/pilot fixtures use only fake native identities, directory and transport.
+Ownership and revocation must be rechecked at provider/send boundaries;
+delegated audio requires manual confirmation rather than model dispatch."""
 from uuid import uuid4
 
 from test_employee_owner import employee, acknowledge, body
@@ -11,6 +14,7 @@ E = '/api/v1/employee'
 
 
 def test_delegate_isolation_assignment_receipt_and_revoke(employee, monkeypatch):
+    """Isolate delegate work, route receipts and revoke access when the grant changes."""
     from app import demo_mvp as m
     from app.delegate_grant import actor_id
     from app.models import Record
@@ -25,6 +29,7 @@ def test_delegate_isolation_assignment_receipt_and_revoke(employee, monkeypatch)
     identifier = actor_id(lab.cfg['organization_id'], native)
 
     def sign_in(code):
+        """Attempt fake native login and return the client and raw authentication response."""
         client, cfg = lab.bootstrap()
         response = client.post('/api/v1/auth/dingtalk', json={'code':code,'login_nonce':cfg['login_nonce']})
         return client,response
@@ -32,6 +37,7 @@ def test_delegate_isolation_assignment_receipt_and_revoke(employee, monkeypatch)
     import sys
     import delegate_admin
     def operator(action,version):
+        """Run grant or revoke through the admin entrypoint against fixture configuration."""
         monkeypatch.setattr(delegate_admin,'configure',lambda args:lab.cfg)
         arguments=['delegate_admin.py',action,'--state-dir','unused','--private-config','unused',
                    '--organization-id','synthetic','--owner-scope-sha256','unused',
@@ -103,6 +109,7 @@ def test_delegate_isolation_assignment_receipt_and_revoke(employee, monkeypatch)
     from app import owner_push
     from test_owner_dual_push import adapter
     import asyncio
+    # Revoke between token acquisition and delivery to exercise the final authorization fence.
     sender, calls = adapter(employee,on_token=lambda:operator('revoke',1))
     with m.Session() as db:
         notices = [unpack(row) for row in db.scalars(select(Record).where(Record.kind=='mvp_notice'))]
@@ -124,6 +131,7 @@ def test_delegate_isolation_assignment_receipt_and_revoke(employee, monkeypatch)
     latest=ok(owner.get(E+'/tasks/'+task_id))
     assert ok(owner.post(E+'/tasks/'+task_id+'/progress',json=body(latest,progress_percent=30)))['progress_percent']==30
     operator('grant',2)
+    # A fresh grant cannot revive a session bound to the revoked grant generation.
     assert delegate.get(L+'/tasks/'+task_id).status_code == 401
     regranted, response = sign_in('after-regrant')
     assert response.status_code == 200
@@ -131,6 +139,7 @@ def test_delegate_isolation_assignment_receipt_and_revoke(employee, monkeypatch)
 
 
 def test_delegate_recording_runs_local_asr_without_model_and_rechecks_revoke(employee):
+    """Use local ASR with manual confirmation and discard results after grant revocation."""
     from app import demo_mvp as m
     from app.delegate_grant import actor_id, lookup
     from app.models import Record
@@ -149,6 +158,7 @@ def test_delegate_recording_runs_local_asr_without_model_and_rechecks_revoke(emp
     revoke = False
 
     async def transcribe(value):
+        """Return fake local ASR output, optionally revoking the delegate during transcription."""
         calls.append(value['recording_id'])
         if revoke:
             with m.Session() as db:
@@ -158,6 +168,7 @@ def test_delegate_recording_runs_local_asr_without_model_and_rechecks_revoke(emp
         return {'text':text,'audio_sha256':value['audio_sha256'],'completeness':'full','evidence_kind':'local_asr'}
 
     async def analyzer(_):
+        """Fail if delegated audio reaches the model analyzer boundary."""
         raise AssertionError('delegated audio must not be forwarded to an analyzer')
 
     lab.app=m.build_app(instance_id=m.settings.instance_id,personal_code_resolver=lab.resolver,
@@ -189,6 +200,7 @@ def test_delegate_recording_runs_local_asr_without_model_and_rechecks_revoke(emp
 
 
 def test_two_way_owner_scope_peer_employee_and_role_routed_notices(employee):
+    """Keep owner/peer views isolated and route lifecycle notices by recipient role."""
     from app import demo_mvp as m, owner_push
     from app.delegate_grant import actor_id, lookup
     from app.models import Record
@@ -273,6 +285,7 @@ def test_two_way_owner_scope_peer_employee_and_role_routed_notices(employee):
         assignment_id,assignment_version=assignment.id,assignment.version
     sends=[]
     def transport(request):
+        """Simulate token, send and receipt endpoints while checking the intended peer recipient."""
         if request.url.path.endswith('/accessToken'):
             return httpx.Response(200,json={'accessToken':'SYNTHETIC-ONLY'})
         if request.url.path.endswith('/getsendresult'):

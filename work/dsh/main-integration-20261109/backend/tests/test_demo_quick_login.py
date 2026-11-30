@@ -1,9 +1,13 @@
-"""Explicit local-only demo entry; each case uses a fresh process and state."""
+"""Check the explicitly enabled local-only demo entry in fresh processes and state.
+Temporary trial state, generated accounts and embedded ASGI scenarios cover
+whitelists, session rotation, revocation, rate limits and private configuration.
+Options must expose no credentials, and disabling access must not revive old sessions."""
 import os
 import pytest
 import textwrap
 from test_auth_independent_platform import prepare_state,invoke,SETUP
 
+# Embedded functions run only in isolated children; keep their fixture strings unchanged.
 HELPER='''
 OPTIONS='/api/v1/trial/auth/demo-options';QUICK='/api/v1/trial/auth/demo-login'
 def demo_config(enabled=True,subjects=('leader','employee-a')):
@@ -16,12 +20,14 @@ async def options(c):
  r=await c.get(OPTIONS);assert r.status_code==200;return r.json()['options']
 '''
 def run(tmp_path,body):
+ """Run an embedded demo scenario in fresh state and require its completion marker."""
  root=prepare_state(tmp_path)
  result=invoke(['-c',SETUP.replace('__STATE__',repr(str(root)))+'\n'+HELPER+'\nasync def test():\n'+textwrap.indent(textwrap.dedent(body),' ')+'\nasyncio.run(test())\nprint("SCENARIO_EXECUTED")\n'])
  assert 'SCENARIO_EXECUTED' in result
 
 @pytest.mark.skipif(os.name == 'nt', reason='依赖未纳入 git 的旧 bridge/runner 脚本（import fcntl），用户 2026-11-24 决定 Windows 跳过')
 def test_default_off_password_preserved(tmp_path):
+ """Keep demo routes disabled by default while preserving password login."""
  run(tmp_path,'''
  c=await client();assert (await c.get(OPTIONS)).status_code==404
  assert (await c.post(QUICK,json={'option_id':'not-a-person-00000'})).status_code==404
@@ -31,6 +37,7 @@ def test_default_off_password_preserved(tmp_path):
 
 @pytest.mark.skipif(os.name == 'nt', reason='依赖未纳入 git 的旧 bridge/runner 脚本（import fcntl），用户 2026-11-24 决定 Windows 跳过')
 def test_explicit_whitelist_public_projection_and_real_session(tmp_path):
+ """Expose only public whitelisted options and issue a real restricted session."""
  run(tmp_path,'''
  demo_config();c=await client();items=await options(c);assert len(items)==2
  for item in items:assert set(item)=={'option_id','name','department','role'}
@@ -46,6 +53,7 @@ def test_explicit_whitelist_public_projection_and_real_session(tmp_path):
 
 @pytest.mark.skipif(os.name == 'nt', reason='依赖未纳入 git 的旧 bridge/runner 脚本（import fcntl），用户 2026-11-24 决定 Windows 跳过')
 def test_no_arbitrary_subject_role_or_account_uuid(tmp_path):
+ """Reject arbitrary identities, roles, account row IDs and untrusted origins."""
  run(tmp_path,'''
  demo_config();c=await client();items=await options(c)
  assert (await c.post(QUICK,json={'option_id':'employee-a','role':'leader'})).status_code==422
@@ -61,6 +69,7 @@ def test_no_arbitrary_subject_role_or_account_uuid(tmp_path):
 
 @pytest.mark.skipif(os.name == 'nt', reason='依赖未纳入 git 的旧 bridge/runner 脚本（import fcntl），用户 2026-11-24 决定 Windows 跳过')
 def test_rotation_logout_and_session_csrf(tmp_path):
+ """Rotate sessions on demo login and enforce CSRF and logout revocation."""
  run(tmp_path,'''
  demo_config();c=await client('employee-a');old=c.cookies.get('a1_trial_session');items=await options(c);leader=next(x for x in items if x['role']=='leader')
  r=await c.post(QUICK,json={'option_id':leader['option_id']});assert r.status_code==200;c.headers['X-CSRF-Token']=r.json()['csrf_token']
@@ -73,6 +82,7 @@ def test_rotation_logout_and_session_csrf(tmp_path):
 
 @pytest.mark.skipif(os.name == 'nt', reason='依赖未纳入 git 的旧 bridge/runner 脚本（import fcntl），用户 2026-11-24 决定 Windows 跳过')
 def test_disable_reenable_no_revival_password_unaffected(tmp_path):
+ """Revoke demo sessions permanently on disable without affecting password sessions."""
  run(tmp_path,'''
  demo_config();c=await client();item=(await options(c))[0];r=await c.post(QUICK,json={'option_id':item['option_id']});assert r.status_code==200
  password=await client('employee-a');demo_config(False)
@@ -83,6 +93,7 @@ def test_disable_reenable_no_revival_password_unaffected(tmp_path):
 
 @pytest.mark.skipif(os.name == 'nt', reason='依赖未纳入 git 的旧 bridge/runner 脚本（import fcntl），用户 2026-11-24 决定 Windows 跳过')
 def test_whitelist_removal_and_account_disable(tmp_path):
+ """Revoke sessions when subjects leave the whitelist or accounts are disabled."""
  run(tmp_path,'''
  demo_config();c=await client();leader=next(x for x in await options(c) if x['role']=='leader');assert (await c.post(QUICK,json={'option_id':leader['option_id']})).status_code==200
  demo_config(subjects=('employee-a',));assert (await c.get(P+'/session')).status_code==401
@@ -93,6 +104,7 @@ def test_whitelist_removal_and_account_disable(tmp_path):
 
 @pytest.mark.skipif(os.name == 'nt', reason='依赖未纳入 git 的旧 bridge/runner 脚本（import fcntl），用户 2026-11-24 决定 Windows 跳过')
 def test_bad_or_copied_configuration_fails_closed(tmp_path):
+ """Fail closed for malformed, copied, insecure or non-local demo configuration."""
  run(tmp_path,'''
  demo_config();c=await client();path=root/'config/demo-quick-login.json';original=path.read_text()
  for mutation in ['{broken',original.replace(manifest['instance_id'],'different-instance')]:
@@ -105,6 +117,7 @@ def test_bad_or_copied_configuration_fails_closed(tmp_path):
 
 @pytest.mark.skipif(os.name == 'nt', reason='依赖未纳入 git 的旧 bridge/runner 脚本（import fcntl），用户 2026-11-24 决定 Windows 跳过')
 def test_invalid_option_rate_limit_and_audit(tmp_path):
+ """Throttle invalid demo options and audit failures within the accepted budget."""
  run(tmp_path,'''
  demo_config();c=await client()
  statuses=[(await c.post(QUICK,json={'option_id':'not-an-option-000000'})).status_code for _ in range(31)]
@@ -118,6 +131,7 @@ def test_invalid_option_rate_limit_and_audit(tmp_path):
 
 @pytest.mark.skipif(os.name == 'nt', reason='依赖未纳入 git 的旧 bridge/runner 脚本（import fcntl），用户 2026-11-24 决定 Windows 跳过')
 def test_demo_rejects_non_demo_identity_even_after_session_created(tmp_path):
+ """Reject demo sessions and reconfiguration after an account loses demo identity status."""
  run(tmp_path,'''
  demo_config();c=await client();leader=next(x for x in await options(c) if x['role']=='leader');assert (await c.post(QUICK,json={'option_id':leader['option_id']})).status_code==200
  from app.models import Session,Record

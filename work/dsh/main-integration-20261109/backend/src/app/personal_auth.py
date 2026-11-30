@@ -1,4 +1,7 @@
-"""Owner and explicitly delegated native H5 sessions. Never authenticates a trial cookie or identity header."""
+"""Native H5 sessions for the owner, explicitly delegated actors and directory members.
+Installed on the personal FastAPI app to gate requests and expose login and session routes.
+Bind sessions to instance and authorization generation, with CSRF and replay protection.
+Never authenticate a trial cookie or an identity supplied in a request header."""
 import hashlib,json,os,re,secrets
 from datetime import datetime,timedelta,timezone
 from pathlib import Path
@@ -14,10 +17,17 @@ from app.personal_policy import active,PolicyError,FEATURES
 from app.personal_identity import NativeIdentity,IdentityError
 
 SESSION='__Host-a1_personal_session';CSRF='__Host-a1_personal_csrf';LOGIN='__Host-a1_personal_login'
-def sha(value):return hashlib.sha256(value.encode()).hexdigest()
-def stamp(seconds=0):return (datetime.now(timezone.utc)+timedelta(seconds=seconds)).isoformat()
-def fail(code,status=401):m.fail(code,status)
+def sha(value):
+    """Return the SHA-256 hex digest of a string for stored token and binding comparisons."""
+    return hashlib.sha256(value.encode()).hexdigest()
+def stamp(seconds=0):
+    """Return an ISO-formatted UTC timestamp offset by the requested seconds."""
+    return (datetime.now(timezone.utc)+timedelta(seconds=seconds)).isoformat()
+def fail(code,status=401):
+    """Raise the application's structured authentication or boundary error."""
+    m.fail(code,status)
 def policy():
+    """Load active private authorization and require the running instance to match."""
     try:
         cfg,p=active(settings.state_dir,os.environ['PILOT_PRIVATE_CONFIG'])
         if p['instance_id']!=settings.instance_id:raise PolicyError('AUTH_NOT_CONFIGURED')
@@ -26,6 +36,7 @@ def policy():
         fail(str(error) if isinstance(error,PolicyError) else 'AUTH_NOT_CONFIGURED',503)
 
 def user(cfg,db=None):
+    """Build the bound owner principal, optionally using verified directory display metadata."""
     actor={'id':'pilot-owner','name':cfg['display_name'],'role':'leader','department':None,
            'organization_id':m.ORG,'identity_kind':'dingtalk_personal_pilot','can_switch_to_employee':True}
     if db is None:return actor
@@ -52,12 +63,9 @@ def member_user(cfg,employee):
             'actor_binding_sha256':sha(json.dumps([cfg['organization_id'],identifier]))}
 
 def directory_member(db,cfg,identifier):
-    """Present, non-synthetic member of the bound enterprise directory, or None.
-
-    Reads the current snapshot without requiring freshness: a stale snapshot is
-    an accepted, documented delay for revocation. Directory availability never
-    falls back to a name or a request header.
-    """
+    """Return a present, non-synthetic member of the bound enterprise directory, or None.
+    The current snapshot need not be fresh, accepting a documented revocation delay.
+    Directory unavailability never falls back to names or request headers."""
     from app.enterprise_directory import current
     from app.directory_provider import DirectoryError
     try:
@@ -75,16 +83,19 @@ def directory_member(db,cfg,identifier):
     return {**employee,'department_name':names[0] if len(names)==1 else ('、'.join(names) if names else None)}
 
 def member_login_allowed(db,identifier):
+    """Return the current administrator-controlled login permission for this member."""
     from app.admin_center import login_allowed
     return login_allowed(db,identifier)
 
 def payload(cfg, actor=None):
+    """Build public session configuration and the actor's authorization binding hash."""
     from app.task_events import binding
     actor=actor or user(cfg)
     digest=actor.get('actor_binding_sha256') or binding()
     return {'mode':'personal_pilot','user':actor or user(cfg),'organization':{'id':cfg['organization_id'],'name':'企业通讯录','source':'enterprise_directory'},'features':dict(FEATURES),'external_writes_enabled':False,'actor_binding_sha256':digest}
 
 def authenticate(db,req,instance_id):
+    """Validate session, generation and CSRF, then recheck the actor's current access."""
     cfg,p=policy();token=req.cookies.get(SESSION,'')
     if not token or len(token)>256:fail('AUTH_REQUIRED')
     row=db.scalar(select(Record).where(Record.organization_id==m.ORG,Record.kind=='personal_session',Record.dedup==sha(token)))
@@ -93,6 +104,7 @@ def authenticate(db,req,instance_id):
     try:expired=datetime.fromisoformat(v['expires_at'])<=datetime.now(timezone.utc)
     except (ValueError,KeyError,TypeError):fail('AUTH_REQUIRED')
     if expired or v.get('revoked') is not False or v.get('generation')!=p['generation'] or v.get('instance_id')!=instance_id or v.get('organization_id')!=cfg['organization_id'] or v.get('owner_sha256')!=sha(cfg['owner_user_id']):fail('AUTH_REQUIRED')
+    # Mutations need both a matching double-submit token and its session-bound hash.
     if req.method not in ('GET','HEAD','OPTIONS'):
         cookie=req.cookies.get(CSRF,'');header=req.headers.get('X-CSRF-Token','')
         if not cookie or len(cookie)>256 or not secrets.compare_digest(cookie,header) or sha(cookie)!=v.get('csrf_sha256'):fail('CSRF_REQUIRED',403)
@@ -119,6 +131,7 @@ def authenticate(db,req,instance_id):
     return user(cfg,db)
 
 def delegate_user(cfg,identifier,grant,revision):
+    """Build a delegated owner principal bound to the grant revision."""
     binding=sha(json.dumps([cfg['organization_id'],identifier,revision]))
     return {**user(cfg),'id':identifier,'name':grant['name'],'display_name':grant['name'],'access_scope':'delegated_owner_recipient',
             'actor_binding_sha256':binding,'can_switch_to_employee':True}
@@ -161,6 +174,7 @@ def member_allowed(method,path):
     return False
 
 def delegate_allowed(method,path):
+    """Return whether the method and path belong to the delegated workbench surface."""
     uid=r'[a-f0-9-]{36}'
     if path=='/api/v1/leader/native-audio/config':return method=='GET'
     if re.fullmatch(r'/api/v1/leader/recordings/'+uid+r'/native-audio',path):return method=='POST'
@@ -191,10 +205,12 @@ def delegate_allowed(method,path):
 
 
 def connection(req,cfg,*,health=False):
+    """Enforce the configured host, HTTPS and same-origin request boundary."""
     peer=req.client.host if req.client else ''
     if health and peer in cfg['trusted_proxy_ips']:return
     expected=cfg['public_origin'].split('://',1)[1]
     if req.headers.get('host','').lower() not in (expected,expected+':443'):fail('HOST_REJECTED',403)
+    # Forwarded HTTPS is trusted only from the explicitly configured loopback proxies.
     secure=req.url.scheme=='https' or peer in cfg['trusted_proxy_ips'] and req.headers.get('X-Forwarded-Proto')=='https'
     if not secure:fail('HTTPS_REQUIRED',403)
     origin=req.headers.get('origin')
@@ -203,6 +219,7 @@ def connection(req,cfg,*,health=False):
     if req.method not in ('GET','HEAD','OPTIONS') and origin!=cfg['public_origin']:fail('ORIGIN_REJECTED',403)
 
 def allowed(method,path):
+    """Return whether an owner request matches the enabled personal-mode API surface."""
     if path.startswith('/api/v1/admin/'):return True
     from app.task_attachments import ROUTE
     if method=='GET' and path in ('/api/v1/leader/attachments/capabilities','/api/v1/employee/attachments/capabilities'):return True
@@ -243,11 +260,9 @@ def allowed(method,path):
     return method=='PUT' and re.fullmatch(r'/api/v1/leader/recordings/'+uid+r'/audio',path) is not None
 
 def rate(db,req,kind,maximum,*,identity=None):
-    """Fixed-window throttle. Python identity scopes a limit to a non-peer key.
-
-    A shared company NAT must not lock out the directory: the per-peer login
-    bound stays high, while the challenge and verified-identity bounds stay tight.
-    """
+    """Apply a fixed-window throttle, using identity for a non-peer key when supplied.
+    Keep the per-peer login bound high so shared company NAT does not lock out the directory;
+    challenge and verified-identity bounds remain tight."""
     peer=req.client.host if req.client else 'unknown';key=sha(kind+':'+(identity or peer));at=datetime.now(timezone.utc).timestamp()
     row=db.scalar(select(Record).where(Record.organization_id==m.ORG,Record.kind=='personal_rate',Record.dedup==key));v=unpack(row) if row else {'start':at,'count':0}
     if at-v['start']>=60:v={'start':at,'count':0}
@@ -257,17 +272,20 @@ def rate(db,req,kind,maximum,*,identity=None):
     else:m._new(db,'personal_rate',v,key)
 
 class Code(m.Strict):
+    """Validate a bounded native authorization code and its login challenge nonce."""
     code:str=Field(min_length=1,max_length=512)
     login_nonce:str=Field(min_length=16,max_length=128)
-class Empty(m.Strict):pass
+class Empty(m.Strict):"""Require a strict empty request body for logout.""";pass
 
 def install(app,*,identity_resolver=None):
+    """Install personal-mode request boundaries and login routes with an optional identity resolver."""
     native=NativeIdentity()
     resolver=identity_resolver or native.resolve
     app.state.personal_identity_is_mock=identity_resolver is not None
 
     @app.middleware('http')
     async def boundary(req,call_next):
+        """Gate connection, session and role access before handlers and add protective response headers."""
         try:
             path=req.url.path
             if path=='/':return RedirectResponse('/app/'+('?'+req.url.query if req.url.query else ''),307)
@@ -303,15 +321,19 @@ def install(app,*,identity_resolver=None):
         return response
 
     @app.get('/assets/dingtalk-sdk.js')
-    def sdk():return FileResponse(m.ROOT/'vendor/dingtalk.open.js',media_type='application/javascript')
+    def sdk():
+        """Serve the bundled DingTalk browser SDK used by the H5 login page."""
+        return FileResponse(m.ROOT/'vendor/dingtalk.open.js',media_type='application/javascript')
 
     @app.get('/healthz')
     def health(db=Depends(m.dbdep)):
+        """Check local database and policy readiness without probing native identity online."""
         db.execute(text('SELECT 1'));policy()
         return {'status':'ready','mode':'personal_pilot','external_writes_enabled':False,'identity_status':'configured_not_health_probed'}
 
     @app.get('/api/v1/auth/config')
     def bootstrap(req:Request,db=Depends(m.dbdep)):
+        """Return public login configuration and persist a short-lived cookie-bound challenge."""
         result={'mode':'personal_pilot','enabled':False,'status':'not_configured','client_id':None,'corp_id':None,'login_nonce':None,'sdk':{'url':'/assets/dingtalk-sdk.js','api':'dd.requestAuthCode','version':'3.1.0'},'session':{'csrf_cookie':CSRF},'features':dict(FEATURES)}
         try:cfg,p=policy()
         except m.HTTPException as error:
@@ -324,6 +346,7 @@ def install(app,*,identity_resolver=None):
 
     @app.post('/api/v1/auth/dingtalk')
     async def login(body:Code,req:Request,db=Depends(m.dbdep)):
+        """Consume a challenge and code once, resolve native identity and create a bound secure session."""
         cfg,p=policy();db.execute(text('BEGIN IMMEDIATE'));rate(db,req,'login',300)
         cookie=req.cookies.get(LOGIN,'')
         rate(db,req,'login-challenge',10,identity=sha(cookie) if cookie else None)
@@ -333,12 +356,14 @@ def install(app,*,identity_resolver=None):
         code_hash=sha(settings.instance_id+':'+body.code)
         if db.scalar(select(Record.id).where(Record.kind=='personal_auth_code',Record.dedup==code_hash)):fail('LOGIN_REPLAY',409)
         v['used']=True;challenge.data=json.dumps(v);challenge.version+=1
+        # Consume the challenge and code before provider I/O to prevent concurrent replay.
         m._new(db,'personal_auth_code',{'generation':p['generation'],'reserved_at':now()},code_hash);db.commit()
         try:identity=await resolver(body.code,cfg,p)
         except IdentityError as error:fail('IDENTITY_NOT_ALLOWED',403) if str(error)=='IDENTITY_NOT_ALLOWED' else fail('DINGTALK_AUTH_FAILED')
         except Exception:fail('DINGTALK_AUTH_FAILED')
         if type(identity) is not dict or identity.get('organization_id')!=cfg['organization_id']:fail('IDENTITY_NOT_ALLOWED',403)
         db.execute(text('BEGIN IMMEDIATE'));fresh,fp=policy()
+        # Identity exchange may outlive a policy change; old authority cannot create a session.
         if fp['generation']!=p['generation'] or fp['configuration_sha256']!=p['configuration_sha256']:fail('PILOT_STOPPED',503)
         native_id=identity.get('user_id')
         actor=user(fresh,db);binding={}
@@ -376,6 +401,7 @@ def install(app,*,identity_resolver=None):
 
     @app.get('/api/v1/auth/session')
     def session(req:Request,db=Depends(m.dbdep)):
+        """Return the authenticated principal, public configuration and administrator capability."""
         actor=authenticate(db,req,settings.instance_id);cfg,_=policy()
         principal=user(cfg,db) if actor['id']=='pilot-owner' else actor
         result=payload(cfg,principal)
@@ -385,6 +411,7 @@ def install(app,*,identity_resolver=None):
 
     @app.post('/api/v1/auth/logout')
     def logout(body:Empty,req:Request,db=Depends(m.dbdep)):
+        """Revoke the authenticated session and clear its session and CSRF cookies."""
         authenticate(db,req,settings.instance_id);row=db.scalar(select(Record).where(Record.kind=='personal_session',Record.dedup==sha(req.cookies[SESSION])))
         v=unpack(row);v['revoked']=True;row.data=json.dumps(v);row.version+=1;db.commit()
         response=JSONResponse({'mode':'personal_pilot','state':'logged_out'});response.delete_cookie(SESSION,secure=True,httponly=True,samesite='strict',path='/');response.delete_cookie(CSRF,secure=True,samesite='strict',path='/');return response

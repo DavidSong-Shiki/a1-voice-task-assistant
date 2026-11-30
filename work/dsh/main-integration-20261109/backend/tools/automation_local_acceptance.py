@@ -1,12 +1,12 @@
-"""One-shot isolated acceptance; not a server or production authentication mode.
-Mount this script read-only into the fixed candidate image. Synthetic identity,
-exact approved TTS audio, actual private local ASR, approved model-result replay.
-"""
+"""Run one-shot isolated acceptance inside the fixed candidate image, mounted read-only.
+Use synthetic identity, exact approved TTS audio, actual private local ASR and approved model-result replay.
+This is neither a server nor a production authentication mode; forbid paid external calls."""
 import argparse,asyncio,hashlib,json,os,sys,time
 from pathlib import Path
 SOURCE=Path('/opt/pilot');sys.path[:0]=[str(SOURCE),str(SOURCE/'src')]
 
 def main():
+ """Verify approved ASR cases, edit idempotency and record counts with synthetic identity and model replay."""
  p=argparse.ArgumentParser();p.add_argument('--evidence-root',required=True);p.add_argument('--audio-root',required=True);a=p.parse_args()
  if os.geteuid()==0:raise ValueError('NONROOT_REQUIRED')
  root=Path(a.evidence_root);audio=Path(a.audio_root)
@@ -28,14 +28,17 @@ def main():
  # Enforce a no-paid-network boundary even if future app code changes.
  original_send=httpx.AsyncClient.send
  async def local_only(self,request,*args,**kwargs):
+  """Allow only the private ASR host through the acceptance HTTP client."""
   if request.url.host!='asr.internal':raise RuntimeError('ACCEPTANCE_FORBIDS_EXTERNAL_NETWORK')
   return await original_send(self,request,*args,**kwargs)
  httpx.AsyncClient.send=local_only
+ # Return the fixed synthetic owner identity for the acceptance login.
  async def identity(*_args):return {'organization_id':cfg['organization_id'],'user_id':cfg['owner_user_id']}
  application=m.build_app(instance_id=m.settings.instance_id,personal_code_resolver=identity,recording_transcriber=LocalAsr(),recording_analyzer=replay)
  from fastapi.testclient import TestClient
  from sqlalchemy import select
  def value(response):
+  """Require HTTP success and return the decoded JSON response."""
   if response.status_code!=200:raise ValueError('HTTP_'+str(response.status_code))
   return response.json()
  result={'evidence_kind':'actual_local_asr_with_approved_synthetic_model_replay','synthetic_identity':True,'actual_phone_audio':False,'live_model_requests':0,'external_notifications':0,'cases':[]}
@@ -54,7 +57,9 @@ def main():
    result['cases'].append({'case_id':case_id,'audio_sha256':sample['audio_sha256'],'state':status,'code':detail['workflow']['code'],'resources':len(detail['dispatch']['resource_ids']),'wall_seconds':time.monotonic()-at})
   current=valid['instruction'];resource=current['resources'][0];ident=resource['resource_id'];payload={'idempotency_key':'explicit-owner-edit-once','version':valid['version'],'input_version':current['version'],'resource_versions':{v['resource_id']:v['version'] for v in current['resources']},'text':'请安装部王志明在2026年10月31日下午4点前完成合成设备复查。'};url='/api/v1/leader/recordings/'+valid['id']+'/instruction'
   updated=value(c.post(url,json=payload));assert updated['operation']=='updated' and updated['resources'][0]['resource_id']==ident
+  # A repeated key must return the same edit result without creating a second task.
   assert value(c.post(url,json=payload))==updated
+  # The same key with different content must be rejected rather than overwrite prior evidence.
   assert c.post(url,json={**payload,'text':'变更同key的合成请求'}).status_code==409
   with Session() as db:
    rows=list(db.scalars(select(Record)));counts={k:sum(r.kind==k for r in rows) for k in ('leader_recording','input','task','task_request','mvp_notice')}

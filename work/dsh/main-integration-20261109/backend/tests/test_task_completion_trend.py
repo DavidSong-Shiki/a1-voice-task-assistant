@@ -1,7 +1,9 @@
-"""Completion timestamps and the admin overview trend.
-
-Every record here is synthetic and lives in the shared temporary state or in a
-temporary SQLite file. No real task, message, recording or database is touched.
+"""Test completion timestamps, the admin overview trend and the completion backfill tool.
+The employee/admin fixtures use shared temporary state; standalone SQLite databases
+seed review/reply history and simulated concurrent updates for backfill checks.
+Every record is synthetic; no real task, message, recording or database is touched.
+Completion days use Asia/Shanghai, unknown times stay unknown, and backfill must
+preserve concurrent changes and remain idempotent.
 """
 import importlib.util
 import json
@@ -33,6 +35,7 @@ SECRET_NAME = '绝密姓名合成'
 
 
 def _stored(identifier):
+    """Return the unpacked record and current optimistic-lock version."""
     from app.demo_mvp import unpack
     from app.models import Record, Session
     with Session() as db:
@@ -50,6 +53,7 @@ def _submit(client, task):
 
 
 def _review(leader, task, decision):
+    """Submit a versioned review decision and return the successful task response."""
     return ok(leader.post(P + '/tasks/' + task['id'] + '/review', json={
         'version': task['version'], 'decision': decision, 'reason': '合成理由',
         'idempotency_key': uuid4().hex,
@@ -76,6 +80,7 @@ def _force(identifier, changes, *, created_at=None):
 
 
 def test_accept_records_completed_at(employee):
+    """Accepting a submitted task must persist its review time as completed_at."""
     client = employee['c']
     task = acknowledge(client, employee['seed']())
     submitted = _submit(client, task)
@@ -88,6 +93,7 @@ def test_accept_records_completed_at(employee):
 
 
 def test_return_records_returned_at_without_completed_at(employee):
+    """Returning a submitted task must set returned_at without marking completion."""
     client = employee['c']
     task = acknowledge(client, employee['seed']())
     submitted = _submit(client, task)
@@ -99,6 +105,7 @@ def test_return_records_returned_at_without_completed_at(employee):
 
 
 def test_resubmitted_task_completes_at_final_accept(employee):
+    """Final acceptance must set completion time while preserving the earlier return timestamp."""
     client = employee['c']
     task = acknowledge(client, employee['seed']())
     submitted = _submit(client, task)
@@ -115,6 +122,7 @@ def test_resubmitted_task_completes_at_final_accept(employee):
 
 
 def test_reply_records_completed_at_on_request(employee):
+    """A request reply must complete the request at its submission timestamp."""
     client = employee['c']
     report = ok(employee['pilot'].draft(client, text='请合成本人汇报合成进度。')[0])
     confirmed = ok(client.post(P + '/inputs/' + report['id'] + '/confirm', json={
@@ -145,6 +153,7 @@ def clean_roster(state):
 
 
 def test_trend_counts_completion_day_not_creation_day(clean_roster, admin):
+    """Overview buckets must count completion on acceptance day, separate from creation day."""
     pilot, client = admin
     task_id = make_admin_task(pilot, client)
     today = datetime.now(timezone.utc).astimezone(TZ).date()
@@ -163,10 +172,12 @@ def test_trend_counts_completion_day_not_creation_day(clean_roster, admin):
 
 
 def test_completion_buckets_by_asia_shanghai_day(clean_roster, admin):
+    """A UTC evening completion must fall on the following Shanghai calendar day."""
     pilot, client = admin
     task_id = make_admin_task(pilot, client)
     _force(task_id, {'status': 'completed', 'completed_at': '2026-11-12T16:30:00Z'},
            created_at='2026-11-12T01:00:00Z')
+    # Fix the reporting window so the previous UTC evening maps to Shanghai completion day.
     with freeze_time('2026-11-13 23:00:00+08:00', tick=True):
         frozen, _ = pilot.login()
         payload = ok(frozen.get(A + '/overview?days=2'))
@@ -177,6 +188,7 @@ def test_completion_buckets_by_asia_shanghai_day(clean_roster, admin):
 
 
 def test_completed_task_without_timestamp_is_reported_unknown(clean_roster, admin):
+    """Completed tasks without usable timestamps must increase unknown counts without daily completions."""
     pilot, client = admin
     task_id = make_admin_task(pilot, client)
     _force(task_id, {'status': 'completed'})
@@ -187,6 +199,7 @@ def test_completed_task_without_timestamp_is_reported_unknown(clean_roster, admi
 
 
 def _task_value(reviews=None, **overrides):
+    """Build a synthetic completed-task payload with optional reviews and field overrides."""
     value = {'source_kind': 'demo_mvp', 'synthetic': True, 'title': SECRET_TITLE,
              'assignee': {'id': 'employee-a', 'name': SECRET_NAME},
              'status': 'completed', 'reviews': [] if reviews is None else reviews}
@@ -195,6 +208,7 @@ def _task_value(reviews=None, **overrides):
 
 
 def _insert(engine, kind, value, *, version=1, created_at='2026-11-01T00:00:00+00:00'):
+    """Insert a synthetic record in the supplied engine and return its generated identifier."""
     from app.models import Record
     identifier = str(uuid4())
     with engine.begin() as conn:
@@ -207,6 +221,7 @@ def _insert(engine, kind, value, *, version=1, created_at='2026-11-01T00:00:00+0
 
 
 def _backfill_db(tmp_path):
+    """Create an isolated SQLite database with model tables and index triggers."""
     from app.models import Base
     from app.task_index import ensure_task_index
     path = tmp_path / 'backfill.sqlite3'
@@ -217,6 +232,7 @@ def _backfill_db(tmp_path):
 
 
 def _snapshot(engine):
+    """Return stable record identifiers, versions and JSON bytes for write-detection assertions."""
     from app.models import Record
     with engine.connect() as conn:
         rows = conn.execute(select(Record).order_by(Record.id)).all()
@@ -224,6 +240,7 @@ def _snapshot(engine):
 
 
 def _row(engine, identifier):
+    """Return decoded record data and version from an isolated database."""
     from app.models import Record
     with engine.connect() as conn:
         row = conn.execute(select(Record).where(Record.id == identifier)).one()
@@ -231,6 +248,7 @@ def _row(engine, identifier):
 
 
 def _seed_backfill(engine):
+    """Seed valid, missing, naive and excluded completion evidence; return IDs and final acceptance time."""
     first_accept = '2026-11-01T03:00:00+00:00'
     last_accept = '2026-11-02T03:00:00+00:00'
     ids = {
@@ -264,11 +282,13 @@ def _seed_backfill(engine):
 
 
 def _run_tool(path, *args):
+    """Run the completion backfill CLI against a temporary database and capture its output."""
     return subprocess.run([sys.executable, str(TOOL), '--database', str(path), *args],
                           capture_output=True, text=True)
 
 
 def test_backfill_dry_run_writes_nothing(setup, tmp_path):
+    """Dry-run must report fillable/unknown counts without changing records or exposing private fields."""
     engine, path = _backfill_db(tmp_path)
     ids, _ = _seed_backfill(engine)
     before = _snapshot(engine)
@@ -278,12 +298,14 @@ def test_backfill_dry_run_writes_nothing(setup, tmp_path):
     assert counts['mode'] == 'dry-run'
     assert (counts['completed'], counts['already'], counts['missing'],
             counts['fillable'], counts['unknown'], counts['changed']) == (7, 1, 6, 3, 3, 0)
+    # Compare both versions and serialized data to catch any dry-run database mutation.
     assert _snapshot(engine) == before
     assert SECRET_TITLE not in result.stdout + result.stderr
     assert SECRET_NAME not in result.stdout + result.stderr
 
 
 def test_backfill_apply_is_idempotent(setup, tmp_path):
+    """Apply must fill only supported completion evidence and perform no writes on a second run."""
     engine, path = _backfill_db(tmp_path)
     ids, last_accept = _seed_backfill(engine)
     first = _run_tool(path, '--apply')
@@ -310,6 +332,7 @@ def test_backfill_apply_is_idempotent(setup, tmp_path):
 
 
 def test_backfill_skips_concurrently_changed_row(setup, tmp_path, monkeypatch, capsys):
+    """Backfill must skip a version-changed record while updating the remaining eligible records."""
     engine, path = _backfill_db(tmp_path)
     _seed_backfill(engine)
     spec = importlib.util.spec_from_file_location('backfill_completed_at', TOOL)
@@ -321,12 +344,14 @@ def test_backfill_skips_concurrently_changed_row(setup, tmp_path, monkeypatch, c
     def apply_with_race(conn, updates):
         # Pick a row still missing completed_at: the seeded set also has a naive
         # value that is rewritten, so the first update is not always observable.
+        """Change one candidate's version through another connection before applying planned updates."""
         for row_id, _, _, _ in updates:
             stored = conn.execute('SELECT data FROM records WHERE id = ?', (row_id,)).fetchone()
             if 'completed_at' not in json.loads(stored[0]):
                 raced.append(row_id)
                 break
         assert raced, 'expected a fillable row without completed_at'
+        # Commit outside the backfill connection so its saved candidate version becomes stale.
         with sqlite3.connect(str(path), timeout=30, isolation_level=None) as other:
             other.execute('UPDATE records SET version = version + 1 WHERE id = ?', (raced[0],))
         return original(conn, updates)

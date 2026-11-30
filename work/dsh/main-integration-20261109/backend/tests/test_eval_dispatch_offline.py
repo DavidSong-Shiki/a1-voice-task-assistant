@@ -1,4 +1,9 @@
-"""Tool-only regression tests: synthetic data, MockTransport, no network."""
+"""Test the offline dispatch evaluation tool with synthetic text cases.
+Temporary case directories, the sample replay archive, pilot state and
+MockTransport isolate replay and simulated live-mode paths from the network.
+Archives must exclude secrets; unknown attempts must remain held on resume,
+and output preflight must reject links and input overlap.
+"""
 import asyncio
 import json
 from pathlib import Path
@@ -21,6 +26,7 @@ TEXTS = [
 
 @pytest.fixture
 def sample_options(tmp_path, monkeypatch):
+    """Create synthetic cases, directory entries and replay-mode environment options."""
     directory = tmp_path / 'cases'
     directory.mkdir()
     cases = [{'id': f'SYN{i + 1:03}', 'scenario': scenario, 'text': text,
@@ -45,11 +51,14 @@ def sample_options(tmp_path, monkeypatch):
 
 
 def test_live_transport_rejects_other_host(tmp_path):
+    """Reject foreign hosts and redirects without archiving a response."""
     async def exercise():
+        """Check host and redirect rejection over a mock client without writing an archive."""
         path = tmp_path / 'saved.jsonl'
         requests = []
 
         def provider(request):
+            """Record the allowed request and return a redirect to a foreign host."""
             requests.append(str(request.url))
             return httpx.Response(302, headers={'Location': 'https://other.invalid/'})
 
@@ -67,13 +76,16 @@ def test_live_transport_rejects_other_host(tmp_path):
 
 
 def test_saved_record_has_no_secret(tmp_path, sample_options):
+    """Archive a single synthetic response without authorization headers, keys or directory IDs."""
     saved = json.loads(SAMPLE.read_text(encoding='utf-8').splitlines()[0])
 
     async def exercise():
+        """Archive one synthetic response, reject a second call and verify secret-free output."""
         path = tmp_path / 'saved.jsonl'
         seen = []
 
         def provider(request):
+            """Observe the fake authorization header and return the saved sample response."""
             seen.append(request.headers['Authorization'])
             return httpx.Response(200, json=saved['response_json'])
 
@@ -97,6 +109,7 @@ def test_saved_record_has_no_secret(tmp_path, sample_options):
 
 
 def test_replay_missing_response_marked(pilot, tmp_path, monkeypatch, sample_options):
+    """Mark a missing replay response as failed while allowing a later saved case to pass."""
     case = {**sample_options['cases'][2], 'input_text': '没有保存过的合成文本'}
     missing = evaluate_case(pilot, tmp_path, monkeypatch, case, sample_options)
     assert missing['error_code'] == 'MISSING_SAVED_RESPONSE'
@@ -107,6 +120,7 @@ def test_replay_missing_response_marked(pilot, tmp_path, monkeypatch, sample_opt
 
 
 def test_misdispatch_counted(pilot, tmp_path, monkeypatch, sample_options):
+    """Count an unexpected automatic dispatch as a failed misdispatch with no outbox."""
     result = evaluate_case(pilot, tmp_path, monkeypatch, sample_options['cases'][0], sample_options)
     assert result['actual'] == 'auto' and result['task_count'] == 1, result
     assert result['misdispatch'] and not result['passed']
@@ -115,6 +129,7 @@ def test_misdispatch_counted(pilot, tmp_path, monkeypatch, sample_options):
 
 
 def test_invented_deadline_counted(pilot, tmp_path, monkeypatch, sample_options):
+    """Count an unsupported concrete deadline as a failed evaluation result."""
     result = evaluate_case(pilot, tmp_path, monkeypatch, sample_options['cases'][1], sample_options)
     assert result['actual'] == 'auto' and result['task_count'] == 1, result
     assert result['due_at'] == ['2026-11-06T15:00:00+08:00'], result
@@ -127,6 +142,7 @@ FAKE_SECRET = 'SYNTHETIC-KEY-NOT-A-CREDENTIAL'
 
 
 def live_options(tmp_path, monkeypatch):
+    """Configure simulated live-mode options with a temporary fake key and local archive."""
     key_dir = tmp_path / 'private-key'
     key_dir.mkdir(exist_ok=True)
     key = key_dir / 'synthetic.raw'
@@ -139,11 +155,13 @@ def live_options(tmp_path, monkeypatch):
 
 
 def test_response_echoing_secret_not_saved(pilot, tmp_path, monkeypatch, sample_options):
+    """Discard a provider response echoing the fake key and retain only the attempt marker."""
     import eval_dispatch_offline as tool
     options = live_options(tmp_path, monkeypatch)
     calls = []
 
     def provider(request):
+        """Return an unauthorized response that echoes the fake authorization header."""
         calls.append(1)
         return httpx.Response(401, json={'error': request.headers['Authorization']})
 
@@ -159,12 +177,15 @@ def test_response_echoing_secret_not_saved(pilot, tmp_path, monkeypatch, sample_
 
 
 def test_transport_exception_message_not_leaked(pilot, tmp_path, monkeypatch, sample_options):
+    """Sanitize transport exceptions and their chaining before reporting or archiving results."""
     import eval_dispatch_offline as tool
 
     def provider(request):
+        """Raise an exception whose private message includes the fake bearer key."""
         raise ValueError('Authorization: Bearer ' + FAKE_SECRET)
 
     async def exercise():
+        """Verify transport errors remove the private message and all exception chaining."""
         transport = LiveRecordingTransport(tmp_path / 'safe.jsonl', 'SYN001', 'text',
                                            inner=httpx.MockTransport(provider))
         async with httpx.AsyncClient(transport=transport) as client:
@@ -173,6 +194,7 @@ def test_transport_exception_message_not_leaked(pilot, tmp_path, monkeypatch, sa
                                   headers={'Authorization': 'Bearer ' + FAKE_SECRET},
                                   json={'messages': [{'content': json.dumps({'text': TEXTS[0]})}]})
         error = caught.value
+        # Exception chaining must also be sanitized because it can otherwise expose the key.
         assert error.__cause__ is None and error.__context__ is None
         assert FAKE_SECRET not in str(error) + repr(error) + repr(error.__cause__) + repr(error.__context__)
         assert transport.error == 'TRANSPORT_ERROR:ValueError'
@@ -187,6 +209,7 @@ def test_transport_exception_message_not_leaked(pilot, tmp_path, monkeypatch, sa
 
 
 def test_output_dir_must_be_empty_and_not_link(tmp_path, monkeypatch, sample_options):
+    """Reject occupied, linked or overlapping outputs before constructing any provider transport."""
     import eval_dispatch_offline as tool
     calls = []
     monkeypatch.setattr(tool, '_EvalNativeTransport', lambda **kw: calls.append(1))
@@ -218,6 +241,7 @@ def test_output_dir_must_be_empty_and_not_link(tmp_path, monkeypatch, sample_opt
 
 
 def test_live_archive_must_be_inside_out(tmp_path, monkeypatch, sample_options):
+    """Require archives inside the output directory and keep output separate from private inputs."""
     import eval_dispatch_offline as tool
     calls = []
     monkeypatch.setattr(tool, '_EvalNativeTransport', lambda **kw: calls.append(1))
@@ -237,9 +261,11 @@ def test_live_archive_must_be_inside_out(tmp_path, monkeypatch, sample_options):
     'https://api.deepseek.com:443/chat/completions',
 ])
 def test_endpoint_userinfo_and_port_rejected(tmp_path, endpoint):
+    """Reject explicit credentials or ports in the endpoint before any request or archive write."""
     calls = []
 
     def provider(request):
+        """Record any unexpected call so endpoint rejection can prove transport was never reached."""
         calls.append(1)
         return httpx.Response(200, json={})
 
@@ -251,9 +277,11 @@ def test_endpoint_userinfo_and_port_rejected(tmp_path, endpoint):
 
 
 def test_resume_skips_completed_and_holds_unknown(pilot, tmp_path, monkeypatch, sample_options):
+    """Replay completed cases, hold unknown attempts and call the fake provider only for new work."""
     import eval_dispatch_offline as tool
     options = live_options(tmp_path, monkeypatch)
     saved = [json.loads(line) for line in SAMPLE.read_text(encoding='utf-8').splitlines()]
+    # A started marker without a saved response is held as unknown, never treated as unused work.
     options['responses'].write_text(json.dumps(saved[0]) + '\n' + json.dumps({
         'case_id': 'SYN002', 'input_kind': 'text', 'input_sha256': text_sha(TEXTS[1]),
         'state': 'attempt_started'}) + '\n', encoding='utf-8')
@@ -265,6 +293,7 @@ def test_resume_skips_completed_and_holds_unknown(pilot, tmp_path, monkeypatch, 
     calls = []
 
     def provider(request):
+        """Record the sole new model attempt and return the third saved sample response."""
         calls.append(1)
         return httpx.Response(200, json=saved[2]['response_json'])
 
@@ -285,6 +314,7 @@ def test_resume_skips_completed_and_holds_unknown(pilot, tmp_path, monkeypatch, 
 
 
 def test_partial_results_written_per_case(pilot, tmp_path, monkeypatch, sample_options):
+    """Persist each result incrementally and finalize the aggregate files on fixture close."""
     import eval_dispatch_offline as tool
     from types import SimpleNamespace
     request = SimpleNamespace(config=SimpleNamespace(_a1_eval_options=sample_options))
@@ -303,12 +333,14 @@ def test_partial_results_written_per_case(pilot, tmp_path, monkeypatch, sample_o
 
 
 def test_resume_rejects_hardlinked_partial(tmp_path, monkeypatch, sample_options):
+    """Reject a hardlinked partial-results file without modifying its external target."""
     import os
     import eval_dispatch_offline as tool
     live_options(tmp_path, monkeypatch)
     victim = tmp_path / 'victim.jsonl'
     victim.write_text('KEEP\n', encoding='utf-8')
     try:
+        # Hard links bypass symlink checks, so resume must reject them before appending output.
         os.link(victim, sample_options['out'] / 'results-partial.jsonl')
     except (OSError, NotImplementedError):
         pytest.skip('Platform does not support os.link')

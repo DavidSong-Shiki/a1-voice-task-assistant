@@ -1,5 +1,8 @@
-"""New live-profile gates only. Fake keys/directory/ASR and MockTransport;
-no actual model, enterprise data, UDS ASR, secret or external network is used.
+"""Test live-profile gates with fake keys, directory, speech and MockTransport.
+setup_live builds isolated pilot and budget state with an explicit enable checkpoint.
+No actual model, enterprise data, UDS speech service, secret or external network
+is used. Identity and permission gates must hold through dispatch, while budget
+claims preserve accounting and prevent reuse of an existing attempt.
 """
 import asyncio,copy,hashlib,json,sqlite3
 from datetime import datetime,timedelta,timezone
@@ -12,20 +15,25 @@ from test_person_context_seam import ApprovedDirectory
 L='/api/v1/leader'
 
 def setup_live(pilot,tmp_path,*,failure=None,usage=None,attention=False,due_text=None,plan_factory=None,owner_recipient=False,extra_install_members=(),authorized_age=timedelta(seconds=5)):
+ """Build an enabled analyzer fixture with synthetic directory, speech queue and mock model transport."""
  from app import demo_mvp as m,live_model_budget as budget
  from app.enterprise_directory import authorize_all,sync
  from app.personal_policy import scope_hash
  from app.live_model import STAGE,LiveAnalyzer
  class FakeFormal(ApprovedDirectory):
+  """Emulate formal directory evidence with synthetic warehouse and optional extra members."""
   evidence_kind='dingtalk_readonly'
+  # Append the synthetic warehouse department to the root's approved directory children.
   async def children(self,parent):return await super().children(parent)+([{'dept_id':4,'parent_id':1,'name':'仓储部'}] if parent=='1' else [])
   async def members(self,department,cursor):
+   """Return synthetic warehouse members or extend the installation department fixture."""
    if department=='4':return {'list':[{'userid':pilot.cfg['owner_user_id'] if owner_recipient else 'synthetic-c','name':'李晓峰'}],'has_more':False}
    result=await super().members(department,cursor)
    if department=='2':result['list']+=list(extra_install_members)
    return result
  authorize_all(authorization_ref='synthetic:fake-formal-directory',synthetic=False);asyncio.run(sync(FakeFormal(pilot.cfg['organization_id'])))
  folder=tmp_path/'live-private';folder.mkdir(mode=0o700);key=folder/'fake-key.raw';key.write_text('SYNTHETIC-KEY-NOT-A-CREDENTIAL');key.chmod(0o600)
+ # Keep financial state separate from business state so business restore cannot reset accounting.
  budget_state=tmp_path/'budget-state';budget_state.mkdir(mode=0o700);(budget_state/'data').mkdir(mode=0o700)
  at=datetime.now(timezone.utc);cfg={'version':2,'enabled':True,'mode':'live_deepseek_transcript','stage_id':STAGE,'authorization_ref':'synthetic:test-grant','account_ref':'TEST-ACCOUNT-OPAQUE','owner_scope_sha256':scope_hash(pilot.cfg),'authorized_after':(at-authorized_age).isoformat(),'pricing_verified_at':(at-timedelta(seconds=10)).isoformat(),'pricing_valid_until':(at+timedelta(hours=1)).isoformat(),'pricing_ref':'official-pricing-20261028-synthetic','asr_socket':'/run/asr/service.sock','api_key_file':str(key),'budget_state_dir':str(budget_state)}
  profile=folder/'live.json';profile.write_text(json.dumps(cfg));profile.chmod(0o600);budget.initialize(budget.path(budget_state),cfg)
@@ -33,13 +41,16 @@ def setup_live(pilot,tmp_path,*,failure=None,usage=None,attention=False,due_text
  create(cfg,enabled_after=at.isoformat(),enable_ref='synthetic:explicit-enable')
  texts=[];calls=[];asr_calls=[]
  async def asr(req):
+  """Consume one queued transcript and bind it to the requested recording's audio hash."""
   asr_calls.append(req['recording_id']);text=texts.pop(0);return {'text':text,'audio_sha256':req['audio_sha256'],'evidence_kind':'local_asr','completeness':'full','provider':{'name':'SIMULATED-ASR-NOT-ACTUAL'}}
  asr.evidence_kind='local_asr'
  def provider(req):
+  """Validate the model request and return a synthetic plan or inject the configured failure."""
   assert str(req.url)=='https://api.deepseek.com/chat/completions' and req.method=='POST'
   body=json.loads(req.content);text=json.loads(body['messages'][-1]['content'])['text'];calls.append(body)
   assert body['model']=='deepseek-flash' and body['thinking']=={'type':'disabled'} and body['stream'] is False and body['max_tokens']==4096
   assert set(body)=={'model','stream','thinking','temperature','max_tokens','response_format','messages','user_id'} and body['user_id'].startswith('a1-')
+  # Model requests must exclude stable directory IDs, organization IDs and local audio paths.
   assert not any(s in req.content.decode() for s in ['synthetic-a','synthetic-b','TEST-FIXED-CORP','TEST-ONLY-OWNER-UID','audio_path','departments'])
   if failure=='timeout':raise httpx.ReadTimeout('SYNTHETIC-PRIVATE-DO-NOT-EXPOSE')
   if failure=='permission':authorize_all(authorization_ref='synthetic:revoked',synthetic=False,enabled=False)
@@ -52,13 +63,16 @@ def setup_live(pilot,tmp_path,*,failure=None,usage=None,attention=False,due_text
  return {'c':pilot.login()[0],'cfg':cfg,'profile':profile,'analyzer':analyzer,'texts':texts,'calls':calls,'asr_calls':asr_calls,'budget_file':budget.path(budget_state)}
 
 def speak(lab,text):
+ """Queue a fake transcript, upload fixture audio and return the resulting recording view."""
  lab['texts'].append(text);r=recording(lab['c']);ok(upload(lab['c'],r));return ok(lab['c'].get(L+'/recordings/'+r['id']))
 def choose(lab,r,other=None):
+ """Select a candidate using current revisions and verify exact replay of the selection request."""
  c=lab['c'];g=ok(c.get(L+'/person-selections/'+r['id']));p=next(p for p in g['candidates'] if p['id']!=other) if other else g['candidates'][0]
  b={'idempotency_key':uuid4().hex,'recording_version':g['recording_version'],'selection_version':g['selection_version'],'roster_revision':g['roster_revision'],'authorization_revision':g['authorization_revision'],'action_id':g['action_id'],'candidate_id':p['id']}
  result=ok(c.post(L+'/person-selections/'+r['id']+'/select',json=b));assert ok(c.post(L+'/person-selections/'+r['id']+'/select',json=b))==result;return g,result
 
 def test_one_synthetic_end_to_end_unique_same_title_ambiguous_and_approximate(pilot,tmp_path):
+ """Create unique and selected-recipient tasks through fake providers with matching budget accounting."""
  from app.live_model_budget import summary
  lab=setup_live(pilot,tmp_path);c=lab['c'];r=speak(lab,'请安装部王志明完成合成检查，不设截止时间。')
  assert r['workflow']['state']=='succeeded',r['workflow'];assert r['workflow']['model_execution']=='live_deepseek_transcript' and r['workflow']['evidence_kind']=='local_asr_with_live_text_model'
@@ -77,6 +91,7 @@ def test_one_synthetic_end_to_end_unique_same_title_ambiguous_and_approximate(pi
 def test_model_person_uncertainty_does_not_block_unique_exact_name(pilot,tmp_path):
  # 2026-11-15 user decision: the model's uncertainty flag never blocks a
  # literal-name (exact_name) match; a company-unique literal name binds directly.
+ """Bind a company-unique literal name even when the model marks the person uncertain."""
  lab=setup_live(pilot,tmp_path,attention=True);r=speak(lab,'请李晓峰完成合成检查，不设截止时间。')
  assert r['workflow']['state']=='succeeded',r['workflow']
  assert 'person_selection' not in r['workflow']
@@ -86,6 +101,7 @@ def test_model_person_uncertainty_does_not_block_unique_exact_name(pilot,tmp_pat
 
 @pytest.mark.parametrize('failure,usage,code',[('timeout',None,'MODEL_PROVIDER_RESULT_UNKNOWN'),(None,{'prompt_tokens':100,'completion_tokens':4097,'total_tokens':4197},'MODEL_USAGE_OUT_OF_BOUNDS')])
 def test_unknown_or_over_bound_retains_reserve_freezes_no_retry(pilot,tmp_path,failure,usage,code):
+ """Retain reserves for unknown outcomes without tasks and account for separate new recording attempts."""
  from app import live_model_budget as budget
  from app.recording_workflow import recover
  lab=setup_live(pilot,tmp_path,failure=failure,usage=usage);r=speak(lab,'请李晓峰完成合成检查，不设截止时间。')
@@ -96,6 +112,7 @@ def test_unknown_or_over_bound_retains_reserve_freezes_no_retry(pilot,tmp_path,f
  assert ok(lab['c'].get('/api/v1/demo-mvp/tasks'))['items']==[]
 
 def test_price_lock_expiry_and_old_recording_are_not_queued(pilot,tmp_path):
+ """Reject old recordings and expired price confirmation before supplier calls."""
  from app.live_model import LiveAnalyzer
  lab=setup_live(pilot,tmp_path);c=lab['c'];old=recording(c)
  at=datetime.now(timezone.utc)
@@ -107,16 +124,19 @@ def test_price_lock_expiry_and_old_recording_are_not_queued(pilot,tmp_path):
  r=speak(lab,'请李晓峰完成合成检查，不设截止时间。');assert r['workflow']['code']=='MODEL_PRICING_CONFIRMATION_EXPIRED' and not lab['calls']
 
 def test_permission_revocation_after_http_spends_budget_but_never_dispatches(pilot,tmp_path):
+ """Account for the model response after permission revocation without creating a task."""
  from app.live_model_budget import summary
  lab=setup_live(pilot,tmp_path,failure='permission');r=speak(lab,'请李晓峰完成合成检查，不设截止时间。');assert r['workflow']['state']!='succeeded'
  assert ok(lab['c'].get('/api/v1/demo-mvp/tasks'))['items']==[];assert summary(lab['budget_file'],lab['cfg'])['held_or_settled_micro_cny']==1800
 
 def test_budget_atomic_claim_and_stage_account_missing_file_fail_closed(pilot,tmp_path):
+ """Allow one concurrent claim and reject duplicate initialization, foreign scope and missing ledger use."""
  from app import live_model_budget as budget
  from app.voice_model import ModelError
  from concurrent.futures import ThreadPoolExecutor
  lab=setup_live(pilot,tmp_path);request={'recording_id':str(uuid4()),'audio_sha256':'a'*64,'input_sha256':'b'*64}
  def claim(_):
+  """Attempt the same budget reservation concurrently and return its key or controlled error."""
   try:return budget.reserve(lab['budget_file'],lab['cfg'],request,b'wire')
   except ModelError as e:return str(e)
  with ThreadPoolExecutor(max_workers=2) as pool:results=list(pool.map(claim,range(2)))
@@ -127,21 +147,25 @@ def test_budget_atomic_claim_and_stage_account_missing_file_fail_closed(pilot,tm
  lab['budget_file'].unlink();r=speak(lab,'请李晓峰完成合成检查，不设截止时间。');assert r['workflow']['code']=='MODEL_BUDGET_NOT_INITIALIZED' and not lab['calls']
 
 def test_budget_bound_and_request_count_are_persistent_and_fail_closed(pilot,tmp_path):
+ """Persist reserve accounting and permit further attempts beyond the legacy cap and request count."""
  from app import live_model_budget as budget
  from app.voice_model import ModelError
  lab=setup_live(pilot,tmp_path)
  for _ in range(2):
   r={'recording_id':str(uuid4()),'audio_sha256':'a'*64,'input_sha256':'b'*64};k=budget.reserve(lab['budget_file'],lab['cfg'],r,b'wire');assert budget.settle(lab['budget_file'],lab['cfg'],k,usage={'prompt_tokens':budget.INPUT_BOUND,'completion_tokens':budget.OUTPUT_CAP,'total_tokens':budget.INPUT_BOUND+budget.OUTPUT_CAP})
  budget.reserve(lab['budget_file'],lab['cfg'],{**r,'recording_id':str(uuid4())},b'wire')
+ # The policy permits accounting above the legacy cap; reservations must still remain durable.
  assert budget.summary(lab['budget_file'],lab['cfg'])['held_or_settled_micro_cny']==3*budget.RESERVE>budget.CAP
  # Separate synthetic ledger verifies accounting beyond the legacy count.
  second=tmp_path/'other-test.sqlite3';budget.initialize(second,lab['cfg'])
+ # Cross the legacy request-count boundary without assuming it still blocks new work.
  for _ in range(budget.MAX_REQUESTS):
   r={'recording_id':str(uuid4()),'audio_sha256':'a'*64,'input_sha256':'b'*64};k=budget.reserve(second,lab['cfg'],r,b'wire');budget.settle(second,lab['cfg'],k,usage={'prompt_tokens':1,'completion_tokens':1,'total_tokens':2})
  budget.reserve(second,lab['cfg'],{**r,'recording_id':str(uuid4())},b'wire')
  assert budget.summary(second,lab['cfg'])['attempt_count']==budget.MAX_REQUESTS+1
 
 def test_prior_processing_checkpoint_not_resumed_even_direct_worker(pilot,tmp_path):
+ """Reject legacy queued work without an explicit new trigger, even through direct worker calls."""
  from app import demo_mvp as m
  from app.models import Session,Record
  from app.service import unpack
@@ -156,6 +180,7 @@ def test_prior_processing_checkpoint_not_resumed_even_direct_worker(pilot,tmp_pa
  assert not lab['calls'] and not lab['asr_calls'] and c.get(result['audio_url']).status_code==200
 
 def test_key_missing_and_budget_corruption_send_nothing(pilot,tmp_path):
+ """Block missing-key requests and reject corrupted ledger scope without model calls."""
  from app.live_model_budget import summary
  from app.voice_model import ModelError
  lab=setup_live(pilot,tmp_path);Path(lab['cfg']['api_key_file']).unlink();r=speak(lab,'请李晓峰完成合成检查，不设截止时间。');assert r['workflow']['code']=='MODEL_KEY_NOT_CONFIGURED' and not lab['calls']

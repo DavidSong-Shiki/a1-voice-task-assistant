@@ -1,4 +1,7 @@
-"""C060 through real server workflows; synthetic directory/ASR/model only."""
+"""Exercise C060 deadline conflicts through recording and text server workflows.
+Synthetic directory/ASR/model fixtures deliberately omit the model conflict flag.
+Real server compilation and persistence must reject conflicting source deadlines;
+a single-deadline control must create one task with a Beijing-time deadline."""
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
@@ -36,6 +39,7 @@ from test_text_dispatch import final_text, post_text
 ])
 def test_due_conflict_does_not_dispatch(pilot, tmp_path, route, source,
                                       due_text, title, conflict):
+    """Reject conflicting deadlines on both routes while accepting a single-deadline control."""
     from app.models import Record, Session
 
     # Deliberately reproduce the model's missing conflict flag. Only external
@@ -76,6 +80,7 @@ def test_due_conflict_does_not_dispatch(pilot, tmp_path, route, source,
         assert task['assignee']['name'] == '岑予禾'
         assert task['title'] == title and task['no_due'] is False
         anchor = item['created_at'] if route == 'recording' else item['entered_at']
+        # The single-deadline control follows the source date in Beijing, independent of host timezone.
         expected = datetime.fromisoformat(anchor).astimezone(ZoneInfo('Asia/Shanghai')).replace(
             hour=23, minute=59, second=0, microsecond=0)
         assert datetime.fromisoformat(task['due_at']) == expected

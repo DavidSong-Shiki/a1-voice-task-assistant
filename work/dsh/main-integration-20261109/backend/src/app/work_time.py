@@ -1,6 +1,7 @@
 """Explicit Shanghai deadline vocabulary approved for the workbench.
 
 No future-day rollover, no personnel inference, and no scheduled-start guessing.
+Recording workflows and directory recipient resolution call this deadline helper.
 Original phrases remain in the instruction; this module only resolves a deadline.
 """
 import re
@@ -14,6 +15,7 @@ TIME_MISSING={'due_at','due_text','deadline','期限','截止时间','due_at_or_
 ALIASES={'今早':'今天上午','今晨':'今天上午','明早':'明天上午','明晨':'明天上午','今晚':'今天晚上','明晚':'明天晚上'}
 
 def normalize_work_deadline(phrase,anchor,*,source=None):
+    """Resolve approved work-period phrases against an aware Shanghai anchor or reject ambiguity."""
     from app.batch_contract import normalize_dates
     original=phrase.strip()
     value=normalize_dates(original)
@@ -30,6 +32,7 @@ def normalize_work_deadline(phrase,anchor,*,source=None):
     # Keep these ambiguous boundaries out of automatic assignment.
     if word in ('上午','早上','早晨','下午','晚上','晚间') and relation in ('之前','以前','前'):
         raise ValueError('DEADLINE_UNRESOLVED')
+    # Inspect surrounding text so a matched phrase cannot hide approximation or conflicting times.
     if source:
         tail=r'\s*(?:之后|以后|后|左右|前后|上下|多|到|至|结束|开始|期间|半(?:小时|分钟)|[0-9零〇一二两三四五六七八九十]+(?:点|分钟|小时))'
         if re.search(r'(?:大概|大约|差不多|约)\s*'+re.escape(original)+'|'+re.escape(original)+tail,source):
@@ -48,9 +51,11 @@ def normalize_work_deadline(phrase,anchor,*,source=None):
     offsets={'今天':0,'当天':0,'今儿':0,'今儿个':0,'明天':1,'明儿':1,'明儿个':1,'后天':2,'大后天':3}
     if not day:day=today.isoformat()
     elif day in offsets:day=(today+timedelta(days=offsets[day])).isoformat()
+    # Resolve weekdays in the anchored week; do not roll a past day into a future week.
     elif re.fullmatch(r'(?:本周|这周|下周|周|星期|礼拜)[一二三四五六日天]',day):
         weekday='一二三四五六日'.find(day[-1].replace('天','日'))
         day=(today+timedelta(days=-today.weekday()+weekday+(7 if day.startswith('下周') else 0))).isoformat()
+    # These fixed business-hour boundaries are the approved deadline vocabulary.
     if word=='上班':clock='上午09:00'
     elif word in ('下班','收工','下午'):clock='下午05:00'
     elif word in ('中午','上午','早上','早晨'):clock='中午12:00'

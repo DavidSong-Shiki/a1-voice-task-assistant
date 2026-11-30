@@ -1,4 +1,6 @@
-"""Operate the singleton grant with the existing owner/installation CLI binding."""
+"""Operate singleton owner-bound leader grant records through an explicit maintenance CLI.
+Reuse directory_admin setup and the application authorization-commit gate.
+Slots retain their identity and writes require a reviewed expected version."""
 import argparse
 import json
 import re
@@ -7,6 +9,7 @@ from directory_admin import configure
 
 
 def main():
+    """Inspect, grant or revoke a fixed leader slot under scope and expected-version checks."""
     parser = argparse.ArgumentParser()
     parser.add_argument('operation', choices=['status', 'grant', 'revoke'])
     for field in ('state-dir', 'private-config', 'organization-id', 'owner-scope-sha256'):
@@ -31,6 +34,7 @@ def main():
         value = m.unpack(row) if row else {}
         version = row.version if row else 0
         if args.operation != 'status':
+            # Require both review evidence and a current version so stale approvals cannot change grants.
             if args.expected_version != version or not re.fullmatch(r'[A-Za-z0-9._:-]{1,100}', args.review_ref or ''):
                 raise SystemExit('GRANT_REVIEW_OR_VERSION_REQUIRED')
             if args.operation == 'grant':
@@ -54,6 +58,7 @@ def main():
             else:
                 value['enabled'] = False
             value['review_ref'] = args.review_ref
+            # Recheck authorization under the commit gate to catch configuration changes during the operation.
             with authorization_commit(m.settings.state_dir):
                 fresh, control = policy()
                 if control != expected or scope_hash(fresh) != scope_hash(cfg):

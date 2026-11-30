@@ -1,7 +1,7 @@
-"""Versioned owner-bound directory, staging and atomic activation.
-
-Business identity is CorpID+UserID. No name-based migration or employee login.
-Only operator functions can grant/synchronize; HTTP routes are read-only.
+"""Manage the versioned owner-bound directory, staging and atomic activation.
+Business identity is CorpID+UserID, with no name-based migration or employee login here.
+Only operator functions grant or synchronize; directory HTTP routes are read-only.
+Activation must retain authorization revisions, content integrity and original expiry.
 """
 import asyncio,copy,hashlib,json,time
 from datetime import datetime,timedelta,timezone
@@ -15,18 +15,25 @@ from app.directory_provider import DirectoryError,collect,word
 KINDS=('leader_directory_control','leader_directory_sync','leader_directory_snapshot')
 SOURCE='dingtalk_directory'
 STATUSES=('open','in_progress','returned','awaiting_acceptance')
+# Serialize directory evidence deterministically for hashing.
 def canonical(value):return json.dumps(value,sort_keys=True,ensure_ascii=False,separators=(',',':'))
+# Return the SHA-256 digest of canonical directory evidence.
 def digest(value):return hashlib.sha256(canonical(value).encode()).hexdigest()
+# Derive a stable typed identity from corporation and provider ID, never a display name.
 def stable_id(kind,corp,source_id):return 'dt-'+kind+'-'+hashlib.sha256((corp+'\0'+source_id).encode()).hexdigest()
 def context():
+    """Load the personal-pilot owner policy or reject unsupported runtime modes."""
     if m.settings.mode!='personal_pilot':m.fail('FEATURE_DISABLED',403)
     from app.personal_auth import policy,user
     cfg,policy=policy();return cfg,policy,user(cfg)
 def common(cfg,user,synthetic):
+    """Build directory provenance fields bound to the configured corporation and owner."""
     return {'source_kind':SOURCE,'synthetic':synthetic,'provider':'dingtalk','directory_corp_id':cfg['organization_id'],'owner_scope_sha256':scope_hash(cfg),'owner_id':user['id'],'created_by':m.actor(user)}
 def row_control(db):
+    """Load the organization's singleton current-directory control record."""
     return db.scalar(select(Record).where(Record.organization_id==m.ORG,Record.kind==KINDS[0],Record.dedup=='directory-current'))
 def control(db,*,required=True):
+    """Validate directory control scope and return it alongside current owner policy."""
     cfg,policy,user=context();row=row_control(db)
     if not row:
         if required:raise DirectoryError('DIRECTORY_NOT_CONFIGURED')
@@ -54,10 +61,12 @@ def authorize_all(*,authorization_ref,synthetic=False,enabled=True,max_age_secon
         return {'authorization_revision':value['authorization_revision'],'scope':value['scope'],'enabled':enabled}
 
 def _check_source(reader,cfg,value):
+    """Require reader corporation and evidence kind to match the directory grant."""
     if reader.organization_id!=cfg['organization_id']:raise DirectoryError('DIRECTORY_SCOPE_MISMATCH')
     if reader.evidence_kind!=('synthetic_fixture' if value['synthetic'] else 'dingtalk_readonly'):raise DirectoryError('DIRECTORY_SOURCE_MISMATCH')
 
 def _snapshot_data(cfg,user,synthetic,raw,attempt_id,started_at,ttl,previous):
+    """Build a staged snapshot, retaining missing people and flagging large removals."""
     corp=cfg['organization_id'];departments={};employees={}
     for source,value in raw['departments'].items():
         ident=stable_id('dept',corp,source);parent=value['parent_source_id']
@@ -68,6 +77,7 @@ def _snapshot_data(cfg,user,synthetic,raw,attempt_id,started_at,ttl,previous):
         if synthetic and value.get('aliases'):employees[ident]['aliases']=value['aliases']
     old_people=previous.get('employees',{}) if previous else {};old_departments=previous.get('departments',{}) if previous else {}
     removed=sorted(k for k,v in old_people.items() if v['availability']=='present' and k not in employees)
+    # Missing from one scan means pending verification, not confirmed departure.
     pending={k:{**copy.deepcopy(v),'availability':'pending_verification','missing_since':now()} for k,v in old_people.items() if k not in employees}
     prior_pending={k:v for k,v in old_people.items() if v['availability']=='pending_verification'}
     for k in prior_pending:
@@ -76,6 +86,7 @@ def _snapshot_data(cfg,user,synthetic,raw,attempt_id,started_at,ttl,previous):
     change={'added':sorted(set(employees)-set(old_people)),'missing':removed,'changed':sorted(k for k in employees if k in old_people and {f:employees[k].get(f) for f in ('name','department_ids','account_activated','availability','aliases')}!={f:old_people[k].get(f) for f in ('name','department_ids','account_activated','availability','aliases')}),'departments_added':sorted(set(departments)-set(old_departments)),'departments_missing':sorted(set(old_departments)-set(departments))}
     old_relations={(uid,dept) for uid,p in old_people.items() if p['availability']=='present' for dept in p['department_ids']};new_relations={(uid,dept) for uid,p in employees.items() for dept in p['department_ids']}
     change.update(memberships_added=sorted(new_relations-old_relations),memberships_missing=sorted(old_relations-new_relations))
+    # Large removals require review: 20% of people/memberships or 25% of departments.
     suspicious=(old_present>0 and len(removed)/old_present>0.20) or (len(old_departments)>1 and len(change['departments_missing'])/len(old_departments)>0.25) or (bool(old_relations) and len(old_relations-new_relations)/len(old_relations)>0.20)
     at=now();payload={'departments':departments,'employees':{**employees,**pending},'root_department_id':stable_id('dept',corp,raw['root_source_id']),'counts':{'employees':len(employees),'departments':len(departments)-1,'memberships':sum(len(v['department_ids']) for v in employees.values())},'proof':raw['proof']}
     return {**common(cfg,user,synthetic),'state':'staged','sync_id':attempt_id,'sync_started_at':started_at,'synced_at':at,'expires_at':(datetime.now(timezone.utc)+timedelta(seconds=ttl)).isoformat(),'roster_revision':digest({'corp':corp,'attempt':attempt_id,'payload':payload}),'content_sha256':digest(payload),'payload':payload,'change':change,'requires_review':suspicious,'review_ref':None}
@@ -93,6 +104,7 @@ async def sync(reader):
         raw=await asyncio.wait_for(collect(reader),timeout=600)
         with Session() as db:
             db.execute(text('BEGIN IMMEDIATE'));cfg,current_policy,user,ctl,current=control(db)
+            # The remote scan ran outside the transaction; recheck the grant before activation.
             if current['running_sync_id']!=attempt_id or current['authorization_revision']!=cv['authorization_revision'] or current_policy['generation']!=policy['generation'] or not current['enabled']:raise DirectoryError('DIRECTORY_AUTHORIZATION_CHANGED')
             _check_source(reader,cfg,current)
             old=db.get(Record,current['current_snapshot_id']) if current.get('current_snapshot_id') else None
@@ -118,6 +130,7 @@ async def sync(reader):
         raise DirectoryError(code) from None
 
 def _activate(db,cfg,policy,user,ctl,cv,attempt,snapshot,review_ref):
+    """Validate and atomically activate a staged snapshot under unchanged authorization."""
     value=unpack(snapshot)
     if value['state']!='staged' or value['content_sha256']!=digest(value['payload']) or effective_expiry(cv,value)<=datetime.now(timezone.utc):raise DirectoryError('DIRECTORY_STAGE_INVALID')
     if value['owner_scope_sha256']!=scope_hash(cfg) or value['directory_corp_id']!=cfg['organization_id']:raise DirectoryError('DIRECTORY_SCOPE_MISMATCH')
@@ -128,6 +141,7 @@ def _activate(db,cfg,policy,user,ctl,cv,attempt,snapshot,review_ref):
     av.update(state='succeeded',code=None,finished_at=now());m._cas(db,attempt,attempt.version,av)
     cv.update(current_snapshot_id=snapshot.id,running_sync_id=None,last_sync_id=attempt.id);m._cas(db,ctl,ctl.version,cv)
     m._audit(db,'directory_snapshot_activated',user,snapshot.id,details={'roster_revision':value['roster_revision'],'authorization_revision':cv['authorization_revision'],'counts':value['payload']['counts'],'change_counts':{k:len(v) for k,v in value['change'].items()},'review_ref':review_ref})
+    # Hold the policy commit lock so activation cannot race authorization replacement.
     with authorization_commit(m.settings.state_dir):
         current_cfg,current_policy,_=context()
         if current_policy['generation']!=policy['generation'] or scope_hash(current_cfg)!=scope_hash(cfg):raise DirectoryError('DIRECTORY_AUTHORIZATION_CHANGED')
@@ -135,6 +149,7 @@ def _activate(db,cfg,policy,user,ctl,cv,attempt,snapshot,review_ref):
     return {'state':'fresh','sync_id':attempt.id,'roster_revision':value['roster_revision'],'authorization_revision':cv['authorization_revision'],'counts':value['payload']['counts']}
 
 def approve_staged(attempt_id,*,review_ref):
+    """Activate the latest review-required scan with an explicit review reference."""
     word(review_ref,256)
     with Session() as db:
         db.execute(text('BEGIN IMMEDIATE'));cfg,policy,user,ctl,cv=control(db);attempt=db.get(Record,attempt_id)
@@ -144,6 +159,7 @@ def approve_staged(attempt_id,*,review_ref):
         snapshot=db.get(Record,av['snapshot_id']);return _activate(db,cfg,policy,user,ctl,cv,attempt,snapshot,review_ref)
 
 def abandon_sync(attempt_id,*,review_ref):
+    """Mark the currently running scan as failed without activating its snapshot."""
     word(review_ref,256)
     with Session() as db:
         db.execute(text('BEGIN IMMEDIATE'));cfg,policy,user,ctl,cv=control(db);attempt=db.get(Record,attempt_id)
@@ -186,9 +202,11 @@ def rollback_snapshot(snapshot_id,*,review_ref):
         return _activate(db,cfg,policy,user,ctl,cv,attempt,staged,review_ref)
 
 def effective_expiry(cv,value):
+    """Return the earlier of snapshot expiry and the current maximum-age deadline."""
     return min(datetime.fromisoformat(value['expires_at']),datetime.fromisoformat(value['synced_at'])+timedelta(seconds=cv['max_age_seconds']))
 
 def current(db,*,require_fresh=True):
+    """Return an integrity-checked active snapshot, optionally enforcing freshness and scan state."""
     cfg,policy,user,ctl,cv=control(db)
     if not cv['enabled']:raise DirectoryError('DIRECTORY_DISPATCH_DISABLED')
     snapshot=db.get(Record,cv.get('current_snapshot_id')) if cv.get('current_snapshot_id') else None
@@ -208,6 +226,7 @@ def current(db,*,require_fresh=True):
     return cfg,user,cv,value
 
 def status(db):
+    """Project safe directory readiness and latest scan state for the workbench."""
     try:
         cfg,policy,user,ctl,cv=control(db,required=False)
         if cv is None:return {'state':'not_configured','roster_revision':None,'authorization_revision':None,'source':'dingtalk','synced_at':None,'expires_at':None,'counts':{'employees':0,'departments':0,'memberships':0},'last_sync':None,'dispatch_scope':'all_enterprise_with_descendants','login_scope':'owner_only','simulation':False}
@@ -220,6 +239,7 @@ def status(db):
     except DirectoryError:return {'state':'permission_unavailable','source':'dingtalk','roster_revision':None,'authorization_revision':None,'synced_at':None,'expires_at':None,'counts':{'employees':0,'departments':0,'memberships':0},'last_sync':None,'dispatch_scope':'all_enterprise_with_descendants','login_scope':'owner_only','simulation':False}
 
 def department_path(payload,department_id):
+    """Return the root-to-department path, rejecting missing nodes or cycles."""
     result=[];seen=set();key=department_id
     while key is not None:
         if key in seen or key not in payload['departments']:raise DirectoryError('DIRECTORY_TREE_CONFLICT')
@@ -227,12 +247,15 @@ def department_path(payload,department_id):
     return list(reversed(result))
 
 def public_employee(data,payload,*,synthetic=None):
+    """Project employee identity, department paths and availability without private provider IDs."""
     result={'id':data['id'],'name':data['name'],'departments':[{'id':d,'name':payload['departments'][d]['name'],'path':department_path(payload,d)} for d in data['department_ids']],'availability':data['availability'],'assignable':data['availability']=='present','identity_source':'dingtalk','account_activated':data['account_activated']}
     if synthetic is not None:result['identity_evidence']='synthetic_fixture' if synthetic else 'dingtalk_readonly'
     return result
 def version_guard(cv,value,roster_revision=None,authorization_revision=None):
+    """Reject supplied roster or authorization revisions that no longer match."""
     if roster_revision is not None and roster_revision!=value['roster_revision'] or authorization_revision is not None and authorization_revision!=cv['authorization_revision']:raise DirectoryError('DIRECTORY_VERSION_CHANGED')
 def descendants(payload,department_id,include=True):
+    """Return the requested department and optionally its descendant IDs."""
     if department_id not in payload['departments']:raise DirectoryError('DIRECTORY_DEPARTMENT_UNKNOWN')
     result={department_id}
     if include:
@@ -244,6 +267,7 @@ def descendants(payload,department_id,include=True):
     return result
 
 def assignment_member(db,employee_id,*,roster_revision=None,authorization_revision=None):
+    """Resolve an assignable current employee and bind directory revisions to the transaction."""
     from app.delegate_grant import assignee
     allowed=assignee(db)
     if allowed is not None and employee_id not in allowed:raise DirectoryError('DIRECTORY_EMPLOYEE_UNAVAILABLE')
@@ -254,11 +278,13 @@ def assignment_member(db,employee_id,*,roster_revision=None,authorization_revisi
     guard={'roster_revision':value['roster_revision'],'authorization_revision':cv['authorization_revision']}
     previous=db.info.get('directory_guard')
     if previous and previous!=guard:raise DirectoryError('DIRECTORY_VERSION_CHANGED')
+    # The write path must recheck these exact revisions before committing assignments.
     db.info['directory_guard']=guard
     result=public_employee(person,value['payload'],synthetic=value['synthetic']);result.update(department=result['departments'][0]['name'] if len(result['departments'])==1 else None,identity_organization_id=cfg['organization_id'])
     return result
 
 def validate_write_guard(db):
+    """Revalidate any directory revisions captured earlier in this transaction."""
     guard=db.info.get('directory_guard')
     if guard:
         _,_,cv,value=current(db);version_guard(cv,value,**guard)

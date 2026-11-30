@@ -1,4 +1,7 @@
-"""Reproduce sequential approved texts without actual ASR/model/enterprise I/O."""
+"""Reproduce sequential approved texts without actual ASR/model/enterprise I/O.
+Test person_resolution across sequential recording instructions.
+ApprovedDirectory and in-process flow providers supply synthetic homonyms without ASR, model, or enterprise I/O; only stable references may narrow identity context.
+"""
 import asyncio,json,os
 from pathlib import Path
 from test_personal_pilot import pilot
@@ -7,14 +10,21 @@ from test_enterprise_directory_author import grant,Reader
 from test_leader_console import ok
 L='/api/v1/leader'
 class ApprovedDirectory(Reader):
- async def children(self,parent):return [{'dept_id':2,'parent_id':1,'name':'安装部'},{'dept_id':3,'parent_id':1,'name':'采购部'}] if parent=='1' else []
- async def members(self,department,cursor):return {'list':[{'userid':'synthetic-a' if department=='2' else 'synthetic-b','name':'王志明'}] if department in ('2','3') else [],'has_more':False}
+ """Provide two synthetic departments containing distinct employees with the same display name."""
+ async def children(self,parent):
+  """Return the installation and procurement departments beneath the synthetic directory root."""
+  return [{'dept_id':2,'parent_id':1,'name':'安装部'},{'dept_id':3,'parent_id':1,'name':'采购部'}] if parent=='1' else []
+ async def members(self,department,cursor):
+  """Return one homonymous employee for each synthetic department without pagination."""
+  return {'list':[{'userid':'synthetic-a' if department=='2' else 'synthetic-b','name':'王志明'}] if department in ('2','3') else [],'has_more':False}
 def deadline(days=3,hour=3):
+ """Build a future Chinese afternoon deadline using the Shanghai UTC offset."""
  from datetime import datetime,timedelta,timezone
  d=datetime.now(timezone(timedelta(hours=8)))+timedelta(days=days)
  return f'{d.year}年{d.month}月{d.day}日下午{hour}点前'
 
 def initial(pilot):
+ """Create the initial department-qualified task and return its client and recording response."""
  from app.enterprise_directory import sync
  grant(pilot);asyncio.run(sync(ApprovedDirectory(pilot.cfg['organization_id'])))
  due=deadline()
@@ -23,6 +33,7 @@ def initial(pilot):
  assert r['workflow']['state']=='succeeded';return c,r
 
 def test_same_title_without_stable_reference_must_not_disambiguate(pilot):
+ """Keep repeated titles ambiguous and permit explicit selection of the other homonymous employee once."""
  from app.models import Session,Record
  from app.service import unpack
  c,first=initial(pilot)
@@ -45,12 +56,14 @@ def test_same_title_without_stable_reference_must_not_disambiguate(pilot):
  assert len(ok(c.get('/api/v1/demo-mvp/tasks'))['items'])==2
 
 def test_explicit_stable_task_reference_and_same_recording_update_remain_valid(pilot):
+ """Resolve a stable task reference and update that recording's task without creating a duplicate."""
  from app.models import Session
  from app.person_resolution import resolve
  from test_recording_workflow_author import body as edit_body
  c,r=initial(pilot);task=r['instruction']['resources'][0]['resource_id'];employee=r['instruction']['resources'][0]['assignee']['id'];owner={'id':'pilot-owner','role':'leader'}
  with Session() as db:
   ambiguous=resolve(db,owner,'请王志明完成合成设备检查。');assert ambiguous['status']=='ambiguous' and ambiguous['context_task_ids']==[]
+  # Only an explicit stable task ID supplies identity evidence; a repeated title does not.
   explicit=resolve(db,owner,'请王志明继续处理任务'+task+'。');assert explicit['status']=='unique' and explicit['selected_id']==employee and explicit['context_task_ids']==[task]
  result=ok(c.post(L+'/recordings/'+r['id']+'/instruction',json=edit_body(r,f'请安装部王志明在{deadline(4,4)}完成合成设备复查。')))
  assert result['operation']=='updated' and result['resources'][0]['resource_id']==task and len(ok(c.get('/api/v1/demo-mvp/tasks'))['items'])==1

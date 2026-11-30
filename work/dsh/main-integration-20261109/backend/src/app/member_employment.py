@@ -1,4 +1,7 @@
-"""Explicit member employment, independent of directory availability and policy."""
+"""Project explicit member employment for access checks and admin member views.
+Employment is independent of directory availability and authorization policy.
+A reappearing directory member still needs return confirmation after departure.
+"""
 from datetime import datetime, timezone
 from sqlalchemy import select
 from app import demo_mvp as m
@@ -20,22 +23,26 @@ def directory_id(identifier):
 
 
 def employment_row(db, member_id):
+    """Load employment using the normalized directory member identity."""
     member_id = directory_id(member_id)
     return db.scalar(select(Record).where(
         Record.organization_id == m.ORG, Record.kind == KIND, Record.dedup == member_id))
 
 
 def blocked(db, member_id):
+    """Return whether an explicit employment record prevents active-member access."""
     row = employment_row(db, member_id)
     return row is not None and unpack(row).get('status') != 'active'
 
 
 def view(db, candidate):
+    """Project employment, absence duration, departure suggestions and episode custody."""
     from app import admin_center as a
     from app.member_departure import cases, custodian
     row = employment_row(db, candidate['id'])
     value = unpack(row) if row else {}
     status = value.get('status', 'active')
+    # Directory reappearance requires review, not automatic restoration of employment.
     if status == 'departed' and candidate['availability'] == 'present':
         status = 'return_pending'
     missing = candidate.get('missing_since') or value.get('missing_since')

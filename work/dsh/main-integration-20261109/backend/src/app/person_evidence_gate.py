@@ -1,8 +1,7 @@
-"""Fail-closed server gate for the isolated resolver prototype.
-
-TrustAnchor must come from server configuration, never a request/model result.
-This file does not perform dispatch or access any enterprise directory.
-"""
+"""Fail-closed server gate for the isolated person-resolver prototype.
+Person selection supplies server-created roster and plan checkpoints to local resolution.
+TrustAnchor must come from server configuration, never a request or model result.
+This module neither dispatches tasks nor accesses an enterprise directory."""
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from hashlib import sha256
@@ -14,6 +13,7 @@ from app.local_person_candidates import Person, Alias, Roster, resolve
 
 @dataclass(frozen=True)
 class TrustAnchor:
+    """Bind a local roster's path, content, scope, authorization revision and expiry."""
     path: Path
     content_sha256: str
     organization_id: str
@@ -25,6 +25,7 @@ class TrustAnchor:
 
 @dataclass(frozen=True)
 class ActionEvidence:
+    """Describe source-bound action and person spans with an optional attached department."""
     action_id: str
     source_sha256: str
     action_span: tuple[int, int]
@@ -35,6 +36,7 @@ class ActionEvidence:
 
 @dataclass(frozen=True)
 class PlanAnchor:
+    """Bind a local plan checkpoint to its content hash and input, recording and resource versions."""
     path: Path
     content_sha256: str
     input_version: int
@@ -43,8 +45,10 @@ class PlanAnchor:
 
 
 def validate_plan(anchor, source_text, evidence):
+    """Verify the immutable checkpoint and require one complete source-wide action."""
     if anchor is None or anchor.path.is_symlink() or not anchor.path.is_file():
         raise ValueError('TRUSTED_PLAN_REQUIRED')
+    # Pin file content to the server-held hash before trusting any checkpoint fields.
     raw = anchor.path.read_bytes()
     if sha256(raw).hexdigest() != anchor.content_sha256:
         raise ValueError('PLAN_CHECKPOINT_CHANGED')
@@ -72,6 +76,7 @@ def validate_plan(anchor, source_text, evidence):
 
 
 def load_roster(anchor, *, at=None):
+    """Load a hash-bound, unexpired roster and derive its authorization-sensitive revision."""
     at = at or datetime.now(timezone.utc)
     if (at.tzinfo is None or anchor.expires_at.tzinfo is None
             or at >= anchor.expires_at or not anchor.acl_revision):
@@ -96,6 +101,7 @@ def load_roster(anchor, *, at=None):
     if any(type(p.active) is not bool for p in people):
         raise ValueError('ROSTER_ACTIVE_INVALID')
     aliases = tuple(Alias(**a) for a in value['aliases'])
+    # ACL and expiry changes invalidate evidence even when roster bytes are unchanged.
     revision = sha256(json.dumps({'content':anchor.content_sha256,
                                  'acl_revision':anchor.acl_revision,
                                  'authorized_ids':sorted(anchor.authorized_ids),
@@ -105,6 +111,7 @@ def load_roster(anchor, *, at=None):
 
 
 def resolve_verified(anchor, *, source_text, evidence, plan_anchor=None, original_assignee_id=None, at=None):
+    """Validate source spans and server checkpoints before resolving the local person evidence."""
     checkpoint_sha = validate_plan(plan_anchor, source_text, evidence)
     roster = load_roster(anchor, at=at)
     if not evidence.action_id or sha256(source_text.encode()).hexdigest() != evidence.source_sha256:

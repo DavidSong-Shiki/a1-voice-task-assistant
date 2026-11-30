@@ -1,13 +1,19 @@
+"""Statically test explicit encodings in backend application and operational Python code.
+An AST scanner and in-memory snippets cover filesystem, wrapper, and subprocess text I/O.
+Do not mistake binary operations or non-file open methods for implicit text I/O.
+"""
 import ast
 import re
 from pathlib import Path
 
 
 def scan(source_text, filename):
+    """Return sorted locations of statically recognizable text I/O without explicit encoding."""
     findings = []
     for node in ast.walk(ast.parse(source_text, filename=filename)):
         if not isinstance(node, ast.Call):
             continue
+        # An explicit non-None encoding satisfies this check; encoding=None still relies on the host default.
         if any(
             keyword.arg == 'encoding'
             and not (isinstance(keyword.value, ast.Constant) and keyword.value.value is None)
@@ -53,6 +59,7 @@ def scan(source_text, filename):
                 for keyword in node.keywords
             )
         )
+        # Wrappers and decoded subprocess output use text encodings even without an open-style mode argument.
         if text_wrapper or subprocess_text:
             findings.append((filename, node.lineno, ast.unparse(func)))
             continue
@@ -66,6 +73,7 @@ def scan(source_text, filename):
             if keyword.arg == 'mode':
                 mode = keyword.value
         if isinstance(mode, ast.Constant) and isinstance(mode.value, str) and 'b' not in mode.value:
+            # Exclude archive entries and image-like open methods whose first argument is not a file mode.
             if attribute_open and not re.fullmatch(r'[rwxa][+bt]{0,2}', mode.value):
                 continue
             findings.append((filename, node.lineno, ast.unparse(func)))
@@ -73,6 +81,7 @@ def scan(source_text, filename):
 
 
 def test_source_has_no_implicit_text_encoding():
+    """Require explicit text encodings throughout backend runtime and operational source."""
     backend = Path(__file__).resolve().parents[1]
     paths = list(backend.glob('*.py'))
     for directory in ('src', 'tools', 'asr_windows'):
@@ -87,6 +96,7 @@ def test_source_has_no_implicit_text_encoding():
 
 
 def test_scanner_flags_implicit_text_io():
+    """Detect implicit Path, builtin open, and fdopen text I/O in source snippets."""
     source = "from pathlib import Path\nimport os\nPath('a').read_text()\nPath('a').write_text('x')\nopen('a','w')\nopen('a')\nos.fdopen(3)\nos.fdopen(3,'a')\n"
     findings = scan(source, 'implicit.py')
     assert len(findings) == 6
@@ -94,11 +104,13 @@ def test_scanner_flags_implicit_text_io():
 
 
 def test_scanner_accepts_explicit_and_binary():
+    """Accept explicit encodings, binary modes, and archive entry opens."""
     source = "import os,zipfile\nopen('a','rb')\nopen('a','w',encoding='utf-8')\nos.fdopen(3,'r+b' if X else 'rb')\nos.fdopen(3,'wb')\nzipfile.ZipFile('z').open('n')\nos.open('a',0)\nPath('a').read_text(encoding='utf-8')\n"
     assert scan(source, 'explicit.py') == []
 
 
 def test_scanner_flags_more_text_io_forms():
+    """Detect implicit wrappers, temporary text files, Path opens, and text subprocesses."""
     source = '\n'.join([
         'import io,os,subprocess,tempfile',
         'from pathlib import Path',
@@ -118,6 +130,7 @@ def test_scanner_flags_more_text_io_forms():
 
 
 def test_scanner_accepts_more_explicit_forms():
+    """Accept explicit wrappers and subprocesses while excluding binary and non-file opens."""
     source = '\n'.join([
         'import io,os,subprocess,tempfile,zipfile',
         'from pathlib import Path',

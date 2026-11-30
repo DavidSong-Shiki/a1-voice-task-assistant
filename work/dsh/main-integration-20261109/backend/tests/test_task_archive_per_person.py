@@ -1,7 +1,8 @@
-"""Per-person archive, archive prompt and acceptance notification (item 13).
-
-All tasks, reviews, notices and outbox rows are synthetic and live in the shared
-temporary personal state.  No external provider is called.
+"""Test per-person archive marks, archive prompts and acceptance notices (item 13).
+The employee/admin fixtures use shared temporary personal state; standalone SQLite
+fixtures exercise the index tool. All tasks, reviews, notices and outboxes are synthetic.
+One user's archive or dismissal must not change the other user's view.
+No external provider is called.
 """
 import io
 import json
@@ -26,6 +27,7 @@ P = '/api/v1/demo-mvp'
 
 
 def _key():
+    """Return a fresh idempotency key for a synthetic write."""
     return uuid4().hex
 
 
@@ -42,6 +44,7 @@ def _accept(task_id, *, at=None, decision='accept'):
 
 
 def _marks_row(identifier):
+    """Return ordered user archive marks for one persisted record."""
     from app.models import Session
     with Session() as db:
         return db.execute(text(
@@ -50,6 +53,7 @@ def _marks_row(identifier):
 
 
 def test_per_person_archive_keeps_the_other_party_active(employee):
+    """Archiving/restoring for one party must preserve the other party's archive state."""
     lab = employee
     client = lab['c']
     task = lab['seed']()
@@ -92,6 +96,7 @@ def test_per_person_archive_keeps_the_other_party_active(employee):
 
 
 def test_legacy_shared_archive_reads_for_both_parties_and_restore_migrates(employee):
+    """Restoring legacy shared history must migrate marks while keeping the other party archived."""
     lab = employee
     client = lab['c']
     task = lab['seed']()
@@ -124,6 +129,7 @@ def test_legacy_shared_archive_reads_for_both_parties_and_restore_migrates(emplo
 
 
 def test_personal_archive_blocks_only_that_person(employee):
+    """An employee archive mark must block their writes while leaving leader review available."""
     lab = employee
     client = lab['c']
     task = lab['seed']()
@@ -156,6 +162,7 @@ def test_personal_archive_blocks_only_that_person(employee):
 
 
 def test_archive_prompts_listing_pagination_archive_and_dismiss(employee):
+    """Eligible prompts must page in acceptance order and disappear after archive or dismissal."""
     lab = employee
     client = lab['c']
     now = datetime.now(timezone.utc)
@@ -197,6 +204,7 @@ def test_archive_prompts_listing_pagination_archive_and_dismiss(employee):
 
 
 def test_archive_prompt_dismiss_cas_idempotency_and_validation(employee):
+    """Dismissal must validate eligibility/version and avoid duplicate changes or audits."""
     lab = employee
     client = lab['c']
     open_task = lab['seed']()
@@ -226,6 +234,7 @@ def test_archive_prompt_dismiss_cas_idempotency_and_validation(employee):
 
 
 def _audit_events(name):
+    """Count organization-scoped audit rows matching an event name."""
     from app import demo_mvp as m
     from app.models import Record, Session
     from app.service import unpack
@@ -236,6 +245,7 @@ def _audit_events(name):
 
 
 def test_accept_enqueues_one_notice_and_one_outbox_for_receiver(employee):
+    """Acceptance must create one receiver notice/outbox and reject repeated review transitions."""
     lab = employee
     client = lab['c']
     task = assignment(lab)
@@ -279,6 +289,7 @@ def test_accept_enqueues_one_notice_and_one_outbox_for_receiver(employee):
 
 
 def test_return_enqueues_returned_not_accepted(employee):
+    """Returning a task must queue a returned event without any accepted event."""
     lab = employee
     client = lab['c']
     task = assignment(lab)
@@ -295,6 +306,7 @@ def test_return_enqueues_returned_not_accepted(employee):
 
 
 def test_admin_org_history_any_mark_and_csv_current_user(employee, admin):
+    """Admin history must honor any mark while CSV uses only the acting user's mark."""
     lab = employee
     employee_client = lab['c']
     task = lab['seed']()
@@ -317,6 +329,7 @@ def test_admin_org_history_any_mark_and_csv_current_user(employee, admin):
 
 
 def test_auto_archive_marks_both_parties(admin):
+    """Automatic archival must persist system-owned marks for both task participants."""
     from app import archive_job
     from app.models import Session
     pilot_fixture, client = admin
@@ -331,6 +344,7 @@ def test_auto_archive_marks_both_parties(admin):
 
 
 def _raw_completed_task_for_auto_archive():
+    """Insert a synthetic task completed 100 days ago and return its identifier."""
     from app import demo_mvp as m
     from app.models import Session
     now = datetime.now(timezone.utc)
@@ -354,6 +368,7 @@ def _raw_completed_task_for_auto_archive():
 
 
 def test_task_archive_marks_tool_drift_and_rebuild(tmp_path):
+    """The index tool must migrate legacy marks, detect drift and repair them idempotently."""
     path = tmp_path / 'marks.sqlite3'
     legacy = {
         'source_kind': 'demo_mvp', 'synthetic': True, 'status': 'completed',

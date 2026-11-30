@@ -1,4 +1,7 @@
-"""Synthetic full-directory dispatch; no external sends."""
+"""Check synthetic full-directory dispatch for owners, delegates and members.
+The members fixture and visibility fake supply isolated login/assignment flows;
+opened grants one synthetic delegate admin access without external sends.
+Recipient policy must still reject disabled members regardless of creator role."""
 from uuid import uuid4
 import pytest
 from test_personal_pilot import pilot  # noqa: F401
@@ -8,6 +11,7 @@ from app_visibility_fake import visibility_fake  # noqa: F401
 
 @pytest.fixture
 def opened(members, visibility_fake):
+    """Grant a synthetic delegate and return owner/delegate clients with member state."""
     from test_admin_center import grant
     grant(members['pilot'])
     owner = login(members, members['pilot'].cfg['owner_user_id'])
@@ -17,6 +21,7 @@ def opened(members, visibility_fake):
 
 
 def test_full_directory(opened):
+    """Expose the complete synthetic directory to owner and delegate."""
     lab, owner, delegate = opened
     for client in (owner, delegate):
         people = ok(client.get(L + '/employees?page_size=100'))
@@ -28,6 +33,7 @@ def test_full_directory(opened):
 
 @pytest.mark.parametrize('creator', ['owner', 'delegate'])
 def test_non_delegate_assignment(opened, creator):
+    """Allow ordinary assignment to non-delegates with employee visibility."""
     lab, owner, delegate = opened
     client = owner if creator == 'owner' else delegate
     identifier, _ = assign(client, lab['ids']['MEMBER-B'], '合成全员下派')
@@ -38,6 +44,7 @@ def test_non_delegate_assignment(opened, creator):
 
 
 def test_owner_to_delegate(opened):
+    """Mark owner-to-delegate work with its two-person actor and employee visibility."""
     lab, owner, delegate = opened
     identifier, _ = assign(owner, lab['ids']['MEMBER-A'], '合成双人下派')
     from app.delegate_grant import actor_for_employee
@@ -47,6 +54,7 @@ def test_owner_to_delegate(opened):
 
 
 def test_member_to_delegate(opened):
+    """Treat member-to-delegate work as ordinary assignment without two-person scope flags."""
     lab, _owner, delegate = opened
     member = login(lab, 'MEMBER-B')
     identifier, _ = assign(member, lab['ids']['MEMBER-A'], '合成成员派给负责人')
@@ -56,8 +64,10 @@ def test_member_to_delegate(opened):
 
 @pytest.mark.parametrize('creator', ['owner', 'delegate'])
 def test_disabled_recipient(opened, creator):
+    """Reject disabled recipients for both owner and delegate assignment."""
     lab, owner, delegate = opened
     b = lab['ids']['MEMBER-B']
+    # Directory visibility does not grant assignment permission when member policy is disabled.
     set_policy(lab, b, enabled=False)
     client = owner if creator == 'owner' else delegate
     people = ok(client.get(L + '/employees'))

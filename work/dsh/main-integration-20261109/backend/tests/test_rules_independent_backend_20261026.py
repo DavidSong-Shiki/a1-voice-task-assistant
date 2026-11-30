@@ -1,4 +1,7 @@
-"""Non-author rule checks for the frozen title-only improvement."""
+"""Independently check the frozen title-only rule improvement in demo_rules.
+Parameterized synthetic sentences cover execution, report, confirmation, query, and negation.
+Removing a unique person span must retain category and literal evidence without binding identity.
+"""
 import pytest
 from app.demo_rules import parse_demo_text
 
@@ -10,8 +13,10 @@ from app.demo_rules import parse_demo_text
  ('不要让安装部小王完成TEST巡检','unknown','安装部小王','TEST巡检'),
 ])
 def test_nonauthor_unique_person_span_title_does_not_change_category_or_evidence(text,category,removed,retained):
+    """Remove only the unique person span while retaining category, task content, and literal evidence."""
     action=parse_demo_text(text,entered_at='2026-10-26T10:00:00+08:00')['actions'][0]
     assert action['category']==category
     assert removed not in action['title'] and retained in action['title']
     assert action['assignee_mention']==removed and action['evidence']==[text]
+    # Title cleanup must not turn a textual person mention into an identity binding.
     assert 'assignee_id' not in action

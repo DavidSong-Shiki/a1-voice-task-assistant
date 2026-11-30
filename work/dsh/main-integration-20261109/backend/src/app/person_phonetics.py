@@ -1,4 +1,6 @@
-"""Fixed dictionary identity rules under explicit owner authorization; no ASR rewrite."""
+"""Dictionary-based name evidence used by person and directory resolution.
+Keep pronunciation comparisons deterministic and preserve conflicting stable identities.
+Rules operate under explicit owner authorization and never rewrite ASR text."""
 import re
 from functools import lru_cache
 from pypinyin import pinyin, Style
@@ -7,6 +9,7 @@ RULE_VERSION = 'pypinyin-0.54.0-tone3-compatible-unique-id-auto-v6-rl-toneless'
 
 @lru_cache(maxsize=4096)
 def readings(name):
+    """Return cached per-character toneless heteronyms for a bounded Chinese full name."""
     if not isinstance(name, str) or not re.fullmatch(r'[\u4e00-\u9fff]{2,8}', name):
         return ()
     # Per-character heteronyms retain alternate surname readings, without
@@ -22,7 +25,9 @@ def readings(name):
 
 def near_syllable(a, b):
     # Normalize only retroflex initials and the listed nasal finals; these may combine.
+    """Compare listed pronunciation variations, including manual-only n/l and r/l suggestions."""
     def normalized(value):
+        """Fold retroflex initials and the supported nasal finals for comparison."""
         value = re.sub(r'^(zh|ch|sh)', lambda m: m.group(1)[0], value)
         return re.sub(r'(ang|eng|ing)$', lambda m: m.group(1)[:-1], value)
     if a != b and normalized(a) == normalized(b):
@@ -34,6 +39,7 @@ def near_syllable(a, b):
             (a.startswith('l') and b.startswith('r'))) and a[1:] == b[1:]
 
 def suggestion_basis(mention, name):
+    """Return a homophone or near-pronunciation manual-selection basis, or None."""
     a, b = readings(mention), readings(name)
     if not a or not b or len(a) != len(b):
         return None
@@ -46,6 +52,7 @@ def suggestion_basis(mention, name):
 
 
 def relaxed_basis(mention, name):
+    """Return the restricted toneless or r/l evidence basis while preserving surname constraints."""
     basis = suggestion_basis(mention, name)
     if not basis or len(mention) != len(name):
         return None
@@ -64,6 +71,7 @@ def relaxed_basis(mention, name):
 
 @lru_cache(maxsize=4096)
 def toned_readings(name):
+    """Return cached, validated per-character tone-number readings or an empty tuple."""
     if not isinstance(name,str) or not re.fullmatch(r'[\u4e00-\u9fff]{2,8}',name):return ()
     result=[]
     for character in name:
@@ -75,6 +83,7 @@ def toned_readings(name):
 
 
 def identity_basis(mention,name):
+    """Return strict or compatible evidence only when every syllable shares a toned reading."""
     a,b=toned_readings(mention),toned_readings(name)
     if not a or not b or len(a)!=len(b) or any(not x.intersection(y) for x,y in zip(a,b)):return None
     # Every syllable must have a common dictionary reading with the same tone.
@@ -82,6 +91,7 @@ def identity_basis(mention,name):
 
 
 def near_basis(mention, name):
+    """Return evidence for one or two tone-preserving nasal or retroflex differences."""
     a, b = toned_readings(mention), toned_readings(name)
     if not a or not b or len(a) != len(b):
         return None
@@ -98,9 +108,11 @@ def near_basis(mention, name):
 
 
 def fuzzy_basis(mention, name):
+    """Return a single tone or f/h difference basis under the surname and tone restrictions."""
     a, b = toned_readings(mention), toned_readings(name)
     if not a or not b or len(a) != len(b):
         return None
+    # For longer names, fuzzy matching cannot replace the surname evidence.
     if len(a) >= 3 and not a[0].intersection(b[0]):
         return None
     differences = [(x, y) for x, y in zip(a, b) if not x.intersection(y)]
@@ -127,12 +139,14 @@ def fuzzy_basis(mention, name):
 
 
 def unique_people(people):
+    """Merge departments by stable person ID, rejecting conflicting identity or department data."""
     import copy
     result={}
     for person in people:
         key=person['id']
         if key not in result:result[key]=copy.deepcopy(person);continue
         prior=result[key]
+        # Multiple department rows may merge only when the stable identity agrees.
         for field in ('name','identity_organization_id','identity_evidence'):
             if prior.get(field)!=person.get(field):raise ValueError('DIRECTORY_IDENTITY_CONFLICT')
         departments={d['id']:d for d in prior.get('departments',[])}
