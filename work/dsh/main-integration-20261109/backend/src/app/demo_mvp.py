@@ -972,9 +972,6 @@ def build_app(*,instance_id:str,personal_code_resolver=None,recording_transcribe
         employee_auth=register_employee(app,profile_provider=employee_profile_provider)
         from app.leader_lifecycle import register as register_lifecycle
         register_lifecycle(app,employee_auth)
-        from fastapi.staticfiles import StaticFiles
-        employee_static=ROOT/'web/employee-mobile'
-        if employee_static.is_dir():app.mount('/employee',StaticFiles(directory=employee_static,html=True),name='employee-mobile')
         from app.capture_pairing import register as register_capture
         register_capture(app,auth=auth)
         from app.personal_auth import install

@@ -7,8 +7,6 @@ RUN python -m pip install --no-cache-dir --require-hashes --only-binary=:all: -r
 COPY personal_runner.py directory_admin.py live_model_admin.py owner_push_admin.py delegate_admin.py admin_center_admin.py ./
 COPY tools/state_cli.py tools/database_gate.py tools/directory_validation.py ./tools/
 COPY src/app/*.py src/app/*.json ./src/app/
-COPY web/leader-mobile/*.html web/leader-mobile/*.js web/leader-mobile/*.css ./web/leader-mobile/
-COPY web/employee-mobile/*.html web/employee-mobile/*.js web/employee-mobile/*.css ./web/employee-mobile/
 COPY web/app/ ./web/app/
 COPY web/admin/ ./web/admin/
 COPY vendor/dingtalk.open.js vendor/dingtalk-sdk-manifest.json ./vendor/

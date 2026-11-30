@@ -116,10 +116,6 @@ class Confirm(RecipientKeyed):
     audio_sha256:str=Field(pattern=r'^[a-f0-9]{64}$')
 
 def register(app,*,auth):
-    @app.get('/capture/')
-    def page():
-        require_enabled();return FileResponse(m.ROOT/'web/leader-mobile/capture.html',media_type='text/html')
-
     @app.post('/api/v1/leader/capture-pairs')
     def create_pair(body:PairCreate,req:Request,user=Depends(auth),db=Depends(m.dbdep)):
         require_enabled()

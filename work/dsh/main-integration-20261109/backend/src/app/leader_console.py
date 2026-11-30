@@ -184,8 +184,6 @@ def save_audio(app,db,user,row,value,version,key,signature,temp,size,digest,back
 
 def register(app,*,auth):
     prefix='/api/v1/leader'
-    static=m.ROOT/'web/leader-mobile'
-    if static.is_dir():app.mount('/leader',StaticFiles(directory=static,html=True),name='leader-mobile')
 
     app_static=m.ROOT/'web/app'
     if app_static.is_dir():app.mount('/app',StaticFiles(directory=app_static,html=True),name='app')

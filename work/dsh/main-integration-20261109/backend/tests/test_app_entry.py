@@ -8,6 +8,14 @@ def test_root_redirects_to_app(pilot):
  r=pilot.client().get('/',follow_redirects=False)
  assert r.status_code==307 and r.headers['location']=='/app/'
 
+def test_root_redirect_keeps_query(pilot):
+ c=pilot.client()
+ for method in (c.get,c.head):
+  for query in ('?task_id='+TASK+'&x=1',''):
+   r=method('/'+query,follow_redirects=False)
+   assert r.status_code==307
+   assert r.headers['location']=='/app/'+query
+
 def test_legacy_entries_redirect_with_query(pilot):
  c=pilot.client()
  for path in ('/leader','/leader/','/leader/index.html','/employee','/employee/','/employee/index.html'):
@@ -24,12 +32,11 @@ def test_app_index_public(pilot):
  assert r.status_code==200 and r.content==(m.ROOT/'web/app/index.html').read_bytes()
  assert c.get('/app/?task_id='+TASK,follow_redirects=False).status_code==200
 
-def test_legacy_files_still_served(pilot):
- from app import demo_mvp as m
- c=pilot.client()
- for file in (m.ROOT/'web/leader-mobile/capture.html',next(p for p in (m.ROOT/'web/leader-mobile/assets').iterdir() if p.is_file())):
-  r=c.get('/leader/'+str(file.relative_to(m.ROOT/'web/leader-mobile')),follow_redirects=False)
-  assert r.status_code==200 and r.content==file.read_bytes()
+def test_legacy_files_not_served(pilot):
+ c=pilot.login()[0]
+ for path in ('/leader/leader.js','/leader/capture.html','/employee/employee.js','/capture/'):
+  r=c.get(path,follow_redirects=False)
+  assert r.status_code in (401,403,404)
 
 def test_app_assets_served(pilot):
  from app import demo_mvp as m

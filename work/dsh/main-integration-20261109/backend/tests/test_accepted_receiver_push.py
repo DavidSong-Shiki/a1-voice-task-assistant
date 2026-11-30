@@ -86,7 +86,7 @@ def test_switch_on_enqueues_exactly_one_and_sends_to_verified_receiver(employee)
  result=asyncio.run(push.dispatch_one(b[0],b[1],sender=transport));assert result['state']=='accepted'
  sent=[x for x in calls if x.url.path.endswith('/asyncsend_v2')];assert len(sent)==1
  card=json.loads(sent[0].content)['msg']['action_card']
- assert card['single_url'].endswith('/employee/?task_id='+t['id'])
+ assert card['single_url'].endswith('/app/?task_id='+t['id'])
  leader=accepted['reviews'][-1]['author']['name']
  assert leader+'已确认「'+t['title']+'」完成' in card['markdown']
 

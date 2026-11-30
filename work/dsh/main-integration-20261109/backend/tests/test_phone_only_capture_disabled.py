@@ -22,7 +22,7 @@ def test_closed_default_blocks_all_intake_before_writes(pilot):
  c=pilot.login()[0];e=pilot.client();assert ok(c.get('/api/v1/auth/session'))['features']['external_capture_pairing'] is False
  assert ok(c.get('/api/v1/leader/config'))['features']['external_capture_pairing'] is False
  before=snapshot();ident=str(uuid4())
- blocked(c.post(P,json={'idempotency_key':uuid4().hex}));blocked(e.post(E+'/claim',json={'pair_code':'ABCDE-FGHIJ'}));blocked(e.get(E+'/session'));blocked(e.get('/capture/'))
+ blocked(c.post(P,json={'idempotency_key':uuid4().hex}));blocked(e.post(E+'/claim',json={'pair_code':'ABCDE-FGHIJ'}));blocked(e.get(E+'/session'));assert e.get('/capture/').status_code in (401,403,404)
  blocked(c.post(P+'/'+ident+'/approve',json={'idempotency_key':uuid4().hex,'version':1,'verification_code':'000000'}))
  blocked(e.post(E+'/recordings',json={'idempotency_key':uuid4().hex,'pair_id':ident,'title':'synthetic','filename':'s.wav','mime_type':'audio/wav'}))
  blocked(e.put(E+'/recordings/'+ident+'/audio',content=wav_bytes(),headers={'Content-Type':'audio/wav','X-A1-Version':'1','X-A1-Idempotency-Key':uuid4().hex}))

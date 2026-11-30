@@ -1,2 +1,0 @@
-// Initial HTML stays gated if an entry module cannot load or execute.
-(()=>{const fail=()=>{const shell=document.getElementById('boot-shell');if(shell.hidden)return;document.getElementById('boot-message').textContent='页面加载未完成，请重试。';document.getElementById('boot-progress').hidden=true;const retry=document.getElementById('boot-retry');retry.hidden=false;retry.disabled=false;};window.addEventListener('error',fail,true);window.addEventListener('unhandledrejection',fail);document.getElementById('boot-retry').onclick=()=>location.reload();})();

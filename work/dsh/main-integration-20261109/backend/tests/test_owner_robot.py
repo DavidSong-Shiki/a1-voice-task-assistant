@@ -97,7 +97,7 @@ def test_shared_quota_cross_channel_claim_no_replay_and_exact_query(employee, mo
     assert result['channel'] == robot.ROBOT and result['state'] == 'accepted'
     assert result['provider_task_id'] is None
     card = json.loads(json.loads(calls[-1].content)['msgParam'])
-    assert parse_qs(urlsplit(card['singleURL']).query)['redirect_url'][0].endswith('/employee/?task_id=' + task['id'])
+    assert parse_qs(urlsplit(card['singleURL']).query)['redirect_url'][0].endswith('/app/?task_id=' + task['id'])
     assert card['text'].split('\n\n[遇到问题？点此反馈](', 1)[0] == '## 新任务待接收\n\n任务：' + task['title']
     assert '/app/?feedback=1' in card['text']
     monkeypatch.setattr(robot, 'RobotNotice', lambda code: reader if code == 'SYNTHETIC-ROBOT' else None)
@@ -137,7 +137,7 @@ def test_robot_owner_binding_and_unknown_blocks_all_routes(employee):
         robot.robot_payload(bad, {**grant, 'recipient_user_id': bad['owner_user_id']}, event, 'SYNTHETIC-ROBOT')
     leader_event = {**event, 'type': 'submitted', 'recipient_role': 'leader'}
     leader = json.loads(robot.robot_payload(cfg, grant, leader_event, 'SYNTHETIC-ROBOT')['msgParam'])
-    assert parse_qs(urlsplit(leader['singleURL']).query)['redirect_url'][0].endswith('/leader/?task_id=' + event['task_id'])
+    assert parse_qs(urlsplit(leader['singleURL']).query)['redirect_url'][0].endswith('/app/?task_id=' + event['task_id'])
     sender, calls = transport(employee, ambiguous=True)
     assert asyncio.run(push.dispatch_one(*row[:2], sender=sender))['state'] == 'unknown'
     assert data()['global_halted'] is True and data()['used_total'] == 1
@@ -163,7 +163,7 @@ def test_robot_card_opens_bound_microapp_with_exact_task_query(role, event_type)
     assert parse_qs(link.query) == {
         'corpid': ['SYNTHETIC-corp'], 'container_type': ['work_platform'],
         'app_id': ['0_123456'], 'redirect_type': ['jump'],
-        'redirect_url': [f'https://a1.example.test/{role}/?task_id={identifier}']}
+        'redirect_url': [f'https://a1.example.test/app/?task_id={identifier}']}
     assert 'https%3A%2F%2F' in card['singleURL']
     assert '%253A' not in card['singleURL']
     assert 'SYNTHETIC-user' not in card['singleURL']

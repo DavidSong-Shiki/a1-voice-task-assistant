@@ -270,11 +270,11 @@ def install(app,*,identity_resolver=None):
     async def boundary(req,call_next):
         try:
             path=req.url.path
-            if path=='/':return RedirectResponse('/app/',307)
+            if path=='/':return RedirectResponse('/app/'+('?'+req.url.query if req.url.query else ''),307)
             if req.method in ('GET','HEAD') and path in ('/leader','/leader/','/leader/index.html','/employee','/employee/','/employee/index.html'):
                 return RedirectResponse('/app/'+('?' + req.url.query if req.url.query else ''),307)
             if path.startswith('/api/v1/trial/') or path.startswith('/web/') or path in ('/api/v1/demo/session','/api/v1/demo-mvp/session') and req.method!='GET':fail('NOT_FOUND',404)
-            public_asset=(req.method in ('GET','HEAD') and (path.startswith('/app/') or path.startswith('/leader/') or path.startswith('/employee/') or path.startswith('/admin/') or path in ('/app','/employee','/leader','/admin','/assets/dingtalk-sdk.js','/capture/')))
+            public_asset=(req.method in ('GET','HEAD') and (path.startswith('/app/') or path.startswith('/admin/') or path in ('/app','/employee','/leader','/admin','/assets/dingtalk-sdk.js')))
             if not public_asset:
                 if path=='/api/v1/auth/config' and req.method=='GET':
                     try:cfg,_=policy();connection(req,cfg)

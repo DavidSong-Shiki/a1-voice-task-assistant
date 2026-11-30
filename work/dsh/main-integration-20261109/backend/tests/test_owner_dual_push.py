@@ -54,7 +54,7 @@ def test_two_roles_json_privacy_exact_query_and_event_dedup(employee,monkeypatch
  c=employee['c'];grant(employee);clk=clock(monkeypatch);t=assignment(employee);sender,calls=adapter(employee)
  s=ok(c.get(E+'/session'));assert s['external_notifications_enabled'] is True and s['notification_scope']=='verified_owner_only' and s['other_employee_delivery_enabled'] is False
  b=box('employee');r=asyncio.run(push.dispatch_one(b[0],b[1],sender=sender));assert r['state']=='accepted' and r['delivery_state']=='unverified'
- request=next(x for x in calls if x.url.path.endswith('/asyncsend_v2'));assert json.loads(request.content)['msg']['action_card']['single_url'].endswith('/employee/?task_id='+t['id'])
+ request=next(x for x in calls if x.url.path.endswith('/asyncsend_v2'));assert json.loads(request.content)['msg']['action_card']['single_url'].endswith('/app/?task_id='+t['id'])
  current=latest(b[0]);assert asyncio.run(push.query_one(current[0],current[1],sender=sender))['delivery_state']=='platform_reported_read'
  with Session() as db:
   push.enqueue(db,db.get(Record,current[2]['event_id']),['employee'],employee['own'],personal_auth.policy()[1]);db.commit()
@@ -63,7 +63,7 @@ def test_two_roles_json_privacy_exact_query_and_event_dedup(employee,monkeypatch
  t=ok(c.post(E+'/tasks/'+t['id']+'/progress',json=body(t,submit_for_acceptance=True,artifact='合成成果')))
  leader=next(v for v in outboxes() if v[2].get('event_type')=='submitted');clk.offset=31
  assert asyncio.run(push.dispatch_one(leader[0],leader[1],sender=sender))['state']=='accepted'
- sent=[json.loads(x.content) for x in calls if x.url.path.endswith('/asyncsend_v2')];assert len(sent)==2 and sent[-1]['msg']['action_card']['single_url'].endswith('/leader/?task_id='+t['id'])
+ sent=[json.loads(x.content) for x in calls if x.url.path.endswith('/asyncsend_v2')];assert len(sent)==2 and sent[-1]['msg']['action_card']['single_url'].endswith('/app/?task_id='+t['id'])
  s=ok(c.get(L+'/push/status'));assert s['contract_version']=='owner-push.v2' and s['other_employee_delivery_enabled'] is False and s['owner_employee_push_enabled'] is True
 
 
@@ -116,7 +116,7 @@ def test_all_event_previews_use_visible_headings_and_role_bound_links(employee):
             if kind=='accepted' else f'## {push.BRIEF[kind]}\n\n任务：合成任务名')
   assert card['markdown'].split('\n\n[遇到问题？点此反馈](', 1)[0]==expected
   assert card['single_title']=='查看任务'
-  assert 'PRIVATE' not in raw and payload['msg']['action_card']['single_url'].endswith('/'+role+'/?task_id='+identifier)
+  assert 'PRIVATE' not in raw and payload['msg']['action_card']['single_url'].endswith('/app/?task_id='+identifier)
   assert payload['userid_list']==cfg['owner_user_id'] and payload['to_all_user'] is False
 
 def test_member_departed_card_preview(employee):
