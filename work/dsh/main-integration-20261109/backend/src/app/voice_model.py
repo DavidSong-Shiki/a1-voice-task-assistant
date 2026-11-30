@@ -56,6 +56,10 @@ def validate(content,text):
         return d
     try:
         if type(content) is not str or not 0<len(content)<=200000:raise ValueError()
+        stripped=content.strip()
+        lines=stripped.splitlines()
+        if len(lines)>=3 and lines[0] in ('```','```json') and lines[-1]=='```':
+            content='\n'.join(lines[1:-1])
         plan=Plan.model_validate(json.loads(content,object_pairs_hook=pairs,parse_constant=lambda _:(_ for _ in ()).throw(ValueError())))
         for index, action in enumerate(plan.actions,1):
             if any(not v or v not in text for v in action.evidence):invalid_evidence(index,'evidence')

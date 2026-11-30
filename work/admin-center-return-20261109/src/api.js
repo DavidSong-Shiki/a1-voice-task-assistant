@@ -59,6 +59,7 @@ export const api = {
   feedbackDetail: (id, signal) => request(admin + '/feedback/' + encodeURIComponent(id), { signal }),
   feedbackStatus: (id, body) => request(admin + '/feedback/' + encodeURIComponent(id) + '/status', { method: 'POST', body }),
   logout: () => request(admin + '/auth/logout', { method: 'POST' }),
+  aiUsage: (days) => request(admin + '/ai-usage?days=' + days),
   model: () => request(admin + '/model'),
   activateModel: (body) => request(admin + '/model/activate', { method: 'POST', body }),
   renameModelKey: (id, body) => request(admin + '/model/keys/' + encodeURIComponent(id), { method: 'PATCH', body }),

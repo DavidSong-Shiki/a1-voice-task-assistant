@@ -276,7 +276,7 @@ def test_deepseek_legacy_key_activation_and_replacement(pilot, tmp_path, monkeyp
         payload = json.loads(req.content); calls.append(req)
         assert str(req.url) == 'https://api.deepseek.com/chat/completions'
         assert payload['thinking'] == {'type': 'disabled'} and 'enable_thinking' not in payload
-        return httpx.Response(200, json={'model': 'deepseek-flash', 'choices': [{'finish_reason': 'stop'}]})
+        return httpx.Response(200, json={'model': 'deepseek-flash', 'choices': [{'finish_reason': 'stop', 'message': {'content': '{"ok":true}'}}]})
     monkeypatch.setattr(admin_model, 'TRANSPORT', httpx.MockTransport(provider))
     c = lab['c']
     for version, supplied, expected in [(0, '', legacy), (1, replacement, replacement)]:

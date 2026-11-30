@@ -12,7 +12,7 @@ from app.voice_model import LIVE_MODEL,ModelError,request_payload,validate
 from app.live_enable_checkpoint import fingerprint
 from app.personal_policy import private_bytes,decode,scope_hash
 from app import live_model_budget as budget
-from app import model_settings
+from app import model_settings, model_catalog
 STAGE='a1-live-real-transcript-20261028'
 KEYS={'version','enabled','mode','stage_id','authorization_ref','account_ref','owner_scope_sha256','authorized_after','pricing_verified_at','pricing_valid_until','pricing_ref','asr_socket','api_key_file','budget_state_dir'}
 
@@ -207,7 +207,7 @@ class LiveAnalyzer:
       raw+=chunk
       if len(raw)>262144:raise ModelError('MODEL_RESPONSE_TOO_LARGE')
    data=decode(raw)
-   if not isinstance(data,dict) or data.get('model')!=snap['model']:raise ModelError('MODEL_PROVIDER_REVISION_UNKNOWN')
+   if not isinstance(data,dict) or not model_catalog.response_model_ok(snap['provider'],snap['model'],data.get('model')):raise ModelError('MODEL_PROVIDER_REVISION_UNKNOWN')
    usage=data.get('usage');valid=budget.settle(budget.path(self.budget_state),self.cfg,claim,usage=usage);settled=True
    if not valid:raise ModelError('MODEL_USAGE_OUT_OF_BOUNDS')
    choice=data['choices'][0]
@@ -270,7 +270,7 @@ class LiveAnalyzer:
       raw+=chunk
       if len(raw)>262144:raise ModelError('MODEL_RESPONSE_TOO_LARGE')
    data=decode(raw)
-   if not isinstance(data,dict) or data.get('model')!=snap['model']:raise ModelError('MODEL_PROVIDER_REVISION_UNKNOWN')
+   if not isinstance(data,dict) or not model_catalog.response_model_ok(snap['provider'],snap['model'],data.get('model')):raise ModelError('MODEL_PROVIDER_REVISION_UNKNOWN')
    usage=data.get('usage');valid=budget.settle(budget.path(self.budget_state),self.cfg,claim,usage=usage);settled=True
    if not valid:raise ModelError('MODEL_USAGE_OUT_OF_BOUNDS')
    choice=data['choices'][0]

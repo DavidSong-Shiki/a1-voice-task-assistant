@@ -3,7 +3,7 @@ import { createRoot } from 'react-dom/client';
 import {
   Activity, ArrowLeft, ArrowUpRight, Building2, ChartNoAxesCombined, Check, CheckCheck, CheckCircle2, ChevronRight,
   ClipboardList, Clock3, Download, History, Inbox, Info, LayoutDashboard, Loader2, LogOut,
-  Cpu, Eye, EyeOff, MessageSquareWarning, Moon, RefreshCw, Search, Settings2, ShieldCheck, Sun, TriangleAlert, UserCheck, Users, UserX, X,
+  Coins, Cpu, Eye, EyeOff, MessageSquareWarning, Moon, RefreshCw, Search, Settings2, ShieldCheck, Sun, TriangleAlert, UserCheck, Users, UserX, X,
 } from 'lucide-react';
 import { api, ApiError, download } from './api';
 import { loginWithPassword } from './auth';
@@ -19,6 +19,7 @@ const PAGES = [
   ['data', '任务与数据', ChartNoAxesCombined],
   ['runs', '运行状态', Activity],
   ['feedback', '问题反馈', MessageSquareWarning],
+  ['usage', 'AI 用量', Coins],
   ['model', '模型与密钥', Cpu],
   ['settings', '设置与记录', Settings2],
 ];
@@ -174,6 +175,78 @@ function Gate({ phase, message, onLogin, onRetry, busy }) {
   );
 }
 
+function usageMoney(micro) {
+  if (micro === 0) return '¥0';
+  if (micro > 0 && micro < 10000) return '<¥0.01';
+  return '¥' + (micro / 1000000).toFixed(2).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+}
+
+function usageTokens(tokens) {
+  return tokens < 10000 ? tokens.toLocaleString('zh-CN') : (tokens / 10000).toFixed(1) + ' 万';
+}
+
+function AiUsage({ onAuthError }) {
+  const [days, setDays] = useState(30);
+  const [retry, setRetry] = useState(0);
+  const [data, setData] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+  useEffect(() => {
+    let current = true;
+    setLoading(true); setError('');
+    api.aiUsage(days).then(value => {
+      if (current) setData(value);
+    }).catch(problem => {
+      if (!current) return;
+      onAuthError(problem); setError(problem.message || '用量读取失败，请稍后重试');
+    }).finally(() => { if (current) setLoading(false); });
+    return () => { current = false; };
+  }, [days, retry, onAuthError]);
+  const retryButton = <button className="button" onClick={() => setRetry(value => value + 1)}>重试</button>;
+  let content;
+  if (loading) content = <section className="panel"><p role="status">正在读取用量…</p></section>;
+  else if (error) content = <section className="panel usage-error"><p role="alert">{error}</p>{retryButton}</section>;
+  else if (!data?.available) content = <section className="panel usage-unavailable"><Empty title={{ NO_LIVE_MODEL: '当前没有启用大模型，暂无用量', LEDGER_MISSING: '还没有任何调用记录', LEDGER_UNREADABLE: '用量记录暂时读取失败，请稍后重试' }[data?.reason] || '用量暂时不可用'} text="" action={data?.reason === 'LEDGER_UNREADABLE' ? retryButton : undefined} /></section>;
+  else {
+    const { totals, daily, by_member: members, by_source: sources } = data;
+    const max = Math.max(0, ...daily.map(item => item.cost_micro_cny));
+    const hasCalls = daily.some(item => item.calls > 0);
+    const sourceCost = sources.reduce((sum, item) => sum + item.cost_micro_cny, 0);
+    const sourceCalls = sources.reduce((sum, item) => sum + item.calls, 0);
+    const interval = days === 7 ? 1 : days === 30 ? 5 : 15;
+    content = <div className="usage-loaded" data-days={data.days}>
+      <div className="stat-grid">
+        <Stat label="今日花费" value={usageMoney(totals.today.cost_micro_cny)} note="已结算调用" icon={Coins} />
+        <Stat label="本月花费" value={usageMoney(totals.month.cost_micro_cny)} note="已结算调用" icon={Coins} />
+        <Stat label="调用次数" value={totals.range.calls.toLocaleString('zh-CN')} note={totals.range.unknown_calls ? `结果未知 ${totals.range.unknown_calls.toLocaleString('zh-CN')} 次` : '全部已结算'} icon={Activity} />
+        <Stat label="tokens" value={usageTokens(totals.range.tokens)} note="已结算调用" icon={Cpu} />
+      </div>
+      <section className="panel usage-daily"><Section title="每日花费" />
+        {!hasCalls ? <Empty title="这段时间没有调用" text="" /> : <div className="chart usage-chart" role="group" aria-label="每日花费与调用次数">
+          <div className="chart-y">{[max, max * 2 / 3, max / 3, 0].map((value, index) => <span key={index}>{usageMoney(value)}</span>)}</div>
+          <div className="chart-plot"><div className="chart-lines"><i /><i /><i /><i /></div><div className="chart-bars">
+            {daily.map((item, index) => {
+              const label = `${item.date.slice(5).replace('-', '/')} 花费 ${usageMoney(item.cost_micro_cny)}，调用 ${item.calls.toLocaleString('zh-CN')} 次`;
+              return <div className="chart-column" key={item.date}><div className="bar-single" role="img" title={label} aria-label={label}><i style={{ height: (max ? item.cost_micro_cny / max * 100 : 0) + '%' }} /></div><span>{index === daily.length - 1 ? '今天' : index % interval === 0 ? item.date.slice(5).replace('-', '/') : ''}</span></div>;
+            })}
+          </div></div>
+        </div>}
+      </section>
+      <div className="usage-breakdown">
+        <section className="panel usage-sources"><Section title="按来源" /><div className="usage-source-list">
+          {[['recording', '录音指令'], ['text', '文字指令']].map(([source, label]) => {
+            const item = sources.find(row => row.source === source) || { calls: 0, cost_micro_cny: 0 };
+            const ratio = sourceCost ? item.cost_micro_cny / sourceCost : sourceCalls ? item.calls / sourceCalls : 0;
+            return <div className="usage-source" key={source}><span>{label}</span><b>{item.calls.toLocaleString('zh-CN')} 次 · {usageMoney(item.cost_micro_cny)}</b><div className="usage-meter" role="img" aria-label={`${label}占比 ${(ratio * 100).toFixed(1)}%`}><i style={{ width: ratio * 100 + '%' }} /></div></div>;
+          })}
+        </div></section>
+        <section className="panel usage-members"><Section title="按成员" />{members.length ? <table className="usage-table"><thead><tr><th scope="col">成员</th><th scope="col">调用次数</th><th scope="col">tokens</th><th scope="col">花费</th></tr></thead><tbody>{members.map(item => <tr key={item.id || 'deleted'} className={item.id === null || item.name === '已删除的记录' ? 'muted' : undefined}><th scope="row">{item.name}</th><td>{item.calls.toLocaleString('zh-CN')}</td><td>{usageTokens(item.tokens)}</td><td>{usageMoney(item.cost_micro_cny)}</td></tr>)}</tbody></table> : <Empty title="还没有成员调用记录" text="" />}</section>
+      </div>
+    </div>;
+  }
+  return <div className="ai-usage"><div className="usage-range" role="group" aria-label="用量时间范围">{[7, 30, 90].map(value => <button key={value} className="button" aria-pressed={days === value} onClick={() => setDays(value)}>近 {value} 天</button>)}</div>{content}</div>;
+}
+
 function ModelSettings({ onToast, onAuthError }) {
   const [data, setData] = useState(null);
   const [form, setForm] = useState(null);
@@ -249,7 +322,7 @@ function ModelSettings({ onToast, onAuthError }) {
       <section className="panel"><Section title="当前使用" />
         <div className="review-box"><p>服务商<b>{data.providers.find(item => item.id === data.active.provider)?.label}</b></p><p>模型<b>{data.providers.find(item => item.id === data.active.provider)?.models.find(item => item.id === data.active.model)?.label || data.active.model}</b></p><p>状态<span className={'badge ' + status[0]}><i />{status[1]}</span></p><p>最近检测<b>{data.checked_at ? clockLabel(data.checked_at) : '尚未检测'}</b></p></div>
       </section>
-      <section className="panel"><Section title="① 选服务商" /><fieldset className="provider-grid" disabled={busy}><legend>选择服务商</legend>{data.providers.map(item => <label key={item.id} className={'provider-card' + (form.provider === item.id ? ' selected' : '') + (!item.models.length ? ' unavailable' : '')}><input type="radio" name="provider" value={item.id} disabled={!item.models.length} checked={form.provider === item.id} onChange={() => { setForm({ provider: item.id, model: item.models[0].id, key_id: data.keys.find(key => key.provider === item.id && key.in_use)?.id || data.keys.find(key => key.provider === item.id)?.id || '' }); setKey(''); setKeyName(''); setError(''); }} /><span><strong>{item.label}</strong><small className={data.keys.some(key => key.provider === item.id) ? 'provider-configured' : ''}>{!item.models.length ? '暂未开放' : data.keys.some(key => key.provider === item.id) ? `已保存 ${data.keys.filter(key => key.provider === item.id).length} 把 Key` : '未配置'}</small>{data.active.provider === item.id && <em className="badge">使用中</em>}</span></label>)}</fieldset></section>
+      <section className="panel"><Section title="① 选服务商" /><fieldset className="provider-grid" disabled={busy}><legend>选择服务商</legend>{data.providers.map(item => <label key={item.id} title={item.note || undefined} className={'provider-card' + (form.provider === item.id ? ' selected' : '') + (!item.models.length ? ' unavailable' : '')}><input type="radio" name="provider" value={item.id} disabled={!item.models.length} checked={form.provider === item.id} onChange={() => { setForm({ provider: item.id, model: item.models[0].id, key_id: data.keys.find(key => key.provider === item.id && key.in_use)?.id || data.keys.find(key => key.provider === item.id)?.id || '' }); setKey(''); setKeyName(''); setError(''); }} /><span><strong>{item.label}</strong><small className={data.keys.some(key => key.provider === item.id) ? 'provider-configured' : ''}>{!item.models.length ? (item.note || '暂未开放') : data.keys.some(key => key.provider === item.id) ? `已保存 ${data.keys.filter(key => key.provider === item.id).length} 把 Key` : '未配置'}</small>{data.active.provider === item.id && <em className="badge">使用中</em>}</span></label>)}</fieldset></section>
       <section className="panel provider-form">
         <Section title="② 选模型" />
         <label className="field">模型<select name="model" value={form.model} disabled={busy || !provider.models.length} onChange={event => { setForm({ ...form, model: event.target.value }); setError(''); }}>{provider.models.map(item => <option key={item.id} value={item.id}>{item.label}</option>)}</select></label>
@@ -1253,6 +1326,7 @@ export default function App() {
                 data: '任务与数据',
                 runs: '运行状态',
                 feedback: '问题反馈',
+                usage: 'AI 用量',
                 model: '模型与密钥',
                 settings: '设置与操作记录',
               })[page]}</h1>
@@ -1262,6 +1336,7 @@ export default function App() {
                 data: '查看任务进展，找到需要关注的人和事。',
                 runs: '区分任务处理与消息通知，及时发现异常。',
                 feedback: '员工在工作台提交的问题和建议',
+                usage: '大模型调用的花费与次数。花费只统计已结算的调用；结果未知的调用单列次数，不计入花费。',
                 model: '录音整理和自然语言下派使用的大模型。修改后立即对新请求生效。',
                 settings: '统一公司使用规则，让每一次调整都有记录。',
               })[page]}</p>
@@ -1280,6 +1355,7 @@ export default function App() {
           </div>
 
           {page === 'feedback' && <Feedback Badge={Badge} Empty={Empty} Dialog={Dialog} openCount={feedbackCount} onCount={setFeedbackCount} onAuthError={authError} />}
+          {page === 'usage' && <AiUsage onAuthError={authError} />}
           {page === 'model' && <ModelSettings onToast={tell} onAuthError={authError} />}
           {page === 'overview' && (overviewLoad.loading || overviewLoad.error || !overview) && <section className="panel" aria-live="polite">
             <Section title={overviewLoad.error ? '管理数据暂未加载' : '正在读取管理数据'} />

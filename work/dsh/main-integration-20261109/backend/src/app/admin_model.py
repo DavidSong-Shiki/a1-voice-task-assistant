@@ -54,7 +54,7 @@ def _response(app, value):
             label = model['id'] + ('（推荐）' if model.get('recommended') else '')
             label += f" · 输入 {model['in_cents']/100:g} / 输出 {model['out_cents']/100:g} 元每百万 tokens"
             models.append({'id': model['id'], 'label': label, 'name': label})
-        providers.append({'id': identifier, 'label': provider['label'], 'name': provider['label'], 'models': models})
+        providers.append({'id': identifier, 'label': provider['label'], 'name': provider['label'], 'models': models, 'note': provider.get('note')})
     entries = value['keys'] if value else []
     legacy = _legacy(app) if value is None else None
     if legacy:
@@ -137,7 +137,11 @@ def register(app, admin_user):
                 if response.status_code != 200:
                     admin._problem('MODEL_UNREACHABLE', 502)
                 data = response.json()
-                if data.get('model') != body.model or data['choices'][0]['finish_reason'] != 'stop':
+                if not catalog.response_model_ok(body.provider, body.model, data.get('model')) or data['choices'][0]['finish_reason'] != 'stop':
+                    admin._problem('MODEL_UNREACHABLE', 502)
+                message = data['choices'][0]['message']
+                if (not isinstance(message.get('content'), str) or not message['content']
+                        or 'tool_calls' in message or message.get('reasoning_content') not in (None, '')):
                     admin._problem('MODEL_UNREACHABLE', 502)
             except (httpx.HTTPError, ValueError, KeyError, IndexError, TypeError, AttributeError):
                 admin._problem('MODEL_UNREACHABLE', 502)
