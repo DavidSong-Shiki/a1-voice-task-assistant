@@ -12,6 +12,7 @@ var/
 !/.github/
 /.github/*
 !/.github/README.md
+!/.github/MAINTENANCE.md
 !/work/
 /work/*
 !/work/dsh/
