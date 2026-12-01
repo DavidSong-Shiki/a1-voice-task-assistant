@@ -74,3 +74,30 @@
 /* Fixed sRGB fallbacks for Chromium 88 / Safari 14.1; native mixes stay above. */
 :root{--c1-controls-1:rgba(10,132,255,0.14);--c1-controls-2:rgba(255,69,58,0.35);--c1-controls-3:rgba(251.5,189.1,92.25,1.0);--c1-controls-4:rgba(57.2,43.76,22.9,1.0);}
 :root[data-theme="light"]{--c1-controls-1:rgba(0,113,227,0.14);--c1-controls-2:rgba(215,0,21,0.35);--c1-controls-3:rgba(138.35,41.5,8.4,1.0);--c1-controls-4:rgba(231.96,211.1,205.54,1.0);}
+
+/* Solid colored primary actions: task archive and received-form submit (2026-12-01) */
+.formal .detail-archive,
+.formal .received-submit>.formal-primary,
+:root[data-theme="light"] .formal .received-submit>.formal-primary{
+  background:#0071e3;background-image:none;color:#fff;border:0;border-radius:10px;min-height:44px;font-weight:600;box-shadow:0 1px 2px #0000002e;
+}
+.formal .detail-archive{padding:0 18px}
+.formal .detail-archive span{color:inherit}
+.formal .received-submit>.formal-primary{padding:0 20px}
+.formal .received-submit>.formal-primary[data-mode="submit"],
+:root[data-theme="light"] .formal .received-submit>.formal-primary[data-mode="submit"]{background:#248a3d;background-image:none}
+.formal .received-submit>.formal-primary[data-mode="block"],
+:root[data-theme="light"] .formal .received-submit>.formal-primary[data-mode="block"]{background:#c93400;background-image:none}
+@media(hover:hover) and (pointer:fine){
+  .formal .detail-archive:not(:disabled):hover,
+  .formal .received-submit>.formal-primary:not(:disabled):hover{filter:brightness(1.08)}
+}
+.formal .detail-archive:not(:disabled):active,
+.formal .received-submit>.formal-primary:not(:disabled):active{filter:brightness(.94)}
+.formal .detail-archive:focus-visible,
+.formal .received-submit>.formal-primary:focus-visible{outline:2px solid #0071e3;outline-offset:2px}
+.formal .received-submit>.formal-primary[data-mode="block"]:focus-visible{outline-color:#c93400}
+.formal .received-submit>.formal-primary[data-mode="submit"]:focus-visible{outline-color:#248a3d}
+.formal .detail-archive:disabled,
+.formal .received-submit>.formal-primary:disabled,
+:root[data-theme="light"] .formal .received-submit>.formal-primary:disabled{opacity:.45;cursor:not-allowed;box-shadow:none}
