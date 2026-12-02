@@ -6,7 +6,7 @@
 import {recordingGuidance,recordingStatus} from './recording-feedback';
 import './recording-timeline.css';
 
-const stoppedText:Record<string,string>={
+export const stoppedText:Record<string,string>={
   OWNER_CANCELLED_DISPATCH:'已取消',
   PERSON_SELECTION_REQUIRED:'等你选人',
   PERSON_RESOLUTION_REQUIRED:'等你核对人员',PERSON_RECIPIENT_CONFLICT:'等你核对人员',DELEGATE_RECIPIENT_NOT_ALLOWED:'等你核对人员',

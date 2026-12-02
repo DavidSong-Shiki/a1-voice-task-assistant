@@ -1058,6 +1058,7 @@ def build_app(*,instance_id:str,personal_code_resolver=None,recording_transcribe
     register_notifications(app,auth=auth)
     from app.recording_management import register as register_recording_management
     register_recording_management(app,auth=auth)
+    from app.recording_resolve import register as register_recording_resolve; register_recording_resolve(app, auth=auth)
     from app.leader_console import register as register_leader
     register_leader(app,auth=auth)
     from app.asr_jobs import register as register_asr

@@ -194,7 +194,7 @@ def model_deadline(due_text,entered_at,*,source=None,allow_correction=False):
     if m.aware(due)<=m.aware(entered_at):m.fail('DEADLINE_IN_PAST')
     return due
 
-def model_attention(plan):
+def model_attention(plan,*,entered_at=None,source=None):
     """Extract bounded manual-review reasons and action summaries from a validated plan."""
     allowed={'assignee','task','due_vague','target_task','conflict','incomplete','unspecified'}
     actions=[];reasons=[]
@@ -203,6 +203,11 @@ def model_attention(plan):
         codes=list(dict.fromkeys(code for code in missing if code in allowed))
         if missing and not codes:codes=['unspecified']
         actions.append({**{key:candidate.get(key) for key in ('task_text','assignee_mention','due_text')},'reasons':codes})
+        if entered_at is not None:
+            actions[-1]['due_at']=None
+            if candidate.get('due_text') and 'due_vague' not in codes:
+                try:actions[-1]['due_at']=model_deadline(candidate['due_text'],entered_at,source=source)
+                except m.HTTPException:pass
         reasons.extend(code for code in codes if code not in reasons)
     if not reasons:
         reasons=['unspecified']
@@ -217,13 +222,13 @@ def compile_model(db,user,content,model_plan,*,entered_at,allow_unresolved=False
     except ModelError:m.fail('MODEL_CANDIDATE_INVALID')
     if plan.needs_attention:
         error=m.HTTPException(422,'MODEL_ATTENTION_REQUIRED')
-        error.attention=model_attention(plan.model_dump())
+        error.attention=model_attention(plan.model_dump(),entered_at=entered_at,source=content)
         raise error
     entries=[]
     for candidate in plan.actions:
         if candidate.speech_act not in ('direct','correction') or candidate.missing_fields:
             error=m.HTTPException(422,'MODEL_ATTENTION_REQUIRED')
-            error.attention=model_attention(plan.model_dump())
+            error.attention=model_attention(plan.model_dump(),entered_at=entered_at,source=content)
             raise error
         evidence='\n'.join(candidate.evidence)
         for phrase in (candidate.assignee_mention,candidate.department_mention,candidate.due_text,candidate.target_task_hint):

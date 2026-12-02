@@ -25,7 +25,7 @@ await page.route('**/api/v1/leader/recordings**',/** Serve mutable recording fix
 try{
  await page.goto(base+'/leader/#page=records');
  await page.getByText('录音交互检查',{exact:true}).first().click();
- await page.getByText('请补充截止时间',{exact:true}).waitFor();
+ await page.getByText('请确定截止时间',{exact:true}).waitFor();
  assert.equal(await page.getByRole('button',{name:'逐项继续处理',exact:true}).count(),0);
  const edit=page.getByRole('textbox',{name:'指令正文',exact:true});
  await page.locator('details.record-edit > summary').click();
@@ -48,7 +48,7 @@ try{
  const out=new URL('../evidence-feedback/',import.meta.url);await fs.mkdir(out,{recursive:true});
  for(const theme of ['light','dark']){
   await page.emulateMedia({colorScheme:theme});await page.waitForTimeout(250);
-  assert.ok(await page.locator('.recording-guidance > strong').evaluate(/** Return whether guidance text has enough rendered width. */e=>e.getBoundingClientRect().width>200));
+  assert.ok(await page.locator('.recording-resolve > h3').evaluate(/** Return whether guidance text has enough rendered width. */e=>e.getBoundingClientRect().width>200));
   await page.screenshot({path:fileURLToPath(new URL(theme+'.png',out))});
  }
  for(const width of [320,390,640]){await page.setViewportSize({width,height:844});assert.equal(await page.evaluate(/** Return whether document width exceeds the viewport tolerance. */()=>document.documentElement.scrollWidth>innerWidth+1),false);}

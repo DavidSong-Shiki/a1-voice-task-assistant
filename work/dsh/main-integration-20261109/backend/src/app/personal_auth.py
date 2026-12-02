@@ -152,7 +152,7 @@ def member_allowed(method,path):
     if method in ('GET','PUT','DELETE') and re.fullmatch(ROUTE,path):return True
     if method=='GET' and (re.fullmatch(r'/api/v1/leader/(?:recordings(?:/'+uid+r'(?:/audio)?)?|text-commands(?:/'+uid+r')?|person-selections(?:/'+uid+r')?)',path)
                           or re.fullmatch(r'/api/v1/demo-mvp/(?:inputs(?:/'+uid+r')?|members)',path)):return True
-    if method=='POST' and (re.fullmatch(r'/api/v1/leader/(?:recordings(?:/delete|/'+uid+r'/(?:restore|cancel-dispatch|transcript|instruction|attention-resolved))?|text-commands(?:/'+uid+r'/cancel)?|person-selections/'+uid+r'/select)',path)
+    if method=='POST' and (re.fullmatch(r'/api/v1/leader/(?:recordings(?:/delete|/'+uid+r'/(?:restore|cancel-dispatch|transcript|instruction|resolve|attention-resolved))?|text-commands(?:/'+uid+r'/cancel)?|person-selections/'+uid+r'/select)',path)
                            or re.fullmatch(r'/api/v1/demo-mvp/inputs(?:/'+uid+r'/(?:confirm|review-directory|delete))?',path)):return True
     if method=='PUT' and re.fullmatch(r'/api/v1/leader/recordings/'+uid+r'/audio',path):return True
     fixed=('/api/v1/leader/config','/api/v1/leader/tasks','/api/v1/leader/tasks.csv',
@@ -194,7 +194,7 @@ def delegate_allowed(method,path):
     return resource in ('config','tasks','overview','attention','history','workbench-snapshot','revision','directory/status','text-commands','assignments') or any(
         re.fullmatch(pattern,resource) for pattern in (
             r'employees(?:/dt-user-[a-f0-9]{64})?',
-            r'recordings(?:/delete|/'+uid+r'(?:/(?:audio|restore|cancel-dispatch|transcript|instruction|attention-resolved))?)?',
+            r'recordings(?:/delete|/'+uid+r'(?:/(?:audio|restore|cancel-dispatch|transcript|instruction|resolve|attention-resolved))?)?',
             r'text-commands(?:/'+uid+r'(?:/cancel)?)?',
             r'assignments(?:/'+uid+r')?',
             r'tasks/'+uid+r'(?:/(?:attachments/'+uid+r'|messages(?:/receipts/'+uid+r')?|review-receipts/'+uid+r'))?',
@@ -256,7 +256,7 @@ def allowed(method,path):
         if method=='GET' and path.rsplit('/',1)[-1] in ('members','tasks','requests'):return True
         return re.fullmatch(r'/api/v1/demo-mvp/(?:inputs|tasks|requests)/'+uid,path) is not None
     if method=='POST':
-        return re.fullmatch(r'/api/v1/leader/person-selections/'+uid+r'/select',path) is not None or path in ('/api/v1/leader/notifications/read-all','/api/v1/leader/notifications/clear-all','/api/v1/leader/notifications/bulk','/api/v1/leader/text-commands','/api/v1/leader/assignments') or re.fullmatch(r'/api/v1/leader/notifications/'+uid+r'/read',path) is not None or path in ('/api/v1/auth/logout','/api/v1/demo-mvp/inputs','/api/v1/leader/recordings','/api/v1/leader/recordings/delete') or re.fullmatch(r'/api/v1/demo-mvp/inputs/'+uid+r'/(?:confirm|review-directory|delete)',path) is not None or re.fullmatch(r'/api/v1/leader/recordings/'+uid+r'/(?:transcript|instruction|restore|cancel-dispatch|attention-resolved)',path) is not None or re.fullmatch(r'/api/v1/leader/text-commands/'+uid+r'/(?:cancel)',path) is not None
+        return re.fullmatch(r'/api/v1/leader/person-selections/'+uid+r'/select',path) is not None or path in ('/api/v1/leader/notifications/read-all','/api/v1/leader/notifications/clear-all','/api/v1/leader/notifications/bulk','/api/v1/leader/text-commands','/api/v1/leader/assignments') or re.fullmatch(r'/api/v1/leader/notifications/'+uid+r'/read',path) is not None or path in ('/api/v1/auth/logout','/api/v1/demo-mvp/inputs','/api/v1/leader/recordings','/api/v1/leader/recordings/delete') or re.fullmatch(r'/api/v1/demo-mvp/inputs/'+uid+r'/(?:confirm|review-directory|delete)',path) is not None or re.fullmatch(r'/api/v1/leader/recordings/'+uid+r'/(?:transcript|instruction|resolve|restore|cancel-dispatch|attention-resolved)',path) is not None or re.fullmatch(r'/api/v1/leader/text-commands/'+uid+r'/(?:cancel)',path) is not None
     return method=='PUT' and re.fullmatch(r'/api/v1/leader/recordings/'+uid+r'/audio',path) is not None
 
 def rate(db,req,kind,maximum,*,identity=None):

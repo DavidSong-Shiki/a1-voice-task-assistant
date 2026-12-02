@@ -19,6 +19,7 @@ import type {AudioDraft} from './formal-features';
 import {TextDispatchClient} from './text-dispatch/client';
 import {HoldRecorder} from './Recorder';
 import {nativeRecordingAvailable,prepareNative} from './native-recorder';
+import {RecentRecordingSheet} from './recent-recording-sheet';
 import {AudioDraftDelete} from './AudioDraftDelete';
 import {audioDraft,listAudioArchives,moveAudioDraft,deleteAudioDraft} from './audio-drafts';
 import {Popup} from './AccessiblePopup';
@@ -250,6 +251,7 @@ function Workspace({api,session,config,theme,preference,chooseTheme,logout,logou
   const [detailRefresh,setDetailRefresh]=useState(0);
   const [employeesExpanded,setEmployeesExpanded]=useState(false);
   const upload = useMutation();
+  const [recentRecordingId,setRecentRecordingId]=useState<string|null>(null);
   const [nativeReady,setNativeReady]=useState(false);
   const [nativeUploading,setNativeUploading]=useState(false);
   useEffect(/** Keep component state and browser resources synchronized; update native ready state. */ ()=>{
@@ -355,7 +357,7 @@ function Workspace({api,session,config,theme,preference,chooseTheme,logout,logou
       if (!api.current) return;
       await audioDraft(binding,'delete');
       if (!api.current) return;
-      setAudio(null);setAudioHelp(false);go('records');open({kind:'recording',id},'records');refresh();
+      setAudio(null);setAudioHelp(false);setRecentRecordingId(id);refresh();
     });}finally{audioMoveLock.current=false;}
   }
   /** Move a recording between the active draft and retained archives under one lock. */
@@ -398,7 +400,7 @@ function Workspace({api,session,config,theme,preference,chooseTheme,logout,logou
         const {saveNativeAudio}=await import('./formal-features');
         const id=await saveNativeAudio(api,{mediaId,seconds,createKey:crypto.randomUUID(),uploadKey:crypto.randomUUID()});
         if(!api.current)return;
-        go('records');open({kind:'recording',id},'records');refresh();
+        setRecentRecordingId(id);refresh();
       }catch(error){
         if(api.current)Toast.show({content:error instanceof ApiError&&error.code==='NATIVE_AUDIO_DOWNLOAD_FAILED'?'录音上传失败，请重新录一次':errorMessage(error),duration:3500});
         throw error;
@@ -521,7 +523,7 @@ function Workspace({api,session,config,theme,preference,chooseTheme,logout,logou
     </Popup>
     <Popup visible={!!sheetTarget} position="bottom" bodyClassName="sheet-popup" onMaskClick={back} destroyOnClose>
       {sheetTarget&&<div className="modal-shell"><div className="modal-head"><div><small>工作台</small><h2>{sheetTarget.kind==='recording'?'录音详情':'核对指令人员'}</h2></div><button className="icon-button" aria-label="关闭详情" onClick={back}><X size={21}/></button></div>
-      {      <div className="modal-content"><Details key={sheetTarget.kind+sheetTarget.id} target={sheetTarget} {...{api,config,session,tick,refresh,open}} onClose={doBack}/></div>}</div>}
+      {      <div className="modal-content"><Details key={sheetTarget.kind+sheetTarget.id} target={sheetTarget} {...{api,config,session,tick,refresh,open}} onClose={back} onSettled={doBack}/></div>}</div>}
     </Popup>
     <Popup visible={appearanceOpen} position="bottom" bodyClassName="sheet-popup" onMaskClick={/** Update appearance open state for this mask click interaction. */ ()=>setAppearanceOpen(false)} destroyOnClose>
       <div className="modal-shell"><div className="modal-head"><div><small>偏好与帮助</small><h2>外观</h2></div><button className="icon-button" aria-label="关闭外观" onClick={/** Update appearance open state for this click interaction. */ ()=>setAppearanceOpen(false)}><X size={21}/></button></div>
@@ -562,6 +564,7 @@ function Workspace({api,session,config,theme,preference,chooseTheme,logout,logou
         </div></div>
     </Popup>
     {promptOpen&&promptList.length>0&&<ArchivePromptSheet api={api} items={promptList} single={promptSingle} onArchived={/** Apply the archived interaction to the current view. */ ()=>undefined} onClose={/** Update prompt open state for this close interaction. */ ()=>{setPromptOpen(false);setPromptDismissedKey(promptKey);setPromptList([]);refresh();}}/>}
+    {recentRecordingId&&<RecentRecordingSheet key={recentRecordingId} api={api} id={recentRecordingId} onClose={()=>setRecentRecordingId(null)} open={open} openRecording={()=>{const id=recentRecordingId;setRecentRecordingId(null);go('records');open({kind:'recording',id},'records');}}/>}
   </div></EditorGuard.Provider>;
 }
 type DataProps = {api:FormalApi;tick:number;refresh:()=>void};
@@ -800,7 +803,7 @@ function HistoryList({api,tick,refresh,open}:OpenProps) {
 }
 /** Lazy-render the detail component for the requested resource kind. */
 function Details({target,api,config,session,tick,refresh,open,reviewOpen=false,supplementOpen=false,onClose,onSettled}:OpenProps & {target:Target;config:Config;session:Session;reviewOpen?:boolean;supplementOpen?:boolean;onClose?:()=>void;onSettled?:()=>void}) {
-  const content=target.kind==='task'?<TaskDetail id={target.id} hint={target.taskHint} {...{api,session,refresh,open,reviewOpen,supplementOpen,onClose,onSettled}}/>:target.kind==='recording'?<RecordingDetail id={target.id} {...{api,config,session,tick,refresh,open,onClose}}/>:target.kind==='input'?<InputDetail id={target.id} {...{api,session,config,refresh,open}}/>:<PersonSelection binding={personAttemptScope(session)} id={target.id} {...{api,refresh,open}}/>;
+  const content=target.kind==='task'?<TaskDetail id={target.id} hint={target.taskHint} {...{api,session,refresh,open,reviewOpen,supplementOpen,onClose,onSettled}}/>:target.kind==='recording'?<RecordingDetail id={target.id} {...{api,config,session,tick,refresh,open,onClose,onSettled}}/>:target.kind==='input'?<InputDetail id={target.id} {...{api,session,config,refresh,open}}/>:<PersonSelection binding={personAttemptScope(session)} id={target.id} {...{api,refresh,open}}/>;
   return <Suspense fallback={<p className="state-box" role="status">正在加载页面…</p>}>{content}</Suspense>;
 }
 createRoot(document.getElementById('root')!).render(<UIErrorBoundary><App/></UIErrorBoundary>);

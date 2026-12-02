@@ -1106,11 +1106,12 @@ try {
   await page.getByText('松开发送 · 移入上方取消').waitFor();
   await page.waitForTimeout(450);
   await page.keyboard.up('Space');
-  await page.getByText('转写服务尚未配置，可手动核对指令。').waitFor();
+  await page.getByRole('dialog',{name:'刚才的录音',exact:true}).waitFor();
+  assert.notEqual(new URL(page.url()).hash,'#page=records');
   assert.equal(uploads,1);
   assert.equal(record.id,recId);
   assert.ok(requests.some(/** Select recorded requests matching the endpoint, method, and query under assertion. */call=>call.method==='GET'&&call.path==='/api/v1/leader/recordings/'+recId));
-  await page.getByRole('dialog',{name:'录音详情',exact:true}).getByRole('button',{name:'关闭详情'}).click();
+  await page.getByRole('dialog',{name:'刚才的录音',exact:true}).getByRole('button',{name:'关闭',exact:true}).click();
   await page.getByRole('button',{name:'文字指令',exact:true}).filter({visible:true}).click();
   await page.getByLabel('原始指令').fill('本地草稿接线核对');
   await page.getByRole('button',{name:'存草稿',exact:true}).click();

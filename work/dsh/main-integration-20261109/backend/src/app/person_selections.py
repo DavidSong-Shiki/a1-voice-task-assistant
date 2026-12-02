@@ -95,6 +95,7 @@ def prepare_automatic(db,user,row):
     if resolution['status']!='needs_selection' or not resolution['candidates']:m.fail(resolution.get('code','PERSON_RESOLUTION_REQUIRED'),409)
     if anchor['resource_versions']:m.fail('EXISTING_TASK_PERSON_SELECTION_UNSUPPORTED',409)
     group={'id':row.id,'state':'pending','version':1,'action_id':entries[0]['action_id'],'original_text':flow['asr_result']['text'],'mention':resolution['mention'],'resolution':resolution,'roster_revision':directory['revision'],'anchor':anchor,'blocked_code':entries[0].get('selection_blocked_code'),'plan_sha256':digest(flow['model_result']),'asr_checkpoint_sha256':digest(flow['asr_result']),'created_at':now(),'synthetic':directory.get('synthetic',True),'formal_directory':directory.get('formal_directory',False),'authorization_revision':directory.get('authorization_revision')}
+    group['draft']={'title':entries[0]['title'],'due_at':entries[0].get('due_at'),'no_due':bool(entries[0].get('no_due'))}
     checkpoint(db,row,value,row.version,person_selection=group,state='needs_attention',phase='complete',code='PERSON_SELECTION_REQUIRED',**({'person_roster_revision':directory['revision']} if not directory.get('formal_directory') else {}))
     try:
         from app.admin_center import observe_outcome
@@ -107,7 +108,7 @@ def public(row):
     value=unpack(row);group=value.get('workflow',{}).get('person_selection')
     if not group or value.get('deleted'):return None
     state=group['state']
-    return {'id':row.id,'recording_id':row.id,'recording_version':row.version,'selection_version':group['version'],'state':state,'original_text':group['original_text'],'mention':group['mention'],'roster_revision':group['roster_revision'],'action_id':group['action_id'],'candidates':group['resolution']['candidates'],'scope':'workbench_only','blocked_code':group.get('blocked_code'),'synthetic':group.get('synthetic',True),'authorization_revision':group.get('authorization_revision'),'formal_directory':group.get('formal_directory',False),'dispatched':state=='applied'}
+    return {'id':row.id,'recording_id':row.id,'recording_version':row.version,'selection_version':group['version'],'state':state,'original_text':group['original_text'],'mention':group['mention'],'roster_revision':group['roster_revision'],'action_id':group['action_id'],'candidates':group['resolution']['candidates'],'scope':'workbench_only','blocked_code':group.get('blocked_code'),'synthetic':group.get('synthetic',True),'authorization_revision':group.get('authorization_revision'),'formal_directory':group.get('formal_directory',False),'dispatched':state=='applied','draft':group.get('draft')}
 
 def visible(item,directory):
     """Mark changed roster or authorization revisions stale and hide unavailable candidates."""

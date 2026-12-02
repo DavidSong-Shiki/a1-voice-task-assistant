@@ -1297,7 +1297,7 @@ def _quality_rows(db):
                      if item.get('resource_kind') in ('task', 'task_request')]
         edits = input_value.get('instruction_history') or []
         selection = flow.get('person_selection') or {}
-        manual = bool(edits) or (selection.get('state') == 'applied') or flow.get('evidence_kind') == 'owner_text'
+        manual = bool(edits) or (selection.get('state') == 'applied') or flow.get('evidence_kind') in ('owner_text', 'owner_resolve') or input_value.get('instruction_origin') == 'owner_resolve'
         deleted = value.get('deleted') is True
         if deleted:
             continue

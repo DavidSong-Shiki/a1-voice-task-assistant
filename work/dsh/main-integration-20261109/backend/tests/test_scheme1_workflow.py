@@ -44,7 +44,7 @@ def test_attention_reasons_and_literal_fields(pilot,missing,expected):
     c=workflow_client(pilot,analyzer=analyzer);item=record(c);flow=item['workflow']
     assert (flow['state'],flow['code'])==('needs_attention','MODEL_ATTENTION_REQUIRED')
     assert flow['attention']=={'reasons':expected,'actions':[{
-        'task_text':'合成设备检查','assignee_mention':'王志明','due_text':'2026-12-30下午3点','reasons':expected}]}
+        'task_text':'合成设备检查','assignee_mention':'王志明','due_text':'2026-12-30下午3点','due_at':'2026-12-30T15:00:00+08:00','reasons':expected}]}
     assert item['dispatch']['resource_ids']==[]
 
 
