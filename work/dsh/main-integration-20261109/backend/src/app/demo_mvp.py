@@ -337,7 +337,6 @@ def _finish(db,key,signature,response,*,expected_authorization=None):
                 from app.task_events import flush
                 flush(db)
                 check()
-                if db.info.get('capture_commit_guard'):db.info['capture_commit_guard']()
                 if db.info.get('employee_commit_guard'):db.info['employee_commit_guard']()
                 # Final decision boundary: no projection callbacks or policy
                 # I/O after this directory fence, while both writer and
@@ -1070,8 +1069,6 @@ def build_app(*,instance_id:str,personal_code_resolver=None,recording_transcribe
         employee_auth=register_employee(app,profile_provider=employee_profile_provider)
         from app.leader_lifecycle import register as register_lifecycle
         register_lifecycle(app,employee_auth)
-        from app.capture_pairing import register as register_capture
-        register_capture(app,auth=auth)
         from app.personal_auth import install
         install(app,identity_resolver=personal_code_resolver)
     return app

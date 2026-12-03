@@ -498,7 +498,6 @@ $env:PYTHONPATH=$null; Set-Location C:\A1\app
 4. “指令草稿”里的选人框改成输入后再显示（和“精确下派”统一）。
 5. `/app/assets` 长缓存（Caddy 配置要基于当前 Caddyfile 重做）。
 6. 电脑端麦克风权限提示、新成员上手测试。
-7. 清理：`C:\A1\asr-eval`、多余的 `app.prev-*`、已停用的电脑配对录音接口代码（`capture_pairing.py`，功能已关闭）。
 
 **最近的发布**（详见 `C:\A1\releases\`）
 
